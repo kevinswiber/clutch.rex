@@ -111,9 +111,9 @@ return {
 
 ## Writing a Rex Plugin
 
-A Rex plugin repository can follow either layout:
+A Rex plugin repository can follow either the recommended `lua/<module>/` layout (keeps importable Lua separate from `tests/`, `shell/`, and root `lazy.lua` metadata) or a flat single-file layout (`my_plugin.lua` at the root):
 
-```
+```text
 my-plugin.rex/
 ├── README.md
 ├── lazy.lua                  -- optional self-metadata (dependencies, default opts)
@@ -124,7 +124,12 @@ my-plugin.rex/
 └── shell/                    -- optional shell hooks (zsh, bash, fish)
 ```
 
-Flat single-file repositories (`my_plugin.lua` at the root) also work. Both `lua/<mod>` and root `<mod>` are resolved automatically, and `.rex` / `rex-` affixes are stripped when inferring `main`.
+Both `lua/<mod>` and root `<mod>` are resolved automatically, and `.rex` / `rex-` affixes are stripped when inferring `main`.
+
+See the full [Plugin Authoring Guide](docs/writing-plugins.md) and runnable examples under [examples/](examples/):
+- [examples/minimal-plugin](examples/minimal-plugin) — flat single-file plugin (`hello.lua` at root)
+- [examples/structured-plugin](examples/structured-plugin) — multi-file `lua/<mod>/` plugin with `lazy.lua` self-metadata
+- [examples/config-specs](examples/config-specs) — modular `~/.config/rex/plugins/` specs
 
 ## Commands (Command Palette & CLI)
 

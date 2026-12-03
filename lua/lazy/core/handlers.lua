@@ -135,9 +135,12 @@ function M.register_keys(plugin, loader, is_lazy)
               return k.target(ctx, ev)
             end)
           elseif type(k.target) == "string" then
-            -- If the target is a declared action on this plugin, its wrapper already lazy-loads;
-            -- bind directly to the action name so Rex's keymap shows the action cleanly!
-            if plugin._.registered.actions[k.target] then
+            -- Rex mode bindings ("mode/key") only allow action names, never functions.
+            -- Direct action-name binding also applies when the target is a declared lazy action
+            -- on this plugin (its action wrapper already lazy-loads) or a built-in dotted action.
+            local is_mode_key = k.key:find("/", 1, true) ~= nil
+            local is_builtin = k.target:find(".", 1, true) ~= nil
+            if plugin._.registered.actions[k.target] or is_mode_key or is_builtin then
               if k.args ~= nil then
                 rex.bind(k.key, k.target, k.args)
               else

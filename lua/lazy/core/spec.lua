@@ -488,14 +488,19 @@ function Spec:rebuild()
       plugin._.kind = "normal"
 
       -- Default lazy behavior matches lazy.nvim:
-      -- lazy if explicitly set, or only a dependency, or defaults.lazy, or has lazy triggers
+      -- virtual config specs default to eager; otherwise lazy if only a dep,
+      -- defaults.lazy is set, or the spec declares lazy triggers.
       if plugin.lazy == nil then
-        local has_keys = M.has_field(plugin, "keys")
-        local has_actions = M.has_field(plugin, "actions")
-        local has_event = plugin.event ~= nil
-        plugin.lazy = (plugin._.dep or Config.options.defaults.lazy or has_keys or has_actions or has_event)
-            and true
-          or false
+        if plugin.virtual then
+          plugin.lazy = false
+        else
+          local has_keys = M.has_field(plugin, "keys")
+          local has_actions = M.has_field(plugin, "actions")
+          local has_event = plugin.event ~= nil
+          plugin.lazy = (plugin._.dep or Config.options.defaults.lazy or has_keys or has_actions or has_event)
+              and true
+            or false
+        end
       end
 
       resolved[name] = plugin
