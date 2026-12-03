@@ -587,12 +587,18 @@ test("shell hooks: discovery, SHA-256 approval, tamper pause, revoke, declarativ
   local st1 = lazy.shell.sync_loaders()
   assert_eq(#st1.pending, 1)
   assert_eq(#st1.changed, 0)
+  local active1, state1 = lazy.shell.plugin_state("shell_plug")
+  assert_eq(active1, false)
+  assert_eq(state1, "pending")
   local init_zsh_1 = Fs.read_file(lazy.shell.loader_path("zsh")) or ""
   assert_true(not init_zsh_1:find("hook.zsh", 1, true), "pending hook must not be sourced")
 
   -- 2. Approve: SHA-256 pinned, sourced in init.zsh, init.bash, init.fish
   local ok_app, app_err = lazy.shell.approve("shell_plug")
   assert_true(ok_app, app_err)
+  local active2, state2 = lazy.shell.plugin_state("shell_plug")
+  assert_eq(active2, true)
+  assert_eq(state2, "approved")
   local st2 = lazy.shell.status()
   assert_eq(#st2.pending, 0)
   assert_eq(st2.plugins[1].shells.zsh[1].state, "approved")
@@ -611,6 +617,9 @@ test("shell hooks: discovery, SHA-256 approval, tamper pause, revoke, declarativ
   Fs.write_file(zsh_hook, "# zsh hook v2 (modified)\n")
   local st3 = lazy.shell.sync_loaders()
   assert_eq(#st3.changed, 1, "modified hook must be flagged as changed")
+  local active3, state3 = lazy.shell.plugin_state("shell_plug")
+  assert_eq(active3, false)
+  assert_eq(state3, "changed")
   local init_zsh_3 = Fs.read_file(lazy.shell.loader_path("zsh")) or ""
   assert_true(not init_zsh_3:find("hook.zsh", 1, true), "changed hook must be paused until re-approved")
 

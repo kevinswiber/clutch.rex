@@ -807,6 +807,22 @@ function M.health()
     record("info", "unmanaged plugins", "run lazy_clean to remove: " .. table.concat(names, ", "))
   end
 
+  local shell_st = Shell.status()
+  for _, item in ipairs(shell_st.changed or {}) do
+    record(
+      "warn",
+      item.name,
+      "shell hooks modified since approval (" .. table.concat(item.shells, ", ") .. "); review in Plugins: Shell Hooks"
+    )
+  end
+  for _, item in ipairs(shell_st.pending or {}) do
+    record(
+      "warn",
+      item.name,
+      "shell hooks pending approval (" .. table.concat(item.shells, ", ") .. "); run Plugins: Shell Hooks"
+    )
+  end
+
   return {
     ok = all_ok,
     git = git_raw,

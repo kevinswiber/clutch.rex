@@ -284,6 +284,49 @@ function M.status(opts)
   }
 end
 
+--- Query whether a plugin's shell hooks are currently active (`enabled` or `approved`).
+---@param plugin_name string
+---@param shell_name? "zsh"|"bash"|"fish"
+---@return boolean active
+---@return "enabled"|"approved"|"pending"|"changed"|"disabled"|"none" state
+---@return table? entry
+function M.plugin_state(plugin_name, shell_name)
+  local st = M.status({ plugins = plugin_name })
+  local entry = st.plugins and st.plugins[1] or nil
+  if not entry then
+    return false, "none", nil
+  end
+  local shells = shell_name and { shell_name } or M.SHELLS
+  local saw_enabled, saw_approved, saw_pending, saw_changed, saw_disabled = false, false, false, false, false
+  for _, sh in ipairs(shells) do
+    for _, h in ipairs(entry.shells[sh] or {}) do
+      if h.state == "enabled" then
+        saw_enabled = true
+      elseif h.state == "approved" then
+        saw_approved = true
+      elseif h.state == "changed" then
+        saw_changed = true
+      elseif h.state == "pending" then
+        saw_pending = true
+      elseif h.state == "disabled" then
+        saw_disabled = true
+      end
+    end
+  end
+  if saw_changed then
+    return false, "changed", entry
+  elseif saw_enabled then
+    return true, "enabled", entry
+  elseif saw_approved then
+    return true, "approved", entry
+  elseif saw_pending then
+    return false, "pending", entry
+  elseif saw_disabled then
+    return false, "disabled", entry
+  end
+  return false, "none", entry
+end
+
 local function posix_quote(s)
   return "'" .. s:gsub("'", "'\\''") .. "'"
 end
