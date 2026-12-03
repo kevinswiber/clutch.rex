@@ -104,7 +104,27 @@ function M.package_loader(modname)
   return "\n\tno plugin module '" .. modname .. "' in lazy plugins"
 end
 
+function M.ensure_config_lua_path()
+  local lua_dir = Util.join(Config.options.config_dir, "lua")
+  if lua_dir == "" then
+    return
+  end
+  local p1 = lua_dir .. "/?.lua"
+  local p2 = lua_dir .. "/?/init.lua"
+  local additions = {}
+  if not package.path:find(p1, 1, true) then
+    additions[#additions + 1] = p1
+  end
+  if not package.path:find(p2, 1, true) then
+    additions[#additions + 1] = p2
+  end
+  if #additions > 0 then
+    package.path = table.concat(additions, ";") .. ";" .. package.path
+  end
+end
+
 function M.install_package_loader()
+  M.ensure_config_lua_path()
   if M._loader_installed then
     return
   end
@@ -249,10 +269,14 @@ local function run_config(plugin)
 end
 
 --- Load one or more plugins immediately (with dependencies, plugin/*.lua, handlers, and config).
+--- Accepts a plugin name/table, a list of them, or `{ plugins = ... }` (matching lazy.nvim).
 ---@param plugins string|table|(string|table)[]
 ---@param reason? table
 ---@param opts? {force?: boolean}
 function M.load(plugins, reason, opts)
+  if type(plugins) == "table" and plugins.plugins ~= nil and not plugins.name then
+    plugins = plugins.plugins
+  end
   local list
   if type(plugins) == "string" or (type(plugins) == "table" and plugins.name) then
     list = { plugins }

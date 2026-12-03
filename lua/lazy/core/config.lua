@@ -62,7 +62,7 @@ function M.build_defaults()
     },
     -- Local plugin development settings.
     dev = {
-      path = "~/src",
+      path = "~/projects",
       patterns = {},
       fallback = false,
     },

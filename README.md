@@ -48,7 +48,7 @@ require("lazy").setup({
 
 ```lua
 local home = assert(os.getenv("HOME"))
-local lazypath = os.getenv("REX_LAZY_PATH") or (home .. "/src/lazy.rex")
+local lazypath = os.getenv("REX_LAZY_PATH") or (home .. "/projects/lazy.rex")
 package.path = lazypath .. "/lua/?.lua;" .. lazypath .. "/lua/?/init.lua;" .. package.path
 
 require("lazy").setup({
@@ -58,17 +58,19 @@ require("lazy").setup({
 
 ## Plugin Spec Example (`~/.config/rex/lua/plugins/example.lua`)
 
+`lazy.rex` automatically adds `~/.config/rex/lua/` to `package.path`, so modular specs (`lua/plugins/*.lua`, `lua/plugins/<group>/init.lua`) and sibling helper modules (`require("plugins.<group>.helper")`) work just like `lazy.nvim`.
+
 ```lua
 return {
   -- Remote GitHub plugin ("owner/repo" expands via git.url_format)
   {
     "kevinswiber/session-names.rex",
     opts = {
-      dir_roots = { "~/src" },
+      dir_roots = { "~/projects" },
     },
   },
 
-  -- Local plugin in development (resolves to ~/src/session-names.rex)
+  -- Local plugin in development (resolves under dev.path, default ~/projects)
   {
     "kevinswiber/session-names.rex",
     dev = true,

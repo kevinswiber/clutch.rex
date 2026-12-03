@@ -620,7 +620,43 @@ test("hardening: owner/repo shorthand, dev.patterns fallback, and self-clean gua
     actions = { enabled = false },
   })
   assert_eq(#Config.to_clean, 0, "lazy.rex must never schedule itself for cleanup")
+  assert_eq(Config.options.dev.path, Util.norm("~/projects"), "dev.path should default to ~/projects")
   Config.me = saved_me
+
+  -- Config lua/ path auto-registration + lua/plugins/<group>/init.lua + helper require + lazy.load({ plugins = ... })
+  local mod_cfg = Util.join(tmp_root, "cfg_modular")
+  Fs.mkdir_p(Util.join(mod_cfg, "lua", "plugins", "group"))
+  Fs.write_file(
+    Util.join(mod_cfg, "lua", "plugins", "group", "helper.lua"),
+    "return { answer = 99 }\n"
+  )
+  Fs.write_file(
+    Util.join(mod_cfg, "lua", "plugins", "group", "init.lua"),
+    [[
+    return {
+      {
+        name = "group_plug",
+        virtual = true,
+        lazy = true,
+        config = function()
+          _G.__lazy_modular_helper_val = require("plugins.group.helper").answer
+        end,
+      },
+    }
+  ]]
+  )
+  _G.__lazy_modular_helper_val = nil
+  package.loaded["plugins.group.helper"] = nil
+  lazy.setup("plugins", {
+    root = Util.join(tmp_root, "root_modular"),
+    config_dir = mod_cfg,
+    lockfile = Util.join(mod_cfg, "lazy-lock.json"),
+    actions = { enabled = false },
+  })
+  assert_true(_G.__lazy_modular_helper_val == nil, "lazy modular plugin should not run yet")
+  lazy.load({ plugins = { "group_plug" } })
+  assert_eq(_G.__lazy_modular_helper_val, 99, "helper inside config_dir/lua should be require()-able")
+  _G.__lazy_modular_helper_val = nil
 end)
 
 -- Cleanup temp directory
