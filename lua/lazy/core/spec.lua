@@ -76,8 +76,8 @@ function Spec:import_roots()
       roots[#roots + 1] = p
     end
   end
-  add(Util.join(Config.options.config_dir, "lua"))
   add(Config.options.config_dir)
+  add(Util.join(Config.options.config_dir, "lua"))
   for _, plugin in pairs(self.plugins) do
     if plugin.dir and not plugin.virtual then
       add(Util.join(plugin.dir, "lua"))

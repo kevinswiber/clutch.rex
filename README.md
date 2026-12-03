@@ -5,7 +5,7 @@ A [lazy.nvim](https://github.com/folke/lazy.nvim)-inspired plugin manager for [R
 ## Features
 
 - **Declarative plugin specs** — GitHub `"owner/repo"` shorthands, full git URLs, local `dir`, `dev` directories, and `virtual` config-only specs.
-- **Modular spec imports** — Split plugins across `lua/plugins/*.lua` using `{ import = "plugins" }`.
+- **Modular spec imports** — Split plugins across `plugins/*.lua` (or `lua/plugins/*.lua`) using `{ import = "plugins" }` or `setup("plugins")`.
 - **Fragment merging** — Multiple specs targeting the same plugin merge `opts` (tables and functions), `dependencies`, `keys`, `actions`, `settings`, and `modes`; supports `optional = true`, `enabled`, and `cond`.
 - **Automatic lazy loading** — Custom `package.loaders` hook lazy-loads plugins on `require()`, plus lazy wrappers for declarative `actions` and `keys`.
 - **Parallel git management** — Partial clones (`--filter=blob:none`) and parallel fetch/clone via `rex.exec.start`, with branch, tag, commit, pin, submodules, and full Semver range (`version = "^1.0"`) support.
@@ -56,9 +56,9 @@ require("lazy").setup({
 })
 ```
 
-## Plugin Spec Example (`~/.config/rex/lua/plugins/example.lua`)
+## Plugin Spec Example (`~/.config/rex/plugins/example.lua`)
 
-`lazy.rex` automatically adds `~/.config/rex/lua/` to `package.path`, so modular specs (`lua/plugins/*.lua`, `lua/plugins/<group>/init.lua`) and sibling helper modules (`require("plugins.<group>.helper")`) work just like `lazy.nvim`.
+Because Rex's default `package.path` is `~/.config/rex/?.lua;~/.config/rex/?/init.lua`, modular specs (`plugins/*.lua`, `plugins/<group>/init.lua`) and sibling helper modules (`require("plugins.<group>.helper")`) work natively. Neovim-style `lua/plugins/` layouts are also supported automatically.
 
 ```lua
 return {
