@@ -54,11 +54,10 @@ function M.register()
     args = { plugin = "string?", reload = "boolean?" },
     run = function(ctx, args)
       local res = Manage.install({ plugins = args and args.plugin or nil })
-      if args and args.reload == true then
-        res.reload = Manage.reload_config()
-      end
       if UI.is_interactive(ctx) then
         UI.show_install_result(res)
+      elseif args and args.reload == true then
+        res.reload = Manage.reload_config()
       end
       return res
     end,
@@ -76,11 +75,10 @@ function M.register()
         plugins = args and args.plugin or nil,
         force = args and args.force == true,
       })
-      if args and args.reload == true then
-        res.reload = Manage.reload_config()
-      end
       if UI.is_interactive(ctx) then
         UI.show_update_result(res)
+      elseif args and args.reload == true then
+        res.reload = Manage.reload_config()
       end
       return res
     end,
@@ -98,11 +96,10 @@ function M.register()
         plugins = args and args.plugin or nil,
         force = args and args.force == true,
       })
-      if args and args.reload == true then
-        res.reload = Manage.reload_config()
-      end
       if UI.is_interactive(ctx) then
         UI.show_sync_result(res)
+      elseif args and args.reload == true then
+        res.reload = Manage.reload_config()
       end
       return res
     end,
@@ -136,11 +133,10 @@ function M.register()
         plugins = args and args.plugin or nil,
         force = args and args.force == true,
       })
-      if args and args.reload == true then
-        res.reload = Manage.reload_config()
-      end
       if UI.is_interactive(ctx) then
         UI.show_restore_result(res)
+      elseif args and args.reload == true then
+        res.reload = Manage.reload_config()
       end
       return res
     end,
@@ -252,12 +248,12 @@ function M.register()
     keywords = "plugins lazy reload config",
     run = function(ctx)
       local res = Manage.reload_config()
-      if UI.is_interactive(ctx) then
+      if UI.is_interactive(ctx) and not res.reloaded then
         UI.show_report("Reload Rex Config", {
           {
-            title = res.reloaded and "Config reloaded" or "Reload failed",
-            subtitle = res.reloaded and res.output or res.error,
-            icon = res.reloaded and "checkmark.circle" or "exclamationmark.triangle",
+            title = "Reload failed",
+            subtitle = res.error,
+            icon = "exclamationmark.triangle",
           },
         }, false)
       end

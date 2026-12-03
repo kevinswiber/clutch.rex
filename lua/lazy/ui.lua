@@ -114,13 +114,15 @@ function M.show_report(title, lines, allow_reload)
   local choice = pick(title, items)
   if choice == "reload" then
     local res = Manage.reload_config()
-    M.show_report("Reload Rex Config", {
-      {
-        title = res.reloaded and "Config reloaded" or "Reload failed",
-        subtitle = res.reloaded and res.output or res.error,
-        icon = res.reloaded and "checkmark.circle" or "exclamationmark.triangle",
-      },
-    }, false)
+    if not res.reloaded then
+      M.show_report("Reload Rex Config", {
+        {
+          title = "Reload failed",
+          subtitle = res.error,
+          icon = "exclamationmark.triangle",
+        },
+      }, false)
+    end
   end
 end
 
@@ -464,13 +466,15 @@ function M.show_home()
     M.show_profile(Manage.profile())
   elseif choice == "reload" then
     local res = Manage.reload_config()
-    M.show_report("Reload Rex Config", {
-      {
-        title = res.reloaded and "Config reloaded" or "Reload failed",
-        subtitle = res.reloaded and res.output or res.error,
-        icon = res.reloaded and "checkmark.circle" or "exclamationmark.triangle",
-      },
-    }, false)
+    if not res.reloaded then
+      M.show_report("Reload Rex Config", {
+        {
+          title = "Reload failed",
+          subtitle = res.error,
+          icon = "exclamationmark.triangle",
+        },
+      }, false)
+    end
   end
 end
 

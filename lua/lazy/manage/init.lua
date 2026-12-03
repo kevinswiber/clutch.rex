@@ -693,22 +693,62 @@ function M.profile()
 end
 
 --- Trigger `rex config reload` on the local Rex server.
----@return {reloaded: boolean, output?: string, error?: string}
-function M.reload_config()
+--- Runs detached after a brief delay by default so the calling Rex action exits
+--- cleanly before the server cancels in-flight Lua actions during reload.
+---@param opts? {delay?: number, sync?: boolean, check?: boolean}
+---@return {reloaded: boolean, scheduled?: boolean, output?: string, error?: string}
+function M.reload_config(opts)
+  opts = opts or {}
   local cli = Process.find_rex_cli()
   if not cli then
     return { reloaded = false, error = "Could not locate the `rex` CLI executable" }
   end
-  local res, err = Process.exec({ cli, "config", "reload" }, { timeout = 15 })
-  if not res or not res.ok then
+
+  if opts.check ~= false then
+    local chk, cerr = Process.exec({ cli, "--autostart=false", "config", "check" }, { timeout = 15 })
+    if not chk or not chk.ok then
+      return {
+        reloaded = false,
+        error = cerr
+          or (chk and Util.trim(chk.stderr ~= "" and chk.stderr or chk.stdout))
+          or "rex config check failed",
+      }
+    end
+  end
+
+  if opts.sync then
+    local res, err = Process.exec({ cli, "--autostart=false", "config", "reload" }, { timeout = 15 })
+    if not res or not res.ok then
+      return {
+        reloaded = false,
+        error = err or (res and Util.trim(res.stderr ~= "" and res.stderr or res.stdout)) or "rex config reload failed",
+      }
+    end
     return {
-      reloaded = false,
-      error = err or (res and Util.trim(res.stderr ~= "" and res.stderr or res.stdout)) or "rex config reload failed",
+      reloaded = true,
+      output = Util.trim(res.stdout),
     }
+  end
+
+  local delay = opts.delay or 0.15
+  local handle, err = Process.start(
+    {
+      "/bin/sh",
+      "-c",
+      'sleep "$1"; exec "$2" --autostart=false config reload',
+      "sh",
+      tostring(delay),
+      cli,
+    },
+    { detach = true, stdout = false, stderr = false }
+  )
+  if not handle then
+    return { reloaded = false, error = err or "Failed to schedule rex config reload" }
   end
   return {
     reloaded = true,
-    output = Util.trim(res.stdout),
+    scheduled = true,
+    output = "Scheduled `rex config reload`",
   }
 end
 
