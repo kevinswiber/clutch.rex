@@ -556,6 +556,81 @@ test("security: sandboxed lazy.lua blocks globals/hooks and URL validator blocks
   assert_true(ep._.pkg_shell.zsh == nil, "path traversal in lazy.lua shell must be rejected")
 end)
 
+test("shell hooks: discovery, SHA-256 approval, tamper pause, revoke, declarative shell opt-in", function()
+  local plug_dir = Util.join(tmp_root, "shell_plug")
+  Fs.mkdir_p(Util.join(plug_dir, "lua"))
+  Fs.mkdir_p(Util.join(plug_dir, "shell", "zsh"))
+  Fs.mkdir_p(Util.join(plug_dir, "shell", "bash"))
+  Fs.mkdir_p(Util.join(plug_dir, "shell", "fish", "conf.d"))
+
+  Fs.write_file(Util.join(plug_dir, "lua", "shell_plug.lua"), "return { setup = function() end }\n")
+  local zsh_hook = Util.join(plug_dir, "shell", "zsh", "hook.zsh")
+  local bash_hook = Util.join(plug_dir, "shell", "bash", "hook.bash")
+  local fish_hook = Util.join(plug_dir, "shell", "fish", "conf.d", "hook.fish")
+  Fs.write_file(zsh_hook, "# zsh hook v1\n")
+  Fs.write_file(bash_hook, "# bash hook v1\n")
+  Fs.write_file(fish_hook, "# fish hook v1\n")
+
+  local sh_root = Util.join(tmp_root, "root_shell")
+  local sh_state = Util.join(tmp_root, "state_shell")
+  local sh_cfg = Util.join(tmp_root, "cfg_shell")
+  local sh_opts = {
+    root = sh_root,
+    state_dir = sh_state,
+    config_dir = sh_cfg,
+    lockfile = Util.join(sh_cfg, "lazy-lock.json"),
+    actions = { enabled = false },
+  }
+
+  -- 1. Unspecified `shell`: discovered as `pending`, NOT sourced in init.*
+  lazy.setup({ { dir = plug_dir, name = "shell_plug" } }, sh_opts)
+  local st1 = lazy.shell.sync_loaders()
+  assert_eq(#st1.pending, 1)
+  assert_eq(#st1.changed, 0)
+  local init_zsh_1 = Fs.read_file(lazy.shell.loader_path("zsh")) or ""
+  assert_true(not init_zsh_1:find("hook.zsh", 1, true), "pending hook must not be sourced")
+
+  -- 2. Approve: SHA-256 pinned, sourced in init.zsh, init.bash, init.fish
+  local ok_app, app_err = lazy.shell.approve("shell_plug")
+  assert_true(ok_app, app_err)
+  local st2 = lazy.shell.status()
+  assert_eq(#st2.pending, 0)
+  assert_eq(st2.plugins[1].shells.zsh[1].state, "approved")
+  local init_zsh_2 = Fs.read_file(lazy.shell.loader_path("zsh")) or ""
+  local init_bash_2 = Fs.read_file(lazy.shell.loader_path("bash")) or ""
+  local init_fish_2 = Fs.read_file(lazy.shell.loader_path("fish")) or ""
+  assert_true(init_zsh_2:find("hook.zsh", 1, true) ~= nil, "approved zsh hook should be sourced")
+  assert_true(init_bash_2:find("hook.bash", 1, true) ~= nil, "approved bash hook should be sourced")
+  assert_true(init_fish_2:find("hook.fish", 1, true) ~= nil, "approved fish hook should be sourced")
+
+  -- Managed `shell/` dir inside `root` must never be scheduled for cleanup
+  require("lazy.core.spec").update_state()
+  assert_eq(#Config.to_clean, 0, "managed shell/ directory must never be in Config.to_clean")
+
+  -- 3. Modifying hook file pauses it (`changed`) and removes from init.zsh on sync
+  Fs.write_file(zsh_hook, "# zsh hook v2 (modified)\n")
+  local st3 = lazy.shell.sync_loaders()
+  assert_eq(#st3.changed, 1, "modified hook must be flagged as changed")
+  local init_zsh_3 = Fs.read_file(lazy.shell.loader_path("zsh")) or ""
+  assert_true(not init_zsh_3:find("hook.zsh", 1, true), "changed hook must be paused until re-approved")
+
+  -- 4. Revoke removes approval
+  assert_true(lazy.shell.revoke("shell_plug"))
+  local st4 = lazy.shell.status()
+  assert_eq(#st4.pending, 1)
+
+  -- 5. Declarative per-shell spec (`shell = { zsh = true, bash = false }`)
+  lazy.setup({ { dir = plug_dir, name = "shell_plug", shell = { zsh = true, bash = false } } }, sh_opts)
+  local st5 = lazy.shell.sync_loaders()
+  assert_eq(st5.plugins[1].shells.zsh[1].state, "enabled")
+  assert_eq(st5.plugins[1].shells.bash[1].state, "disabled")
+  assert_eq(st5.plugins[1].shells.fish[1].state, "pending")
+  local init_zsh_5 = Fs.read_file(lazy.shell.loader_path("zsh")) or ""
+  local init_bash_5 = Fs.read_file(lazy.shell.loader_path("bash")) or ""
+  assert_true(init_zsh_5:find("hook.zsh", 1, true) ~= nil)
+  assert_true(not init_bash_5:find("hook.bash", 1, true))
+end)
+
 -- Cleanup temp directory
 Fs.rm_rf(tmp_root)
 

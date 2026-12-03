@@ -174,38 +174,29 @@ function M.info(dir)
   end
   local info = { dirty = false }
 
-  local head = M.exec({ "rev-parse", "HEAD" }, { cwd = dir, timeout = 5 })
-  if head and head.ok then
-    info.commit = Util.trim(head.stdout)
-    info.short_commit = info.commit:sub(1, 7)
-  end
-
-  local branch = M.exec({ "symbolic-ref", "--short", "HEAD" }, { cwd = dir, timeout = 5 })
-  if branch and branch.ok then
-    local b = Util.trim(branch.stdout)
-    if b ~= "" then
-      info.branch = b
+  local meta = M.exec({ "log", "-1", "--format=%H%x1f%s%x1f%ci%x1f%D" }, { cwd = dir, timeout = 5 })
+  if meta and meta.ok then
+    local parts = Util.split(Util.trim(meta.stdout), "\31", true)
+    if parts[1] and parts[1] ~= "" then
+      info.commit = parts[1]
+      info.short_commit = parts[1]:sub(1, 7)
     end
-  end
-
-  local tag = M.exec({ "describe", "--tags", "--exact-match", "HEAD" }, { cwd = dir, timeout = 5 })
-  if tag and tag.ok then
-    local t = Util.trim(tag.stdout)
-    if t ~= "" then
-      info.tag = t
+    info.subject = parts[2]
+    info.date = parts[3]
+    local deco = parts[4] or ""
+    local branch = deco:match("HEAD%s*%->%s*([^,]+)")
+    if branch and branch ~= "" then
+      info.branch = Util.trim(branch)
+    end
+    local tag = deco:match("tag:%s*([^,]+)")
+    if tag and tag ~= "" then
+      info.tag = Util.trim(tag)
     end
   end
 
   local status = M.exec({ "status", "--porcelain", "--untracked-files=no" }, { cwd = dir, timeout = 5 })
   if status and status.ok then
     info.dirty = Util.trim(status.stdout) ~= ""
-  end
-
-  local meta = M.exec({ "log", "-1", "--format=%s%x1f%ci" }, { cwd = dir, timeout = 5 })
-  if meta and meta.ok then
-    local parts = Util.split(Util.trim(meta.stdout), "\31", true)
-    info.subject = parts[1]
-    info.date = parts[2]
   end
 
   return info

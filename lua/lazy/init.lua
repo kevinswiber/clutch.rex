@@ -119,6 +119,7 @@ M.status = Manage.status
 M.health = Manage.health
 M.verify = Manage.verify
 M.profile = Manage.profile
+M.shell = require("lazy.manage.shell")
 M.reload_config = Manage.reload_config
 
 return M

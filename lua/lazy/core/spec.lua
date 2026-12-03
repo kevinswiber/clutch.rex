@@ -848,7 +848,8 @@ function M.update_state()
     end
   end
 
-  -- Never mark lazy.rex's own installation directory for deletion if bootstrapped inside `root`.
+  -- Never mark lazy.rex's managed `shell/` loader dir or its own installation dir for cleanup.
+  installed_dirs["shell"] = nil
   if Config.me and Config.me:sub(1, #prefix) == prefix then
     installed_dirs[Util.basename(Config.me)] = nil
   end

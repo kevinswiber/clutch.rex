@@ -230,7 +230,153 @@ function M.show_status()
   end
 end
 
+--- Prompt the user to approve/inspect/skip any pending or modified shell hooks.
+---@param pending table[]?
+---@param changed table[]?
+function M.prompt_shell_hooks(pending, changed)
+  local queue = {}
+  for _, item in ipairs(changed or {}) do
+    queue[#queue + 1] = { name = item.name, shells = item.shells, entries = item.entries, reason = "changed" }
+  end
+  for _, item in ipairs(pending or {}) do
+    queue[#queue + 1] = { name = item.name, shells = item.shells, entries = item.entries, reason = "pending" }
+  end
+
+  for _, item in ipairs(queue) do
+    local verb = item.reason == "changed" and "updated its shell hooks" or "includes shell hooks"
+    local shell_list = table.concat(item.shells or {}, ", ")
+    local done = false
+    while not done do
+      local choice = pick(
+        item.name .. " " .. verb .. " (" .. shell_list .. ")",
+        {
+          {
+            id = "approve",
+            title = "Enable Shell Hooks",
+            subtitle = "SHA-256 pin and add to " .. Manage.shell_status().loader_dir .. "/init.*",
+            icon = "checkmark.shield",
+          },
+          {
+            id = "inspect",
+            title = "Inspect Hook Files",
+            subtitle = "View hook paths and SHA-256 digests before deciding",
+            icon = "magnifyingglass",
+          },
+          {
+            id = "skip",
+            title = "Skip / Keep Disabled",
+            subtitle = "You can review later via `Plugins: Shell Hooks`",
+            icon = "xmark.circle",
+          },
+        },
+        "Review shell hooks before enabling"
+      )
+      if choice == "approve" then
+        Manage.shell_approve(item.name)
+        done = true
+      elseif choice == "inspect" then
+        local inspect_lines = {}
+        for _, sh in ipairs({ "zsh", "bash", "fish" }) do
+          for _, h in ipairs((item.entries and item.entries[sh]) or {}) do
+            inspect_lines[#inspect_lines + 1] = {
+              title = "[" .. sh .. "] " .. h.rel .. " (" .. h.state .. ")",
+              subtitle = h.path .. (h.sha256 and (" · sha256:" .. h.sha256:sub(1, 12)) or ""),
+              icon = "doc.text",
+            }
+          end
+        end
+        M.show_report("Shell Hooks: " .. item.name, inspect_lines, false)
+      else
+        done = true
+      end
+    end
+  end
+end
+
+function M.show_shell()
+  local st = Manage.shell_status()
+  local items = {
+    {
+      id = "snippets",
+      title = "Setup Snippets (zsh / bash / fish)",
+      subtitle = "One line to add once to your shell rc file",
+      icon = "terminal",
+    },
+  }
+  local by_name = {}
+  for _, p in ipairs(st.plugins or {}) do
+    by_name[p.name] = p
+    local summary_parts = {}
+    for _, sh in ipairs({ "zsh", "bash", "fish" }) do
+      local hooks = p.shells[sh]
+      if hooks and #hooks > 0 then
+        summary_parts[#summary_parts + 1] = sh .. ":" .. hooks[1].state
+      end
+    end
+    local icon = (#(p.changed or {}) > 0 or #(p.pending or {}) > 0) and "exclamationmark.triangle"
+      or "checkmark.circle"
+    items[#items + 1] = {
+      id = "plugin:" .. p.name,
+      title = p.name,
+      subtitle = table.concat(summary_parts, " · "),
+      icon = icon,
+    }
+  end
+  if #(st.plugins or {}) == 0 then
+    items[#items + 1] = {
+      id = "none",
+      title = "No installed plugins ship shell hooks",
+      icon = "info.circle",
+    }
+  end
+
+  local choice = pick("Plugins: Shell Hooks", items, "Manage plugin shell hooks")
+  if choice == "snippets" then
+    M.show_report("Shell Hook Loader Snippets", {
+      { title = "zsh (~/.zshrc)", subtitle = st.snippets.zsh, icon = "terminal" },
+      { title = "bash (~/.bashrc)", subtitle = st.snippets.bash, icon = "terminal" },
+      { title = "fish (config.fish)", subtitle = st.snippets.fish, icon = "terminal" },
+    }, false)
+  elseif choice and choice:sub(1, 7) == "plugin:" then
+    local name = choice:sub(8)
+    local p = by_name[name]
+    if p then
+      local detail_items = {
+        { id = "approve", title = "Approve & Enable All Hooks", subtitle = "SHA-256 pin and regenerate init.*", icon = "checkmark.shield" },
+        { id = "revoke", title = "Revoke Approval", subtitle = "Remove from shell-trust.json and init.*", icon = "xmark.circle" },
+      }
+      for _, sh in ipairs({ "zsh", "bash", "fish" }) do
+        for _, h in ipairs(p.shells[sh] or {}) do
+          detail_items[#detail_items + 1] = {
+            id = "file:" .. sh .. ":" .. h.rel,
+            title = "[" .. sh .. "] " .. h.rel .. " — " .. h.state,
+            subtitle = h.path .. (h.sha256 and (" · sha256:" .. h.sha256:sub(1, 12)) or ""),
+            icon = "doc.text",
+          }
+        end
+      end
+      local act = pick("Shell Hooks: " .. name, detail_items)
+      if act == "approve" then
+        local ok, err = Manage.shell_approve(name)
+        M.show_report("Shell Hooks: " .. name, {
+          {
+            title = ok and "Approved shell hooks" or "Failed to approve",
+            subtitle = ok and ("Updated " .. st.loader_dir .. "/init.*") or err,
+            icon = ok and "checkmark.circle" or "exclamationmark.triangle",
+          },
+        }, false)
+      elseif act == "revoke" then
+        Manage.shell_revoke(name)
+        M.show_report("Shell Hooks: " .. name, {
+          { title = "Revoked shell hook approval", subtitle = "Updated " .. st.loader_dir .. "/init.*", icon = "checkmark.circle" },
+        }, false)
+      end
+    end
+  end
+end
+
 function M.show_install_result(res)
+  M.prompt_shell_hooks(res.shell_pending, res.shell_changed)
   local lines = {}
   for _, item in ipairs(res.installed or {}) do
     lines[#lines + 1] = {
@@ -253,6 +399,7 @@ function M.show_install_result(res)
 end
 
 function M.show_update_result(res)
+  M.prompt_shell_hooks(res.shell_pending, res.shell_changed)
   local lines = {}
   for _, item in ipairs(res.updated or {}) do
     lines[#lines + 1] = {
@@ -343,6 +490,9 @@ function M.show_build_result(res)
 end
 
 function M.show_sync_result(res)
+  local upd = res.update or {}
+  local inst = res.install or {}
+  M.prompt_shell_hooks(upd.shell_pending or inst.shell_pending, upd.shell_changed or inst.shell_changed)
   local lines = {}
   for _, item in ipairs(res.install and res.install.installed or {}) do
     lines[#lines + 1] = { title = "Installed " .. item.name, subtitle = item.commit, icon = "arrow.down.circle" }
@@ -463,6 +613,7 @@ function M.show_home()
     { id = "build", title = "Build", subtitle = "Run plugin build hooks", icon = "hammer" },
     { id = "health", title = "Health Check", subtitle = "Verify git, specs, repos, and lockfile", icon = "stethoscope" },
     { id = "verify", title = "Verify Integrity", subtitle = "Check lockfile SHAs, origins, dirty trees, and signatures", icon = "checkmark.shield" },
+    { id = "shell", title = "Shell Hooks", subtitle = "Approve, revoke, or view setup snippets for plugin shell hooks", icon = "terminal" },
     { id = "profile", title = "Startup Profile", subtitle = "Total setup: " .. fmt_ms(st.setup_ms), icon = "stopwatch" },
     { id = "reload", title = "Reload Rex Config", subtitle = "Run `rex config reload`", icon = "arrow.clockwise" },
   }, "Choose a plugin action")
@@ -487,6 +638,8 @@ function M.show_home()
     M.show_health(Manage.health())
   elseif choice == "verify" then
     M.show_verify(Manage.verify())
+  elseif choice == "shell" then
+    M.show_shell()
   elseif choice == "profile" then
     M.show_profile(Manage.profile())
   elseif choice == "reload" then

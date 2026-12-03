@@ -4,6 +4,7 @@ local Git = require("lazy.manage.git")
 local Lock = require("lazy.manage.lock")
 local Process = require("lazy.core.process")
 local Runner = require("lazy.manage.runner")
+local Shell = require("lazy.manage.shell")
 local Spec = require("lazy.core.spec")
 local Util = require("lazy.core.util")
 
@@ -249,6 +250,9 @@ function M.install(opts)
   if opts.lockfile ~= false then
     Lock.update()
   end
+  local shell_st = Shell.sync_loaders()
+  summary.shell_pending = shell_st.pending
+  summary.shell_changed = shell_st.changed
   return summary
 end
 
@@ -364,6 +368,9 @@ function M.update(opts)
   if opts.lockfile ~= false then
     Lock.update()
   end
+  local shell_st = Shell.sync_loaders()
+  summary.shell_pending = shell_st.pending
+  summary.shell_changed = shell_st.changed
   return summary
 end
 
@@ -405,6 +412,9 @@ function M.clean(opts)
   Spec.update_state()
   if not opts.dry_run and opts.lockfile ~= false then
     Lock.update()
+  end
+  if not opts.dry_run then
+    Shell.sync_loaders()
   end
   return summary
 end
@@ -463,6 +473,9 @@ function M.restore(opts)
     end
   end
 
+  local shell_st = Shell.sync_loaders()
+  summary.shell_pending = shell_st.pending
+  summary.shell_changed = shell_st.changed
   return summary
 end
 
@@ -887,5 +900,10 @@ function M.reload_config(opts)
     output = "Scheduled `rex config reload`",
   }
 end
+
+M.shell_status = Shell.status
+M.shell_approve = Shell.approve
+M.shell_revoke = Shell.revoke
+M.shell_sync = Shell.sync_loaders
 
 return M

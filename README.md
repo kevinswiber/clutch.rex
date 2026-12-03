@@ -9,7 +9,8 @@ A [lazy.nvim](https://github.com/folke/lazy.nvim)-inspired plugin manager for [R
 - **Fragment merging** — Multiple specs targeting the same plugin merge `opts` (tables and functions), `dependencies`, `keys`, `actions`, `settings`, and `modes`; supports `optional = true`, `enabled`, and `cond`.
 - **Automatic lazy loading** — Custom `package.loaders` hook lazy-loads plugins on `require()`, plus lazy wrappers for declarative `actions` and `keys`.
 - **Parallel git management** — Partial clones (`--filter=blob:none`) and parallel fetch/clone via `rex.exec.start`, with branch, tag, commit, pin, submodules, and full Semver range (`version = "^1.0"`) support.
-- **Deterministic lockfile** — `lazy-lock.json` for reproducible installs and `lazy_restore`.
+- **Lockfile & security hardening** — `lazy-lock.json` lockfile-first installs, `lazy_verify` integrity checks, sandboxed `lazy.lua` metadata, safe git flags, and optional commit/tag signature verification.
+- **Managed shell hooks** — Opt-in / SHA-256-pinned shell hooks (`zsh`, `bash`, `fish`) via one managed `source` line (`~/.local/share/rex/lazy/shell/init.*`).
 - **Post-install/update builds** — `build` hooks (shell string, argv table, or Lua function).
 - **Native Rex UI & CLI** — Interactive Command Palette menus via `rex.ui.pick` and JSON-returning CLI actions via `rex do lazy_* --json`.
 
@@ -146,17 +147,36 @@ See the full [Plugin Authoring Guide](docs/writing-plugins.md) and runnable exam
 | **Plugins: Build** | `rex do lazy_build --json` | Re-run declared `build` steps |
 | **Plugins: Log** | `rex do lazy_log plugin=foo --json` | View recent commits |
 | **Plugins: Health Check** | `rex do lazy_health --json` | Diagnose git, specs, dirty repos, lockfile drift |
+| **Plugins: Verify Integrity** | `rex do lazy_verify --json` | Verify lockfile SHAs, allowed URLs, dirty trees, and signatures |
+| **Plugins: Shell Hooks** | `rex do lazy_shell --json` | Inspect, approve, revoke, or view snippets for plugin shell hooks |
 | **Plugins: Startup Profile** | `rex do lazy_profile --json` | Inspect setup and per-plugin load timings |
 | **Plugins: Reload Rex Config** | `rex do lazy_reload --json` | Run `rex config reload` |
+
+## Shell Hooks
+
+Plugins that ship shell integration (`shell/zsh/*.zsh`, `shell/bash/*.bash`, `shell/fish/conf.d/*.fish`) are **never enabled silently**. Add one static loader line once to your shell rc:
+
+- **zsh** (`~/.zshrc`): `source "${XDG_DATA_HOME:-$HOME/.local/share}/rex/lazy/shell/init.zsh"`
+- **bash** (`~/.bashrc`): `source "${XDG_DATA_HOME:-$HOME/.local/share}/rex/lazy/shell/init.bash"`
+- **fish** (`config.fish`): `source "$HOME/.local/share/rex/lazy/shell/init.fish"`
+
+Approve hooks interactively when prompted after **Plugins: Sync** / **Plugins: Install** (SHA-256 pinned in `~/.local/state/rex/lazy/shell-trust.json`, automatically paused if an update modifies the hook), or opt in/out declaratively in your plugin spec (`shell = true`, `shell = false`, or `shell = { zsh = true, fish = true, bash = false }`).
+
+## Security
+
+- **`lazy.lua` sandboxing:** Plugin self-metadata runs in an empty Lua sandbox (no globals, no bytecode) with an explicit allowlist (`name`, `main`, `dependencies`, `opts`, `shell`). Plugins cannot inject `build`, `init`, `config`, `settings`, `keys`, or `actions`.
+- **Git hardening:** All git commands run with `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.ext.allow=never`; `http://` and `git://` URLs are rejected by default (`security.allow_insecure_urls = false`).
+- **Lockfile integrity:** `lazy_install` honors exact 40-char SHAs in `lazy-lock.json` by default (`security.lockfile_install = true`). Set `security.strict_lockfile = true` to refuse loading remote plugins whose `HEAD` or working tree diverges from `lazy-lock.json`, and `verify_signature = true` (global or per-plugin) to require valid GPG/SSH git signatures.
 
 ## Running Tests
 
 ```sh
 # Inside Rex's GopherLua 5.1 runtime
 rex config check tests/lazy_spec.lua
+rex config check tests/git_spec.lua
 
 # Standalone LuaJIT / Lua
-luajit tests/lazy_spec.lua
+luajit tests/lazy_spec.lua && luajit tests/git_spec.lua
 ```
 
 ## Example Plugins

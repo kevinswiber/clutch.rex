@@ -211,6 +211,38 @@ function M.register()
   })
 
   rex.action({
+    name = "lazy_shell",
+    title = "Plugins: Shell Hooks",
+    description = "Inspect, approve, revoke, or sync managed shell hook loaders (zsh, bash, fish).",
+    category = category,
+    keywords = "plugins lazy shell hooks zsh bash fish",
+    args = { action = "string?", plugin = "string?", shell = "string?" },
+    run = function(ctx, args)
+      local act = args and args.action or nil
+      if act == "approve" then
+        local ok, err = Manage.shell_approve(args.plugin, args.shell)
+        if not ok then
+          error(err or "Failed to approve shell hooks", 0)
+        end
+        return Manage.shell_status({ plugins = args.plugin })
+      elseif act == "revoke" then
+        local ok, err = Manage.shell_revoke(args.plugin, args.shell)
+        if not ok then
+          error(err or "Failed to revoke shell hooks", 0)
+        end
+        return Manage.shell_status({ plugins = args.plugin })
+      elseif act == "sync" then
+        return Manage.shell_sync()
+      end
+      if UI.is_interactive(ctx) then
+        UI.show_shell()
+        return
+      end
+      return Manage.shell_status({ plugins = args and args.plugin or nil })
+    end,
+  })
+
+  rex.action({
     name = "lazy_verify",
     title = "Plugins: Verify Integrity",
     description = "Verify installed plugins match exact lazy-lock.json SHAs, allowed URLs, and signatures.",
