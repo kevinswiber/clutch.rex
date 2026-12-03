@@ -388,6 +388,8 @@ local SCALAR_FIELDS = {
   "enabled",
   "cond",
   "event",
+  "shell",
+  "verify_signature",
 }
 
 --- Rebuild resolved properties for all plugins from their fragments.
@@ -521,7 +523,151 @@ function Spec:rebuild()
   self.plugins = resolved
 end
 
+-- Check that a value contains only plain data (no functions, userdata, or threads).
+local function sanitize_plain_data(val, depth)
+  depth = depth or 0
+  if depth > 16 then
+    return nil, "metadata nesting too deep"
+  end
+  local tv = type(val)
+  if tv == "nil" or tv == "boolean" or tv == "number" or tv == "string" then
+    return val, nil
+  end
+  if tv ~= "table" then
+    return nil, "disallowed value type `" .. tv .. "` in plugin metadata"
+  end
+  local out = {}
+  for k, v in pairs(val) do
+    if type(k) ~= "string" and type(k) ~= "number" then
+      return nil, "disallowed key type `" .. type(k) .. "` in plugin metadata"
+    end
+    local sv, err = sanitize_plain_data(v, depth + 1)
+    if err then
+      return nil, err
+    end
+    out[k] = sv
+  end
+  return out, nil
+end
+
+local function is_safe_rel_path(p)
+  if type(p) ~= "string" or p == "" then
+    return false
+  end
+  if p:sub(1, 1) == "/" or p:sub(1, 1) == "~" or p:find("\\", 1, true) then
+    return false
+  end
+  for seg in p:gmatch("[^/]+") do
+    if seg == ".." then
+      return false
+    end
+  end
+  return true
+end
+
+local PKG_ALLOWED_FIELDS = {
+  [1] = true,
+  name = true,
+  main = true,
+  dependencies = true,
+  opts = true,
+  shell = true,
+}
+
+--- Sanitize a single plugin spec returned from an untrusted `lazy.lua` / `rex-plugin.lua`.
+--- Strips executable hooks (build/init/config/settings/keys/actions) and validates plain data.
+---@param raw table
+---@param pkg_path string
+---@param spec_loader table
+---@return table? sanitized
+---@return table? pkg_shell
+local function sanitize_pkg_spec(raw, pkg_path, spec_loader)
+  local out = {}
+  local pkg_shell = nil
+  for k, v in pairs(raw) do
+    if not PKG_ALLOWED_FIELDS[k] then
+      spec_loader:warn("Ignoring disallowed field `" .. tostring(k) .. "` in " .. pkg_path)
+    elseif k == "shell" then
+      if type(v) == "table" then
+        local clean_shell = {}
+        for sh, rel in pairs(v) do
+          if (sh == "zsh" or sh == "bash" or sh == "fish") and is_safe_rel_path(rel) then
+            clean_shell[sh] = rel
+          else
+            spec_loader:warn("Ignoring unsafe shell hook entry `" .. tostring(sh) .. "` in " .. pkg_path)
+          end
+        end
+        if next(clean_shell) ~= nil then
+          pkg_shell = clean_shell
+        end
+      end
+    elseif k == "dependencies" then
+      if type(v) == "string" then
+        out.dependencies = v
+      elseif type(v) == "table" then
+        local deps = {}
+        for _, item in ipairs(v) do
+          if type(item) == "string" then
+            deps[#deps + 1] = item
+          elseif type(item) == "table" then
+            local clean_dep = sanitize_pkg_spec(item, pkg_path, spec_loader)
+            if clean_dep then
+              deps[#deps + 1] = clean_dep
+            end
+          end
+        end
+        out.dependencies = deps
+      end
+    elseif k == "opts" then
+      local clean_opts, err = sanitize_plain_data(v)
+      if err then
+        spec_loader:warn("Ignoring unsafe `opts` in " .. pkg_path .. ": " .. err)
+      elseif type(clean_opts) == "table" then
+        out.opts = clean_opts
+      end
+    elseif type(v) == "string" then
+      out[k] = v
+    end
+  end
+  return out, pkg_shell
+end
+
+--- Load and execute a plugin metadata file in an empty Lua sandbox (no globals, no bytecode).
+---@param pkg_path string
+---@return any result
+---@return string? err
+local function load_sandboxed_data_file(pkg_path)
+  local content, rerr = Fs.read_file(pkg_path)
+  if not content then
+    return nil, rerr or "failed to read file"
+  end
+  -- Reject precompiled Lua bytecode chunks.
+  if content:sub(1, 1) == "\27" then
+    return nil, "binary bytecode chunks are not allowed in plugin metadata"
+  end
+  local env = {}
+  local chunk, lerr
+  if type(setfenv) == "function" then
+    local loader = loadstring or load
+    chunk, lerr = loader(content, "@" .. pkg_path)
+    if chunk then
+      setfenv(chunk, env)
+    end
+  else
+    chunk, lerr = load(content, "@" .. pkg_path, "t", env)
+  end
+  if not chunk then
+    return nil, tostring(lerr)
+  end
+  local ok, ret = pcall(chunk)
+  if not ok then
+    return nil, tostring(ret)
+  end
+  return ret, nil
+end
+
 --- Load optional package metadata (`lazy.lua` / `rex-plugin.lua`) from installed plugin dirs.
+--- Evaluated in an empty Lua sandbox with strict field allowlisting.
 function Spec:load_pkg_specs()
   if not Config.options.pkg.enabled then
     return
@@ -535,28 +681,32 @@ function Spec:load_pkg_specs()
       for _, fname in ipairs(files) do
         local pkg_path = Util.join(plugin.dir, fname)
         if Fs.fast_file_exists(pkg_path) then
-          local chunk, err = loadfile(pkg_path)
-          if not chunk then
-            self:warn("Failed to parse " .. pkg_path .. ": " .. tostring(err))
-          else
-            local ok, spec = pcall(chunk)
-            if ok and type(spec) == "table" then
-              if spec[1] or spec.name or spec.dir or spec.url then
-                self:add_fragment(spec, { is_pkg = true })
-                added = true
-              elseif Util.is_list(spec) then
-                for _, item in ipairs(spec) do
-                  if type(item) == "table" then
-                    if not item[1] and not item.name and not item.dir and not item.url then
-                      item.name = plugin.name
-                    end
-                    self:add_fragment(item, { is_pkg = true })
-                    added = true
-                  end
+          local spec, err = load_sandboxed_data_file(pkg_path)
+          if err then
+            self:warn("Failed to load " .. pkg_path .. ": " .. err)
+          elseif type(spec) == "table" then
+            local items = {}
+            if spec[1] or spec.name or spec.opts or spec.dependencies or spec.main or spec.shell then
+              items[1] = spec
+            elseif Util.is_list(spec) then
+              for _, item in ipairs(spec) do
+                if type(item) == "table" then
+                  items[#items + 1] = item
                 end
               end
-            elseif not ok then
-              self:warn("Error evaluating " .. pkg_path .. ": " .. tostring(spec))
+            end
+            for _, item in ipairs(items) do
+              local clean, pkg_shell = sanitize_pkg_spec(item, pkg_path, self)
+              if clean then
+                if not clean[1] and not clean.name then
+                  clean.name = plugin.name
+                end
+                local target = self:add_fragment(clean, { is_pkg = true })
+                if target and pkg_shell then
+                  target._.pkg_shell = pkg_shell
+                end
+                added = true
+              end
             end
           end
           break

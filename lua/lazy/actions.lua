@@ -211,6 +211,22 @@ function M.register()
   })
 
   rex.action({
+    name = "lazy_verify",
+    title = "Plugins: Verify Integrity",
+    description = "Verify installed plugins match exact lazy-lock.json SHAs, allowed URLs, and signatures.",
+    category = category,
+    keywords = "plugins lazy verify security integrity sha lockfile",
+    args = { plugin = "string?" },
+    run = function(ctx, args)
+      local res = Manage.verify({ plugins = args and args.plugin or nil })
+      if UI.is_interactive(ctx) then
+        UI.show_verify(res)
+      end
+      return res
+    end,
+  })
+
+  rex.action({
     name = "lazy_health",
     title = "Plugins: Health Check",
     description = "Diagnose git, plugin specs, missing repos, dirty trees, and lockfile drift.",

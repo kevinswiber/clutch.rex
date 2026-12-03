@@ -375,6 +375,28 @@ function M.show_sync_result(res)
   M.show_report("Plugins: Sync", lines, changed)
 end
 
+function M.show_verify(res)
+  local lines = {}
+  for _, item in ipairs(res.issues or {}) do
+    lines[#lines + 1] = {
+      title = "[ISSUE] " .. item.name,
+      subtitle = table.concat(item.problems or {}, "; "),
+      icon = "exclamationmark.triangle",
+    }
+  end
+  for _, item in ipairs(res.verified or {}) do
+    lines[#lines + 1] = {
+      title = "[OK] " .. item.name,
+      subtitle = "verified @" .. tostring(item.short_commit or item.commit),
+      icon = "checkmark.shield",
+    }
+  end
+  if #lines == 0 then
+    lines[1] = { title = "No remote plugins to verify", icon = "checkmark.circle" }
+  end
+  M.show_report("Plugins: Verify Integrity", lines, false)
+end
+
 function M.show_health(res)
   local icon_map = {
     ok = "checkmark.circle",
@@ -440,6 +462,7 @@ function M.show_home()
     { id = "restore", title = "Restore", subtitle = "Checkout exact commits from lazy-lock.json", icon = "lock" },
     { id = "build", title = "Build", subtitle = "Run plugin build hooks", icon = "hammer" },
     { id = "health", title = "Health Check", subtitle = "Verify git, specs, repos, and lockfile", icon = "stethoscope" },
+    { id = "verify", title = "Verify Integrity", subtitle = "Check lockfile SHAs, origins, dirty trees, and signatures", icon = "checkmark.shield" },
     { id = "profile", title = "Startup Profile", subtitle = "Total setup: " .. fmt_ms(st.setup_ms), icon = "stopwatch" },
     { id = "reload", title = "Reload Rex Config", subtitle = "Run `rex config reload`", icon = "arrow.clockwise" },
   }, "Choose a plugin action")
@@ -462,6 +485,8 @@ function M.show_home()
     M.show_build_result(Manage.build())
   elseif choice == "health" then
     M.show_health(Manage.health())
+  elseif choice == "verify" then
+    M.show_verify(Manage.verify())
   elseif choice == "profile" then
     M.show_profile(Manage.profile())
   elseif choice == "reload" then

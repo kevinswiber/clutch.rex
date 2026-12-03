@@ -11,6 +11,17 @@ local GIT_ENV = {
   GIT_TERMINAL_PROMPT = "0",
 }
 
+-- Safe git config overrides to prevent untrusted repositories or submodules
+-- from executing arbitrary hooks, fsmonitor commands, or ext:: transports.
+local GIT_SAFE_FLAGS = {
+  "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "protocol.ext.allow=never",
+}
+
 ---@return string
 function M.bin()
   local git = Process.find_git()
@@ -20,6 +31,41 @@ function M.bin()
   return git
 end
 
+--- Validate a git repository URL against transport and option-injection risks.
+---@param url any
+---@return boolean ok
+---@return string? err
+function M.validate_url(url)
+  if type(url) ~= "string" or url == "" then
+    return false, "Missing git URL"
+  end
+  if url:sub(1, 1) == "-" then
+    return false, "Unsafe git URL (must not start with '-'): " .. url
+  end
+  if url:match("^ext::") then
+    return false, "Disallowed git transport `ext::`: " .. url
+  end
+  if url:match("^https://") or url:match("^ssh://") or url:match("^git@") or url:match("^file://") then
+    return true, nil
+  end
+  if url:match("^http://") or url:match("^git://") then
+    if Config.options.security and Config.options.security.allow_insecure_urls then
+      return true, nil
+    end
+    return false, "Insecure git URL rejected (use https:// or ssh://, or set security.allow_insecure_urls = true): " .. url
+  end
+  return false, "Unsupported git URL scheme: " .. url
+end
+
+---@param sha any
+---@return boolean
+function M.is_full_sha(sha)
+  if type(sha) ~= "string" then
+    return false
+  end
+  return (#sha == 40 or #sha == 64) and sha:match("^[%da-f]+$") ~= nil
+end
+
 ---@param args string[]
 ---@param opts? {cwd?: string, timeout?: number, env?: table}
 ---@return table? result
@@ -27,6 +73,9 @@ end
 function M.exec(args, opts)
   opts = opts or {}
   local argv = { M.bin() }
+  for i = 1, #GIT_SAFE_FLAGS do
+    argv[#argv + 1] = GIT_SAFE_FLAGS[i]
+  end
   for i = 1, #args do
     argv[#argv + 1] = args[i]
   end
@@ -36,6 +85,22 @@ function M.exec(args, opts)
     timeout = opts.timeout or Config.options.git.timeout or 120,
     env = env,
   })
+end
+
+--- Verify the cryptographic GPG/SSH signature on a commit or tag.
+---@param dir string
+---@param ref? string defaults to HEAD
+---@param is_tag? boolean
+---@return boolean ok
+---@return string? detail
+function M.verify_signature(dir, ref, is_tag)
+  ref = ref or "HEAD"
+  local cmd = is_tag and "verify-tag" or "verify-commit"
+  local res, err = M.exec({ cmd, ref }, { cwd = dir, timeout = 15 })
+  if not res or not res.ok then
+    return false, err or (res and Util.trim(res.stderr ~= "" and res.stderr or res.stdout)) or (cmd .. " failed")
+  end
+  return true, Util.trim(res.stderr ~= "" and res.stderr or res.stdout)
 end
 
 ---@return LazySemver? version
@@ -83,6 +148,10 @@ end
 function M.sync_origin(plugin)
   if not plugin.url or plugin.url == "" or not plugin.dir or not M.is_repo(plugin.dir) then
     return false, nil
+  end
+  local ok_url, uerr = M.validate_url(plugin.url)
+  if not ok_url then
+    return false, uerr
   end
   local current = M.get_origin(plugin.dir)
   if current == plugin.url then
@@ -276,7 +345,11 @@ end
 ---@param plugin table
 ---@return string[]
 function M.clone_argv(plugin)
-  local argv = { M.bin(), "clone" }
+  local argv = { M.bin() }
+  for i = 1, #GIT_SAFE_FLAGS do
+    argv[#argv + 1] = GIT_SAFE_FLAGS[i]
+  end
+  argv[#argv + 1] = "clone"
   if Config.options.git.filter ~= false then
     argv[#argv + 1] = "--filter=blob:none"
   end
@@ -287,6 +360,7 @@ function M.clone_argv(plugin)
     argv[#argv + 1] = "--branch"
     argv[#argv + 1] = plugin.branch
   end
+  argv[#argv + 1] = "--"
   argv[#argv + 1] = plugin.url
   argv[#argv + 1] = plugin.dir
   return argv
@@ -296,7 +370,13 @@ end
 ---@param plugin table
 ---@return string[]
 function M.fetch_argv(plugin)
-  local argv = { M.bin(), "fetch", "--tags", "--prune" }
+  local argv = { M.bin() }
+  for i = 1, #GIT_SAFE_FLAGS do
+    argv[#argv + 1] = GIT_SAFE_FLAGS[i]
+  end
+  argv[#argv + 1] = "fetch"
+  argv[#argv + 1] = "--tags"
+  argv[#argv + 1] = "--prune"
   if plugin.submodules ~= false then
     argv[#argv + 1] = "--recurse-submodules=on-demand"
   end
@@ -345,8 +425,9 @@ end
 ---@return boolean ok
 ---@return string? err
 function M.clone(plugin)
-  if not plugin.url or plugin.url == "" then
-    return false, "Plugin `" .. plugin.name .. "` has no git URL"
+  local ok_url, uerr = M.validate_url(plugin.url)
+  if not ok_url then
+    return false, uerr
   end
   local ok_dir, derr = Fs.mkdir_p(Util.dirname(plugin.dir))
   if not ok_dir then

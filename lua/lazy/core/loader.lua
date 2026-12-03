@@ -268,6 +268,37 @@ local function run_config(plugin)
   end
 end
 
+--- Verify lockfile integrity before loading when `security.strict_lockfile = true`.
+---@param plugin table
+---@return boolean ok
+---@return string? err
+local function check_strict_lockfile(plugin)
+  if not (Config.options.security and Config.options.security.strict_lockfile) then
+    return true, nil
+  end
+  if plugin._.is_local or plugin.virtual or not plugin.dir then
+    return true, nil
+  end
+  local Git = require("lazy.manage.git")
+  local Lock = require("lazy.manage.lock")
+  local locked = Lock.get(plugin)
+  if not locked or not Git.is_full_sha(locked.commit) then
+    return false, "strict_lockfile: plugin `" .. plugin.name .. "` has no valid locked commit in lazy-lock.json"
+  end
+  local info = Git.info(plugin.dir)
+  if not info or not info.commit then
+    return false, "strict_lockfile: plugin `" .. plugin.name .. "` is not a valid git repository"
+  end
+  if info.commit ~= locked.commit then
+    return false,
+      "strict_lockfile: plugin `" .. plugin.name .. "` HEAD (" .. info.commit:sub(1, 7) .. ") does not match lockfile (" .. locked.commit:sub(1, 7) .. ")"
+  end
+  if info.dirty then
+    return false, "strict_lockfile: plugin `" .. plugin.name .. "` has uncommitted modifications"
+  end
+  return true, nil
+end
+
 --- Load one or more plugins immediately (with dependencies, plugin/*.lua, handlers, and config).
 --- Accepts a plugin name/table, a list of them, or `{ plugins = ... }` (matching lazy.nvim).
 ---@param plugins string|table|(string|table)[]
@@ -294,7 +325,13 @@ function M.load(plugins, reason, opts)
       elseif plugin._.cond == false and not (opts and opts.force) then
         -- skipped by cond
       else
-        M._load_one(plugin, reason or { manual = true }, opts)
+        local ok_lock, lock_err = check_strict_lockfile(plugin)
+        if not ok_lock then
+          plugin._.error = lock_err
+          Util.log("error", lock_err)
+        else
+          M._load_one(plugin, reason or { manual = true }, opts)
+        end
       end
     end
   end

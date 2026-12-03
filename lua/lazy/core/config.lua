@@ -77,6 +77,18 @@ function M.build_defaults()
       enabled = true,
       files = { "lazy.lua", "rex-plugin.lua" },
     },
+    -- Supply-chain and integrity settings.
+    security = {
+      -- Reject unencrypted http:// and git:// URLs by default.
+      allow_insecure_urls = false,
+      -- When true, refuse to load remote plugins whose HEAD differs from lazy-lock.json
+      -- or whose working tree has uncommitted tracked changes.
+      strict_lockfile = false,
+      -- Verify git commit/tag signatures on install/update/verify (can also be set per plugin).
+      verify_signature = false,
+      -- Honor exact locked commits from lazy-lock.json during install().
+      lockfile_install = true,
+    },
     -- Register built-in `lazy*` Rex actions in the Command Palette / CLI.
     actions = {
       enabled = true,

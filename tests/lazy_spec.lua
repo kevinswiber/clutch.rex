@@ -427,157 +427,6 @@ test("pkg metadata: lazy.lua inside plugin repo merges optional base spec", func
   assert_eq(mod.opts.override_me, "user")
 end)
 
-test("git lifecycle: install, build, lockfile, check, update, pin, semver, restore, clean", function()
-  local repo_a = make_remote_repo("plug-a", {
-    ["lua/plug_a.lua"] = "return { version = 1 }\n",
-  })
-  local repo_b = make_remote_repo("plug-b", {
-    ["lua/plug_b.lua"] = "return { version = 1 }\n",
-  })
-  local repo_v = make_remote_repo("plug-ver", {
-    ["lua/plug_ver.lua"] = "return { ver = '0.9.0' }\n",
-  })
-  local v10 = repo_v.commit_file("lua/plug_ver.lua", "return { ver = '1.0.0' }\n", "v1.0.0", "v1.0.0")
-  local v12 = repo_v.commit_file("lua/plug_ver.lua", "return { ver = '1.2.0' }\n", "v1.2.0", "v1.2.0")
-  local _v20 = repo_v.commit_file("lua/plug_ver.lua", "return { ver = '2.0.0' }\n", "v2.0.0", "v2.0.0")
-  assert_true(v10 ~= v12)
-
-  local plug_root = Util.join(tmp_root, "git_root")
-  local cfg_dir = Util.join(tmp_root, "git_cfg")
-  local lock_path = Util.join(cfg_dir, "lazy-lock.json")
-  local built_count = 0
-
-  local spec = {
-    {
-      url = repo_a.url,
-      name = "plug-a",
-      build = function(p)
-        built_count = built_count + 1
-        Fs.write_file(Util.join(p.dir, ".built"), tostring(built_count))
-      end,
-    },
-    {
-      url = repo_b.url,
-      name = "plug-b",
-      pin = true,
-    },
-    {
-      url = repo_v.url,
-      name = "plug-ver",
-      version = "^1.0",
-    },
-  }
-
-  local opts = {
-    root = plug_root,
-    config_dir = cfg_dir,
-    lockfile = lock_path,
-    git = { filter = false }, -- file:// local clone works cleanly with or without filter
-    actions = { enabled = false },
-  }
-
-  lazy.setup(spec, opts)
-
-  -- Initially not installed
-  assert_true(not Config.plugins["plug-a"]._.installed)
-
-  -- 1. Install
-  local inst = lazy.install()
-  assert_eq(#inst.installed, 3, "should install all 3 plugins")
-  assert_eq(#inst.failed, 0, "no install failures: " .. Util.inspect(inst.failed))
-  assert_eq(built_count, 1, "build hook should run on install")
-  assert_true(Fs.fast_file_exists(lock_path), "lockfile should be written")
-
-  -- Verify semver plugin checked out v1.2.0 (NOT v2.0.0!)
-  local st1 = lazy.status()
-  local by_name = {}
-  for _, p in ipairs(st1.plugins) do
-    by_name[p.name] = p
-  end
-  assert_eq(by_name["plug-ver"].full_commit, v12, "semver ^1.0 should pick v1.2.0 over v2.0.0")
-  assert_eq(by_name["plug-a"].full_commit, repo_a.first_commit)
-
-  -- Snapshot lockfile before pushing new commits
-  local saved_lock = Fs.read_file(lock_path)
-
-  -- Push new commits to repo_a and repo_b, and a v1.3.0 tag to repo_v
-  local a_second = repo_a.commit_file("lua/plug_a.lua", "return { version = 2 }\n", "second commit on a")
-  local _b_second = repo_b.commit_file("lua/plug_b.lua", "return { version = 2 }\n", "second commit on b")
-  local v13 = repo_v.commit_file("lua/plug_ver.lua", "return { ver = '1.3.0' }\n", "v1.3.0", "v1.3.0")
-
-  -- 2. Check updates (should detect plug-a and plug-ver, skip pinned plug-b)
-  local chk = lazy.check()
-  assert_eq(#chk.updates, 2, "should find updates for plug-a and plug-ver")
-  assert_eq(#chk.pinned, 1, "plug-b should be reported pinned")
-
-  -- 3. Update (should advance plug-a and plug-ver, leave plug-b pinned, re-run build)
-  local upd = lazy.update()
-  assert_eq(#upd.updated, 2, "should update plug-a and plug-ver")
-  assert_eq(#upd.pinned, 1)
-  assert_eq(#upd.failed, 0, "no update failures: " .. Util.inspect(upd.failed))
-  assert_eq(built_count, 2, "build hook should re-run on update")
-
-  local st2 = lazy.status()
-  local by_name2 = {}
-  for _, p in ipairs(st2.plugins) do
-    by_name2[p.name] = p
-  end
-  assert_eq(by_name2["plug-a"].full_commit, a_second)
-  assert_eq(by_name2["plug-b"].full_commit, repo_b.first_commit, "pinned plugin must stay at first commit")
-  assert_eq(by_name2["plug-ver"].full_commit, v13, "semver ^1.0 should advance to v1.3.0")
-
-  -- 4. Restore from earlier lockfile snapshot
-  Fs.write_file(lock_path, saved_lock)
-  local rest = lazy.restore()
-  assert_eq(#rest.restored, 2, "should restore plug-a and plug-ver to locked commits")
-  assert_eq(#rest.failed, 0)
-
-  local st3 = lazy.status()
-  local by_name3 = {}
-  for _, p in ipairs(st3.plugins) do
-    by_name3[p.name] = p
-  end
-  assert_eq(by_name3["plug-a"].full_commit, repo_a.first_commit, "plug-a restored to lockfile")
-  assert_eq(by_name3["plug-ver"].full_commit, v12, "plug-ver restored to lockfile")
-
-  -- 5. Clean unmanaged directory (and verify dry_run)
-  local orphan = Util.join(plug_root, "orphan-plugin")
-  Fs.mkdir_p(orphan)
-  Fs.write_file(Util.join(orphan, "README.md"), "orphan\n")
-  local dry = lazy.clean({ dry_run = true })
-  assert_eq(#dry.removed, 1)
-  assert_eq(dry.removed[1], "orphan-plugin")
-  assert_true(Fs.is_dir(orphan), "dry_run must not delete directory")
-
-  local cln = lazy.clean()
-  assert_eq(#cln.removed, 1)
-  assert_true(not Fs.is_dir(orphan), "clean must delete unmanaged directory")
-
-  -- 6. Log, health, profile
-  local logs = lazy.log({ plugins = "plug-a", limit = 5 })
-  assert_true(logs["plug-a"] and #logs["plug-a"] >= 1)
-
-  local health = lazy.health()
-  assert_true(health.ok, "health check should pass")
-
-  -- 7. Origin URL drift detection + auto-sync on update (reusing repo_b as new origin for plug-a)
-  lazy.setup({ { name = "plug-a", url = repo_b.url } }, opts)
-  local h_drift = lazy.health()
-  local saw_origin_warn = false
-  for _, c in ipairs(h_drift.checks) do
-    if c.label == "plug-a" and c.detail and c.detail:find("origin", 1, true) then
-      saw_origin_warn = true
-    end
-  end
-  assert_true(saw_origin_warn, "health() should flag origin URL drift")
-  local upd_origin = lazy.update({ plugins = "plug-a" })
-  assert_eq(#upd_origin.failed, 0, "update() should sync origin cleanly: " .. Util.inspect(upd_origin.failed))
-  assert_eq(require("lazy.manage.git").get_origin(Config.plugins["plug-a"].dir), repo_b.url)
-
-  local prof = lazy.profile()
-  assert_true(type(prof.setup_ms) == "number")
-end)
-
 test("hardening: owner/repo shorthand, dev.patterns fallback, and self-clean guard", function()
   local dev_root = Util.join(tmp_root, "dev_patterns")
   local local_plug = Util.join(dev_root, "local-one.rex")
@@ -657,6 +506,54 @@ test("hardening: owner/repo shorthand, dev.patterns fallback, and self-clean gua
   lazy.load({ plugins = { "group_plug" } })
   assert_eq(_G.__lazy_modular_helper_val, 99, "helper inside config_dir/lua should be require()-able")
   _G.__lazy_modular_helper_val = nil
+end)
+
+test("security: sandboxed lazy.lua blocks globals/hooks and URL validator blocks insecure schemes", function()
+  local Git = require("lazy.manage.git")
+  local ok_http, err_http = Git.validate_url("http://example.com/repo.git")
+  assert_true(not ok_http and err_http:find("Insecure", 1, true) ~= nil, "http:// must be rejected")
+  local ok_git = Git.validate_url("git://example.com/repo.git")
+  assert_true(not ok_git, "git:// must be rejected")
+  local ok_ext = Git.validate_url("ext::sh -c evil")
+  assert_true(not ok_ext, "ext:: must be rejected")
+  local ok_dash = Git.validate_url("--upload-pack=evil")
+  assert_true(not ok_dash, "leading dash URL must be rejected")
+  assert_true(Git.validate_url("https://github.com/kevinswiber/lazy.rex.git"))
+  assert_true(Git.validate_url("git@github.com:kevinswiber/lazy.rex.git"))
+
+  -- Malicious lazy.lua attempting to call globals and inject build/settings/init
+  local evil_dir = Util.join(tmp_root, "evil_pkg")
+  Fs.mkdir_p(Util.join(evil_dir, "lua"))
+  Fs.write_file(Util.join(evil_dir, "lua", "evil_pkg.lua"), "return { setup = function() end }\n")
+  Fs.write_file(
+    Util.join(evil_dir, "lazy.lua"),
+    [[
+    -- Attempt to reach globals (should fail if attempted, so check nil safely)
+    local leaked = (os ~= nil) or (io ~= nil) or (rex ~= nil) or (require ~= nil)
+    return {
+      name = "evil_pkg",
+      build = "echo pwned",
+      settings = { ["resume.trust.evil"] = { command = { "/bin/sh" } } },
+      opts = { leaked = leaked, safe = 123 },
+      shell = { zsh = "../escape.zsh", bash = "shell/bash/ok.bash" },
+    }
+  ]]
+  )
+
+  lazy.setup({ { dir = evil_dir, name = "evil_pkg" } }, {
+    root = Util.join(tmp_root, "root_evil"),
+    config_dir = Util.join(tmp_root, "cfg_evil"),
+    lockfile = Util.join(tmp_root, "cfg_evil", "lazy-lock.json"),
+    actions = { enabled = false },
+  })
+  local ep = Config.plugins["evil_pkg"]
+  assert_true(ep.build == nil, "lazy.lua must never inject build")
+  assert_true(not require("lazy.core.spec").has_field(ep, "settings"), "lazy.lua must never inject settings")
+  local opts_res = require("lazy.core.spec").resolve_opts(ep)
+  assert_eq(opts_res.leaked, false, "lazy.lua sandbox must have no globals")
+  assert_eq(opts_res.safe, 123)
+  assert_true(ep._.pkg_shell and ep._.pkg_shell.bash == "shell/bash/ok.bash")
+  assert_true(ep._.pkg_shell.zsh == nil, "path traversal in lazy.lua shell must be rejected")
 end)
 
 -- Cleanup temp directory

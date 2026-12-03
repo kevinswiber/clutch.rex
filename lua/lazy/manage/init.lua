@@ -110,13 +110,24 @@ function M.build_plugin(plugin)
   return true, nil
 end
 
---- Install missing remote plugins (in parallel), checkout configured refs, run build hooks, update lockfile.
----@param opts? {plugins?: string[]|string, lockfile?: boolean}
+local function should_verify_signature(plugin)
+  if plugin.verify_signature ~= nil then
+    return plugin.verify_signature == true
+  end
+  return Config.options.security and Config.options.security.verify_signature == true or false
+end
+
+--- Install missing remote plugins (in parallel), checkout locked/configured refs, run build hooks, update lockfile.
+---@param opts? {plugins?: string[]|string, lockfile?: boolean, locked?: boolean}
 ---@return {installed: table[], skipped: string[], failed: table[], built: string[]}
 function M.install(opts)
   opts = opts or {}
   Spec.update_state()
   Fs.mkdir_p(Config.options.root)
+
+  local use_lock = (opts.locked ~= false)
+    and (not Config.options.security or Config.options.security.lockfile_install ~= false)
+  local lock = use_lock and Lock.load() or {}
 
   local summary = { installed = {}, skipped = {}, failed = {}, built = {} }
   local jobs = {}
@@ -127,34 +138,37 @@ function M.install(opts)
       summary.skipped[#summary.skipped + 1] = plugin.name
     elseif plugin._.installed then
       summary.skipped[#summary.skipped + 1] = plugin.name
-    elseif not plugin.url or plugin.url == "" then
-      summary.failed[#summary.failed + 1] = {
-        name = plugin.name,
-        error = "Missing git URL",
-      }
     else
-      to_install[#to_install + 1] = plugin
-      local marker = plugin.dir .. ".cloning"
-      jobs[#jobs + 1] = {
-        name = plugin.name,
-        argv = Git.clone_argv(plugin),
-        env = GIT_ENV,
-        timeout = Config.options.git.timeout or 120,
-        on_before = function()
-          if Fs.exists(plugin.dir) then
-            Fs.rm_rf(plugin.dir)
-          end
-          Fs.write_file(marker, tostring(os.time()) .. "\n")
-        end,
-        on_after = function(_, res)
-          if res and res.ok then
-            os.remove(marker)
-          else
-            Fs.rm_rf(plugin.dir)
-            os.remove(marker)
-          end
-        end,
-      }
+      local ok_url, uerr = Git.validate_url(plugin.url)
+      if not ok_url then
+        summary.failed[#summary.failed + 1] = {
+          name = plugin.name,
+          error = uerr or "Invalid git URL",
+        }
+      else
+        to_install[#to_install + 1] = plugin
+        local marker = plugin.dir .. ".cloning"
+        jobs[#jobs + 1] = {
+          name = plugin.name,
+          argv = Git.clone_argv(plugin),
+          env = GIT_ENV,
+          timeout = Config.options.git.timeout or 120,
+          on_before = function()
+            if Fs.exists(plugin.dir) then
+              Fs.rm_rf(plugin.dir)
+            end
+            Fs.write_file(marker, tostring(os.time()) .. "\n")
+          end,
+          on_after = function(_, res)
+            if res and res.ok then
+              os.remove(marker)
+            else
+              Fs.rm_rf(plugin.dir)
+              os.remove(marker)
+            end
+          end,
+        }
+      end
     end
   end
 
@@ -170,14 +184,36 @@ function M.install(opts)
     else
       local ok_ref = true
       local ref_err = nil
-      if plugin.commit or plugin.tag or (plugin.version and plugin.version ~= false) then
+      local target_tag = nil
+      local locked_entry = lock[plugin.name]
+      if locked_entry and Git.is_full_sha(locked_entry.commit) then
+        local sha = Git.rev_parse(plugin.dir, locked_entry.commit)
+        if not sha then
+          Git.fetch(plugin)
+          sha = Git.rev_parse(plugin.dir, locked_entry.commit)
+        end
+        if not sha then
+          ok_ref, ref_err = false, "Locked commit not found in repo: " .. locked_entry.commit
+        else
+          ok_ref, ref_err = Git.checkout(plugin, { kind = "commit", ref = sha, commit = sha }, { force = true })
+        end
+      elseif plugin.commit or plugin.tag or (plugin.version and plugin.version ~= false) then
         local target, terr = Git.resolve_target(plugin)
         if not target then
           ok_ref, ref_err = false, terr
         else
+          target_tag = target.tag
           ok_ref, ref_err = Git.checkout(plugin, target, { force = true })
         end
       end
+
+      if ok_ref and should_verify_signature(plugin) then
+        local sok, serr = Git.verify_signature(plugin.dir, target_tag or "HEAD", target_tag ~= nil)
+        if not sok then
+          ok_ref, ref_err = false, "Signature verification failed: " .. tostring(serr)
+        end
+      end
+
       if not ok_ref then
         summary.failed[#summary.failed + 1] = {
           name = plugin.name,
@@ -277,36 +313,47 @@ function M.update(opts)
       elseif before.commit and target.commit and before.commit == target.commit then
         summary.up_to_date[#summary.up_to_date + 1] = plugin.name
       else
-        local cok, cerr = Git.checkout(plugin, target, { force = opts.force })
-        if not cok then
+        local sig_ok, sig_err = true, nil
+        if should_verify_signature(plugin) then
+          sig_ok, sig_err = Git.verify_signature(plugin.dir, target.tag or target.commit, target.tag ~= nil)
+        end
+        if not sig_ok then
           summary.failed[#summary.failed + 1] = {
             name = plugin.name,
-            error = cerr or "Checkout failed",
+            error = "Signature verification failed (refusing update): " .. tostring(sig_err),
           }
         else
-          local after = Git.info(plugin.dir) or {}
-          local build_ok = true
-          if plugin.build then
-            local bok, berr = M.build_plugin(plugin)
-            if bok then
-              summary.built[#summary.built + 1] = plugin.name
-            else
-              summary.failed[#summary.failed + 1] = {
-                name = plugin.name,
-                error = berr,
-              }
-              build_ok = false
-            end
-          end
-          if build_ok then
-            summary.updated[#summary.updated + 1] = {
+          local cok, cerr = Git.checkout(plugin, target, { force = opts.force })
+          if not cok then
+            summary.failed[#summary.failed + 1] = {
               name = plugin.name,
-              from = before.short_commit or before.commit,
-              to = after.short_commit or after.commit,
-              branch = after.branch,
-              tag = after.tag,
-              subject = after.subject,
+              error = cerr or "Checkout failed",
             }
+          else
+            local after = Git.info(plugin.dir) or {}
+            local build_ok = true
+            if plugin.build then
+              local bok, berr = M.build_plugin(plugin)
+              if bok then
+                summary.built[#summary.built + 1] = plugin.name
+              else
+                summary.failed[#summary.failed + 1] = {
+                  name = plugin.name,
+                  error = berr,
+                }
+                build_ok = false
+              end
+            end
+            if build_ok then
+              summary.updated[#summary.updated + 1] = {
+                name = plugin.name,
+                from = before.short_commit or before.commit,
+                to = after.short_commit or after.commit,
+                branch = after.branch,
+                tag = after.tag,
+                subject = after.subject,
+              }
+            end
           end
         end
       end
@@ -592,6 +639,77 @@ function M.status()
     plugins = plugins,
     disabled = disabled,
     to_clean = to_clean,
+  }
+end
+
+--- Verify integrity of all remote plugins against lazy-lock.json, URL policy, working tree, and optional signatures.
+---@param opts? {plugins?: string[]|string}
+---@return {ok: boolean, verified: table[], issues: table[]}
+function M.verify(opts)
+  Spec.update_state()
+  Lock.reset()
+  local lock = Lock.load()
+  local verified = {}
+  local issues = {}
+
+  for _, plugin in ipairs(select_plugins(opts)) do
+    if not plugin._.is_local and not plugin.virtual then
+      local plugin_issues = {}
+      local ok_url, uerr = Git.validate_url(plugin.url)
+      if not ok_url then
+        plugin_issues[#plugin_issues + 1] = uerr
+      end
+      if not plugin._.installed then
+        plugin_issues[#plugin_issues + 1] = "not installed"
+      elseif not Git.is_repo(plugin.dir) then
+        plugin_issues[#plugin_issues + 1] = "not a git repository"
+      else
+        local info = Git.info(plugin.dir) or {}
+        local origin = Git.get_origin(plugin.dir)
+        if plugin.url and origin and origin ~= plugin.url then
+          plugin_issues[#plugin_issues + 1] = "origin URL mismatch (" .. origin .. " ~= " .. plugin.url .. ")"
+        end
+        if info.dirty then
+          plugin_issues[#plugin_issues + 1] = "working tree has uncommitted modifications"
+        end
+        local locked = lock[plugin.name]
+        if not locked or not Git.is_full_sha(locked.commit) then
+          plugin_issues[#plugin_issues + 1] = "missing or invalid full commit SHA in lazy-lock.json"
+        elseif info.commit ~= locked.commit then
+          plugin_issues[#plugin_issues + 1] = "HEAD ("
+            .. tostring(info.short_commit or info.commit)
+            .. ") does not match lockfile ("
+            .. locked.commit:sub(1, 7)
+            .. ")"
+        end
+        if should_verify_signature(plugin) then
+          local sok, serr = Git.verify_signature(plugin.dir, "HEAD", false)
+          if not sok then
+            plugin_issues[#plugin_issues + 1] = "commit signature verification failed: " .. tostring(serr)
+          end
+        end
+      end
+
+      if #plugin_issues == 0 then
+        local info = Git.info(plugin.dir) or {}
+        verified[#verified + 1] = {
+          name = plugin.name,
+          commit = info.commit,
+          short_commit = info.short_commit,
+        }
+      else
+        issues[#issues + 1] = {
+          name = plugin.name,
+          problems = plugin_issues,
+        }
+      end
+    end
+  end
+
+  return {
+    ok = #issues == 0,
+    verified = verified,
+    issues = issues,
   }
 end
 

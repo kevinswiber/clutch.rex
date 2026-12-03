@@ -117,6 +117,7 @@ M.build = Manage.build
 M.log = Manage.log
 M.status = Manage.status
 M.health = Manage.health
+M.verify = Manage.verify
 M.profile = Manage.profile
 M.reload_config = Manage.reload_config
 
