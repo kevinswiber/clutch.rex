@@ -41,7 +41,7 @@ if f then
 else
   local res, err = rex.exec({
     "git", "clone", "--filter=blob:none",
-    "https://github.com/<owner>/lazy.rex.git", lazypath,
+    "https://github.com/kevinswiber/lazy.rex.git", lazypath,
   }, { timeout = 120, env = { GIT_TERMINAL_PROMPT = "0" } })
   if not res or not res.ok then
     error("Failed to clone lazy.rex: " .. tostring(err or (res and res.stderr)), 0)
@@ -58,10 +58,9 @@ require("lazy").setup({
 
 ```lua
 return {
-  -- Remote GitHub plugin with semver range and opts
+  -- Remote GitHub plugin ("owner/repo" expands via git.url_format)
   {
-    "owner/session-names.rex",
-    version = "^1.0",
+    "kevinswiber/session-names.rex",
     opts = {
       dir_roots = { "~/src" },
     },
@@ -69,7 +68,7 @@ return {
 
   -- Local plugin in development (resolves to ~/src/session-names.rex)
   {
-    "session-names.rex",
+    "kevinswiber/session-names.rex",
     dev = true,
     opts = {},
   },
@@ -150,3 +149,7 @@ rex config check tests/lazy_spec.lua
 # Standalone LuaJIT / Lua
 luajit tests/lazy_spec.lua
 ```
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE). Inspired by [folke/lazy.nvim](https://github.com/folke/lazy.nvim).

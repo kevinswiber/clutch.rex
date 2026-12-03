@@ -104,8 +104,9 @@ local function extract_identity(raw)
     else
       local slash = ref:find("/", 1, true)
       if slash then
-        name = name or M.get_name(ref)
-        url = url or Config.options.git.url_format:format(ref)
+        local slug = ref:sub(-4) == ".git" and ref:sub(1, -5) or ref
+        name = name or M.get_name(slug)
+        url = url or Config.options.git.url_format:format(slug)
       else
         name = name or ref
       end
@@ -690,6 +691,11 @@ function M.update_state()
     for name in pairs(Config.spec.ignore_installed or {}) do
       installed_dirs[name] = nil
     end
+  end
+
+  -- Never mark lazy.rex's own installation directory for deletion if bootstrapped inside `root`.
+  if Config.me and Config.me:sub(1, #prefix) == prefix then
+    installed_dirs[Util.basename(Config.me)] = nil
   end
 
   Config.to_clean = {}

@@ -61,6 +61,43 @@ function M.is_repo(dir)
 end
 
 ---@param dir string
+---@return string?
+function M.get_origin(dir)
+  if not M.is_repo(dir) then
+    return nil
+  end
+  local res = M.exec({ "remote", "get-url", "origin" }, { cwd = dir, timeout = 5 })
+  if res and res.ok then
+    local url = Util.trim(res.stdout)
+    if url ~= "" then
+      return url
+    end
+  end
+  return nil
+end
+
+--- Ensure `origin` matches `plugin.url` (e.g. when switching from a local `file://` URL to GitHub).
+---@param plugin table
+---@return boolean changed
+---@return string? err
+function M.sync_origin(plugin)
+  if not plugin.url or plugin.url == "" or not plugin.dir or not M.is_repo(plugin.dir) then
+    return false, nil
+  end
+  local current = M.get_origin(plugin.dir)
+  if current == plugin.url then
+    return false, nil
+  end
+  local args = current and { "remote", "set-url", "origin", plugin.url }
+    or { "remote", "add", "origin", plugin.url }
+  local res, err = M.exec(args, { cwd = plugin.dir, timeout = 5 })
+  if not res or not res.ok then
+    return false, err or (res and Util.trim(res.stderr)) or ("Failed to update git origin for " .. plugin.name)
+  end
+  return true, nil
+end
+
+---@param dir string
 ---@return {commit?: string, short_commit?: string, branch?: string, tag?: string, dirty: boolean, subject?: string, date?: string}?
 function M.info(dir)
   if not M.is_repo(dir) then

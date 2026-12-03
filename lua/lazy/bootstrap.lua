@@ -11,7 +11,7 @@
 --   else
 --     local res, err = rex.exec({
 --       "git", "clone", "--filter=blob:none",
---       "https://github.com/<owner>/lazy.rex.git", lazypath,
+--       "https://github.com/kevinswiber/lazy.rex.git", lazypath,
 --     }, { timeout = 120 })
 --     if not res or not res.ok then
 --       error("Failed to clone lazy.rex: " .. tostring(err or (res and res.stderr)), 0)
@@ -37,7 +37,7 @@ function M.setup(opts)
   if probe then
     probe:close()
   else
-    local repo = opts.repo or "https://github.com/kevin/lazy.rex.git"
+    local repo = opts.repo or "https://github.com/kevinswiber/lazy.rex.git"
     local argv = { "git", "clone", "--filter=blob:none" }
     if opts.branch then
       argv[#argv + 1] = "--branch"

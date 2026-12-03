@@ -5,6 +5,12 @@ local M = {}
 
 M.version = "0.1.0"
 
+-- Resolve lazy.rex's own installation root (4 levels up from lua/lazy/core/config.lua).
+do
+  local src = debug.getinfo(1, "S").source:gsub("^@", "")
+  M.me = Util.dirname(Util.dirname(Util.dirname(Util.dirname(src))))
+end
+
 --- Resolve Rex's XDG directories cleanly.
 ---@return {config: string, data: string, state: string}
 function M.stdpaths()

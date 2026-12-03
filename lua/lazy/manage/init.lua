@@ -241,14 +241,19 @@ function M.update(opts)
     elseif plugin.pin then
       summary.pinned[#summary.pinned + 1] = plugin.name
     else
-      candidates[#candidates + 1] = plugin
-      jobs[#jobs + 1] = {
-        name = plugin.name,
-        argv = Git.fetch_argv(plugin),
-        cwd = plugin.dir,
-        env = GIT_ENV,
-        timeout = Config.options.git.timeout or 120,
-      }
+      local _, oerr = Git.sync_origin(plugin)
+      if oerr then
+        summary.failed[#summary.failed + 1] = { name = plugin.name, error = oerr }
+      else
+        candidates[#candidates + 1] = plugin
+        jobs[#jobs + 1] = {
+          name = plugin.name,
+          argv = Git.fetch_argv(plugin),
+          cwd = plugin.dir,
+          env = GIT_ENV,
+          timeout = Config.options.git.timeout or 120,
+        }
+      end
     end
   end
 
@@ -430,14 +435,19 @@ function M.check(opts)
       if plugin.pin then
         summary.pinned[#summary.pinned + 1] = plugin.name
       else
-        candidates[#candidates + 1] = plugin
-        jobs[#jobs + 1] = {
-          name = plugin.name,
-          argv = Git.fetch_argv(plugin),
-          cwd = plugin.dir,
-          env = GIT_ENV,
-          timeout = Config.options.git.timeout or 120,
-        }
+        local _, oerr = Git.sync_origin(plugin)
+        if oerr then
+          summary.failed[#summary.failed + 1] = { name = plugin.name, error = oerr }
+        else
+          candidates[#candidates + 1] = plugin
+          jobs[#jobs + 1] = {
+            name = plugin.name,
+            argv = Git.fetch_argv(plugin),
+            cwd = plugin.dir,
+            env = GIT_ENV,
+            timeout = Config.options.git.timeout or 120,
+          }
+        end
       end
     end
   end
@@ -638,6 +648,14 @@ function M.health()
       local info = Git.info(plugin.dir)
       if info and info.dirty then
         record("warn", plugin.name, "working tree has uncommitted changes")
+      end
+      local origin = Git.get_origin(plugin.dir)
+      if plugin.url and origin and origin ~= plugin.url then
+        record(
+          "warn",
+          plugin.name,
+          "origin (" .. origin .. ") differs from spec url (" .. plugin.url .. "); run lazy_update to sync"
+        )
       end
       local locked = lock[plugin.name]
       if locked and info and info.commit and locked.commit ~= info.commit then

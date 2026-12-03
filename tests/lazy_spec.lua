@@ -75,10 +75,8 @@ local function run_git(dir, args)
 end
 
 local function make_remote_repo(name, files, opts)
-  local work = Util.join(tmp_root, "work_" .. name)
-  local bare = Util.join(tmp_root, "remotes", name .. ".git")
+  local work = Util.join(tmp_root, "remote_" .. name)
   Fs.mkdir_p(work)
-  Fs.mkdir_p(Util.dirname(bare))
 
   run_git(work, { "init", "-b", (opts and opts.branch) or "main" })
   for rel, content in pairs(files) do
@@ -89,13 +87,9 @@ local function make_remote_repo(name, files, opts)
   run_git(work, { "commit", "-m", "initial commit" })
   local first_commit = run_git(work, { "rev-parse", "HEAD" })
 
-  run_git(tmp_root, { "clone", "--bare", work, bare })
-  run_git(work, { "remote", "add", "origin", bare })
-
   return {
     work = work,
-    bare = bare,
-    url = "file://" .. bare,
+    url = "file://" .. work,
     first_commit = first_commit,
     commit_file = function(rel, content, msg, tag)
       local ok, err = Fs.write_file(Util.join(work, rel), content)
@@ -106,7 +100,6 @@ local function make_remote_repo(name, files, opts)
       if tag then
         run_git(work, { "tag", tag })
       end
-      run_git(work, { "push", "origin", "HEAD", "--tags" })
       return sha
     end,
   }
@@ -567,8 +560,67 @@ test("git lifecycle: install, build, lockfile, check, update, pin, semver, resto
   local health = lazy.health()
   assert_true(health.ok, "health check should pass")
 
+  -- 7. Origin URL drift detection + auto-sync on update (reusing repo_b as new origin for plug-a)
+  lazy.setup({ { name = "plug-a", url = repo_b.url } }, opts)
+  local h_drift = lazy.health()
+  local saw_origin_warn = false
+  for _, c in ipairs(h_drift.checks) do
+    if c.label == "plug-a" and c.detail and c.detail:find("origin", 1, true) then
+      saw_origin_warn = true
+    end
+  end
+  assert_true(saw_origin_warn, "health() should flag origin URL drift")
+  local upd_origin = lazy.update({ plugins = "plug-a" })
+  assert_eq(#upd_origin.failed, 0, "update() should sync origin cleanly: " .. Util.inspect(upd_origin.failed))
+  assert_eq(require("lazy.manage.git").get_origin(Config.plugins["plug-a"].dir), repo_b.url)
+
   local prof = lazy.profile()
   assert_true(type(prof.setup_ms) == "number")
+end)
+
+test("hardening: owner/repo shorthand, dev.patterns fallback, and self-clean guard", function()
+  local dev_root = Util.join(tmp_root, "dev_patterns")
+  local local_plug = Util.join(dev_root, "local-one.rex")
+  Fs.mkdir_p(Util.join(local_plug, "lua"))
+  Fs.write_file(Util.join(local_plug, "lua", "local_one.lua"), "return { ok = true }\n")
+
+  lazy.setup({
+    { "kevinswiber/session-names.rex" },
+    { "kevinswiber/with-suffix.rex.git" },
+    { "kevinswiber/local-one.rex" },
+    { "kevinswiber/not-checked-out.rex" },
+  }, {
+    root = Util.join(tmp_root, "root_shorthand"),
+    config_dir = Util.join(tmp_root, "cfg_shorthand"),
+    lockfile = Util.join(tmp_root, "cfg_shorthand", "lazy-lock.json"),
+    dev = {
+      path = dev_root,
+      patterns = { "kevinswiber" },
+      fallback = true,
+    },
+    actions = { enabled = false },
+  })
+
+  assert_eq(Config.plugins["session-names.rex"].url, "https://github.com/kevinswiber/session-names.rex.git")
+  assert_eq(Config.plugins["with-suffix.rex"].url, "https://github.com/kevinswiber/with-suffix.rex.git")
+  assert_eq(Config.plugins["local-one.rex"].dir, local_plug)
+  assert_true(Config.plugins["local-one.rex"].dev == true)
+  assert_true(Config.plugins["not-checked-out.rex"].dev == false, "dev.fallback should fall back to git root")
+
+  -- Self-clean guard: Config.me inside `root` must never appear in Config.to_clean
+  local fake_root = Util.join(tmp_root, "root_self_guard")
+  local fake_me = Util.join(fake_root, "lazy.rex")
+  Fs.mkdir_p(fake_me)
+  local saved_me = Config.me
+  Config.me = fake_me
+  lazy.setup({}, {
+    root = fake_root,
+    config_dir = Util.join(tmp_root, "cfg_self_guard"),
+    lockfile = Util.join(tmp_root, "cfg_self_guard", "lazy-lock.json"),
+    actions = { enabled = false },
+  })
+  assert_eq(#Config.to_clean, 0, "lazy.rex must never schedule itself for cleanup")
+  Config.me = saved_me
 end)
 
 -- Cleanup temp directory
