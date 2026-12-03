@@ -13,19 +13,9 @@ A [lazy.nvim](https://github.com/folke/lazy.nvim)-inspired plugin manager for [R
 - **Post-install/update builds** — `build` hooks (shell string, argv table, or Lua function).
 - **Native Rex UI & CLI** — Interactive Command Palette menus via `rex.ui.pick` and JSON-returning CLI actions via `rex do lazy_* --json`.
 
-## Installation (`~/.config/rex/init.lua`)
+## Installation
 
-### Local checkout (development)
-
-```lua
-local home = assert(os.getenv("HOME"))
-local lazypath = home .. "/src/lazy.rex"
-package.path = lazypath .. "/lua/?.lua;" .. lazypath .. "/lua/?/init.lua;" .. package.path
-
-require("lazy").setup({
-  { import = "plugins" },
-})
-```
+Add the bootstrap snippet below to `~/.config/rex/init.lua`:
 
 ### Bootstrap from Git
 
@@ -49,6 +39,18 @@ else
 end
 
 package.path = lazypath .. "/lua/?.lua;" .. lazypath .. "/lua/?/init.lua;" .. package.path
+require("lazy").setup({
+  { import = "plugins" },
+})
+```
+
+### Local checkout (development)
+
+```lua
+local home = assert(os.getenv("HOME"))
+local lazypath = os.getenv("REX_LAZY_PATH") or (home .. "/src/lazy.rex")
+package.path = lazypath .. "/lua/?.lua;" .. lazypath .. "/lua/?/init.lua;" .. package.path
+
 require("lazy").setup({
   { import = "plugins" },
 })
@@ -149,6 +151,10 @@ rex config check tests/lazy_spec.lua
 # Standalone LuaJIT / Lua
 luajit tests/lazy_spec.lua
 ```
+
+## Example Plugins
+
+- [kevinswiber/session-names.rex](https://github.com/kevinswiber/session-names.rex) — Interactive named session creation, automatic directory naming on first `cd`, and a launch-time session picker.
 
 ## License
 
