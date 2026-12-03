@@ -1,0 +1,141 @@
+local Util = require("lazy.core.util")
+
+---@class LazyCoreConfig
+local M = {}
+
+M.version = "0.1.0"
+
+--- Resolve Rex's XDG directories cleanly.
+---@return {config: string, data: string, state: string}
+function M.stdpaths()
+  local rex_config = os.getenv("REX_CONFIG")
+  local config_dir
+  if rex_config and rex_config ~= "" then
+    config_dir = Util.dirname(Util.norm(rex_config))
+  else
+    config_dir = Util.join(Util.xdg("XDG_CONFIG_HOME", "/.config"), "rex")
+  end
+  local data_dir = Util.join(Util.xdg("XDG_DATA_HOME", "/.local/share"), "rex")
+  local state_dir = Util.join(Util.xdg("XDG_STATE_HOME", "/.local/state"), "rex")
+  return {
+    config = config_dir,
+    data = data_dir,
+    state = state_dir,
+  }
+end
+
+---@return table
+function M.build_defaults()
+  local paths = M.stdpaths()
+  return {
+    -- Directory where git-managed plugins are installed.
+    root = Util.join(paths.data, "lazy"),
+    -- Config directory (used for resolving { import = "..." } and lockfile).
+    config_dir = paths.config,
+    -- State directory (used for metadata/caches).
+    state_dir = Util.join(paths.state, "lazy"),
+    -- Lockfile tracking exact installed commits.
+    lockfile = Util.join(paths.config, "lazy-lock.json"),
+    -- Default plugin behavior.
+    defaults = {
+      lazy = false,
+      version = nil, -- nil = track default branch; "*" = latest semver tag
+      cond = nil,
+    },
+    -- Inline spec (alternative to passing spec as first argument to setup()).
+    spec = nil,
+    -- Max concurrent git/build subprocesses via rex.exec.start.
+    concurrency = 8,
+    -- Git clone/fetch/checkout settings.
+    git = {
+      url_format = "https://github.com/%s.git",
+      filter = true, -- use --filter=blob:none partial clones
+      timeout = 120,
+      log = { "-8" },
+      submodules = true,
+    },
+    -- Local plugin development settings.
+    dev = {
+      path = "~/src",
+      patterns = {},
+      fallback = false,
+    },
+    -- Startup install behavior.
+    -- Defaults to false so `rex config check` and offline server starts stay fast;
+    -- use `Lazy: Sync` / `rex do lazy_sync` or set `install = { missing = true }`.
+    install = {
+      missing = false,
+    },
+    -- Package metadata files inside plugins (lazy.lua / rex-plugin.lua).
+    pkg = {
+      enabled = true,
+      files = { "lazy.lua", "rex-plugin.lua" },
+    },
+    -- Register built-in `lazy*` Rex actions in the Command Palette / CLI.
+    actions = {
+      enabled = true,
+      category = "Plugins",
+      -- Optional shortcut for the main Plugins picker, e.g. "cmd+shift+p" or false.
+      key = false,
+    },
+    debug = false,
+  }
+end
+
+M.defaults = M.build_defaults()
+
+---@type table
+M.options = Util.deepcopy(M.defaults)
+
+---@type table<string, table>
+M.plugins = {}
+
+---@type table<string, table>
+M.disabled = {}
+
+---@type table[]
+M.to_clean = {}
+
+---@type table?
+M.spec = nil
+
+---@type {start_ms: number, setup_ms: number, plugins: table<string, number>}
+M.stats = {
+  start_ms = 0,
+  setup_ms = 0,
+  plugins = {},
+}
+
+function M.reset()
+  M.defaults = M.build_defaults()
+  M.options = Util.deepcopy(M.defaults)
+  M.plugins = {}
+  M.disabled = {}
+  M.to_clean = {}
+  M.spec = nil
+  M.stats = {
+    start_ms = 0,
+    setup_ms = 0,
+    plugins = {},
+  }
+end
+
+---@param opts? table
+function M.setup(opts)
+  M.defaults = M.build_defaults()
+  M.options = Util.tbl_deep_extend("force", M.defaults, opts or {})
+
+  if type(M.options.spec) == "string" then
+    M.options.spec = { import = M.options.spec }
+  end
+
+  M.options.root = Util.norm(M.options.root)
+  M.options.config_dir = Util.norm(M.options.config_dir)
+  M.options.state_dir = Util.norm(M.options.state_dir)
+  M.options.lockfile = Util.norm(M.options.lockfile)
+  if type(M.options.dev.path) == "string" then
+    M.options.dev.path = Util.norm(M.options.dev.path)
+  end
+end
+
+return M

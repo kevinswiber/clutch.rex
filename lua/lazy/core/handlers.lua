@@ -1,0 +1,183 @@
+local Config = require("lazy.core.config")
+local Spec = require("lazy.core.spec")
+local Util = require("lazy.core.util")
+
+---@class LazyCoreHandlers
+local M = {}
+
+local function has_rex()
+  return type(rex) == "table"
+end
+
+--- Normalize a single key spec entry into { key, target, args, desc }.
+---@param entry any
+---@return {key: string, target: string|function, args?: table, desc?: string}?
+local function normalize_key(entry)
+  if type(entry) ~= "table" then
+    return nil
+  end
+  local key = entry[1] or entry.key
+  local target = entry[2] or entry.action or entry.run
+  if type(key) ~= "string" or key == "" or target == nil then
+    return nil
+  end
+  local args = entry.args
+  if args == nil and type(entry[3]) == "table" then
+    args = entry[3]
+  end
+  return {
+    key = key,
+    target = target,
+    args = args,
+    desc = entry.desc,
+  }
+end
+
+--- Apply declarative `modes` and `settings` for a plugin.
+---@param plugin table
+function M.apply_config_fields(plugin)
+  plugin._.registered = plugin._.registered or { keys = {}, actions = {}, modes = {}, settings = {} }
+
+  local modes = Spec.resolve_map(plugin, "modes")
+  for mode_name, mode_opts in pairs(modes) do
+    if not plugin._.registered.modes[mode_name] then
+      plugin._.registered.modes[mode_name] = mode_opts
+      if has_rex() and type(rex.mode) == "function" then
+        if type(mode_opts) == "table" then
+          rex.mode(mode_name, mode_opts)
+        elseif mode_opts == true then
+          rex.mode(mode_name)
+        end
+      end
+    end
+  end
+
+  local settings = Spec.resolve_map(plugin, "settings")
+  local setting_keys = Util.tbl_keys(settings)
+  table.sort(setting_keys)
+  for _, setting_key in ipairs(setting_keys) do
+    if plugin._.registered.settings[setting_key] == nil then
+      local val = settings[setting_key]
+      plugin._.registered.settings[setting_key] = val
+      if has_rex() and type(rex.set) == "function" then
+        rex.set(setting_key, val)
+      end
+    end
+  end
+end
+
+--- Register declarative `actions` for a plugin.
+--- For lazy plugins, wraps `run` so the plugin loads on first invocation.
+---@param plugin table
+---@param loader table
+---@param is_lazy boolean
+function M.register_actions(plugin, loader, is_lazy)
+  plugin._.registered = plugin._.registered or { keys = {}, actions = {}, modes = {}, settings = {} }
+  local actions = Spec.resolve_list(plugin, "actions")
+
+  for _, def in ipairs(actions) do
+    if type(def) == "table" and type(def.name) == "string" and def.name ~= "" then
+      if not plugin._.registered.actions[def.name] then
+        local real_run = def.run
+        local method_name = def.method
+        local action_def = Util.deepcopy(def)
+        action_def.method = nil
+        action_def.title = action_def.title or def.name
+
+        action_def.run = function(ctx, args)
+          if is_lazy and not plugin._.loaded then
+            loader.load(plugin, { action = def.name })
+          end
+          if type(real_run) == "function" then
+            return real_run(ctx, args)
+          end
+          -- If no inline run was provided, resolve method from plugin's main module
+          local main = loader.get_main(plugin)
+          if main then
+            local mod = require(main)
+            local fn = type(mod) == "table" and (mod[def.name] or (type(method_name) == "string" and mod[method_name]))
+            if type(fn) == "function" then
+              return fn(ctx, args)
+            end
+          end
+          error("Action `" .. def.name .. "` in plugin `" .. plugin.name .. "` has no runnable handler.", 0)
+        end
+
+        plugin._.registered.actions[def.name] = action_def
+        if has_rex() and type(rex.action) == "function" then
+          rex.action(action_def)
+        end
+      end
+    end
+  end
+end
+
+--- Register declarative `keys` for a plugin.
+--- For lazy plugins, binds a wrapper function that loads the plugin first.
+---@param plugin table
+---@param loader table
+---@param is_lazy boolean
+function M.register_keys(plugin, loader, is_lazy)
+  plugin._.registered = plugin._.registered or { keys = {}, actions = {}, modes = {}, settings = {} }
+  local keys = Spec.resolve_list(plugin, "keys")
+
+  for _, raw in ipairs(keys) do
+    local k = normalize_key(raw)
+    if k and not plugin._.registered.keys[k.key] then
+      plugin._.registered.keys[k.key] = k
+      if has_rex() and type(rex.bind) == "function" then
+        if is_lazy and not plugin._.loaded then
+          if type(k.target) == "function" then
+            rex.bind(k.key, function(ctx, ev)
+              if not plugin._.loaded then
+                loader.load(plugin, { key = k.key })
+              end
+              return k.target(ctx, ev)
+            end)
+          elseif type(k.target) == "string" then
+            -- If the target is a declared action on this plugin, its wrapper already lazy-loads;
+            -- bind directly to the action name so Rex's keymap shows the action cleanly!
+            if plugin._.registered.actions[k.target] then
+              if k.args ~= nil then
+                rex.bind(k.key, k.target, k.args)
+              else
+                rex.bind(k.key, k.target)
+              end
+            else
+              rex.bind(k.key, function(ctx, ev)
+                if not plugin._.loaded then
+                  loader.load(plugin, { key = k.key })
+                end
+                if type(rex.invoke) == "function" then
+                  return rex.invoke(k.target, k.args or {})
+                end
+              end)
+            end
+          end
+        else
+          if type(k.target) == "function" then
+            rex.bind(k.key, k.target)
+          elseif k.args ~= nil then
+            rex.bind(k.key, k.target, k.args)
+          else
+            rex.bind(k.key, k.target)
+          end
+        end
+      end
+    end
+  end
+end
+
+--- Register upfront lazy triggers (actions & keys) for all lazy plugins during startup,
+--- because Rex registers actions and bindings while loading `init.lua`.
+---@param loader table
+function M.setup(loader)
+  for _, plugin in pairs(Config.plugins) do
+    if plugin._.cond ~= false and plugin._.installed and plugin.lazy then
+      M.register_actions(plugin, loader, true)
+      M.register_keys(plugin, loader, true)
+    end
+  end
+end
+
+return M

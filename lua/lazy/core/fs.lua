@@ -1,0 +1,268 @@
+local Process = require("lazy.core.process")
+local Util = require("lazy.core.util")
+
+---@class LazyCoreFs
+local M = {}
+
+---@param path string
+---@return boolean
+function M.is_dir(path)
+  if type(path) ~= "string" or path == "" then
+    return false
+  end
+  local res = Process.exec({ "/bin/test", "-d", path }, { timeout = 3 })
+  return res ~= nil and res.ok
+end
+
+---@param path string
+---@return boolean
+function M.is_file(path)
+  if type(path) ~= "string" or path == "" then
+    return false
+  end
+  local res = Process.exec({ "/bin/test", "-f", path }, { timeout = 3 })
+  return res ~= nil and res.ok
+end
+
+---@param path string
+---@return boolean
+function M.is_symlink(path)
+  if type(path) ~= "string" or path == "" then
+    return false
+  end
+  local res = Process.exec({ "/bin/test", "-L", path }, { timeout = 3 })
+  return res ~= nil and res.ok
+end
+
+---@param path string
+---@return boolean
+function M.exists(path)
+  if type(path) ~= "string" or path == "" then
+    return false
+  end
+  local res = Process.exec({ "/bin/test", "-e", path }, { timeout = 3 })
+  return res ~= nil and res.ok
+end
+
+--- Fast file existence check without spawning a subprocess.
+--- Returns true only if `path` can be opened and read as a regular file.
+---@param path string
+---@return boolean
+function M.fast_file_exists(path)
+  local f = io.open(path, "r")
+  if not f then
+    return false
+  end
+  local ok, _, err = pcall(function()
+    return f:read(0)
+  end)
+  f:close()
+  if not ok then
+    return false
+  end
+  -- On macOS/Linux, reading 0 bytes from a directory may succeed or return nil;
+  -- check if reading 1 byte fails with EISDIR.
+  local f2 = io.open(path, "r")
+  if not f2 then
+    return false
+  end
+  local data, rerr = f2:read(1)
+  f2:close()
+  if data == nil and rerr and tostring(rerr):lower():find("directory", 1, true) then
+    return false
+  end
+  return true
+end
+
+---@param path string
+---@return string?
+---@return string?
+function M.read_file(path)
+  local f, err = io.open(path, "r")
+  if not f then
+    return nil, err
+  end
+  local data, rerr = f:read("*a")
+  f:close()
+  if data == nil then
+    return nil, rerr
+  end
+  return data, nil
+end
+
+--- Atomically write content to path using a temp file + rename.
+---@param path string
+---@param content string
+---@return boolean
+---@return string?
+function M.write_file(path, content)
+  local dir = Util.dirname(path)
+  if dir ~= "" and dir ~= "." then
+    local ok, merr = M.mkdir_p(dir)
+    if not ok then
+      return false, merr
+    end
+  end
+  local tmp = path .. ".tmp." .. tostring(os.time()) .. "." .. tostring(math.random(100000, 999999))
+  local f, err = io.open(tmp, "wb")
+  if not f then
+    return false, err
+  end
+  local wok, werr = f:write(content)
+  local cok, cerr = f:close()
+  if not wok or not cok then
+    os.remove(tmp)
+    return false, werr or cerr or "Failed to write file"
+  end
+  local rok, rerr = os.rename(tmp, path)
+  if not rok then
+    os.remove(tmp)
+    return false, rerr
+  end
+  return true, nil
+end
+
+---@param path string
+---@return boolean
+---@return string?
+function M.mkdir_p(path)
+  local res, err = Process.exec({ "/bin/mkdir", "-p", path }, { timeout = 5 })
+  if not res or not res.ok then
+    return false, err or (res and res.stderr) or ("Failed to create directory: " .. path)
+  end
+  return true, nil
+end
+
+--- Remove a file or directory recursively with safety guards.
+---@param path string
+---@return boolean
+---@return string?
+function M.rm_rf(path)
+  path = Util.norm(path)
+  local home = Util.norm(os.getenv("HOME") or "")
+  if path == "" or path == "/" or path == "." or path == ".." or (home ~= "" and path == home) then
+    return false, "Refusing to delete unsafe path: " .. tostring(path)
+  end
+  local res, err = Process.exec({ "/bin/rm", "-rf", path }, { timeout = 30 })
+  if not res or not res.ok then
+    return false, err or (res and res.stderr) or ("Failed to remove: " .. path)
+  end
+  return true, nil
+end
+
+--- List direct children of a directory with their entry type.
+--- Uses /usr/bin/find so it works identically on macOS and Linux with any filename.
+---@param dir string
+---@return {name: string, path: string, type: "directory"|"file"|"link"}[]
+function M.list_dir(dir)
+  dir = Util.norm(dir)
+  if not M.is_dir(dir) then
+    return {}
+  end
+  local entries = {}
+  local seen = {}
+  local function scan(flag, kind)
+    local res = Process.exec({ "/usr/bin/find", dir, "-mindepth", "1", "-maxdepth", "1", "-type", flag }, { timeout = 5 })
+    if not res or not res.ok then
+      return
+    end
+    for line in res.stdout:gmatch("[^\n]+") do
+      local p = Util.norm(line)
+      local name = Util.basename(p)
+      if name ~= "" and not seen[name] then
+        seen[name] = true
+        entries[#entries + 1] = { name = name, path = p, type = kind }
+      end
+    end
+  end
+  -- Check links first so symlinks to dirs are tagged as links.
+  scan("l", "link")
+  scan("d", "directory")
+  scan("f", "file")
+  table.sort(entries, function(a, b)
+    return a.name < b.name
+  end)
+  return entries
+end
+
+--- List regular files matching a glob pattern (e.g. "*.lua") directly in `dir`.
+---@param dir string
+---@param pattern? string
+---@return string[]
+function M.list_files(dir, pattern)
+  dir = Util.norm(dir)
+  if not M.is_dir(dir) then
+    return {}
+  end
+  local argv = { "/usr/bin/find", dir, "-mindepth", "1", "-maxdepth", "1", "-type", "f" }
+  if pattern then
+    argv[#argv + 1] = "-name"
+    argv[#argv + 1] = pattern
+  end
+  local res = Process.exec(argv, { timeout = 5 })
+  if not res or not res.ok then
+    return {}
+  end
+  local files = {}
+  for line in res.stdout:gmatch("[^\n]+") do
+    local p = Util.norm(line)
+    if p ~= "" then
+      files[#files + 1] = p
+    end
+  end
+  table.sort(files)
+  return files
+end
+
+--- Discover Lua spec modules under search roots for `{ import = modname }`.
+--- Matches `lazy.nvim` behavior: imports `<mod>.lua`, `<mod>/init.lua`, and `<mod>/*.lua`
+--- (as well as `<mod>/<submod>/init.lua`).
+---@param search_roots string[]
+---@param modname string
+---@return {modname: string, path: string}[]
+function M.lsmod(search_roots, modname)
+  local rel = modname:gsub("%.", "/")
+  local results = {}
+  local seen = {}
+
+  local function add(name, path)
+    if not seen[name] then
+      seen[name] = true
+      results[#results + 1] = { modname = name, path = path }
+    end
+  end
+
+  for _, root in ipairs(search_roots) do
+    root = Util.norm(root)
+    local single = Util.join(root, rel .. ".lua")
+    if M.fast_file_exists(single) then
+      add(modname, single)
+    end
+
+    local dir = Util.join(root, rel)
+    if M.is_dir(dir) then
+      local init_file = Util.join(dir, "init.lua")
+      if M.fast_file_exists(init_file) then
+        add(modname, init_file)
+      end
+      for _, entry in ipairs(M.list_dir(dir)) do
+        if entry.type == "file" and entry.name:sub(-4) == ".lua" and entry.name ~= "init.lua" then
+          local sub = entry.name:sub(1, -5)
+          add(modname .. "." .. sub, entry.path)
+        elseif entry.type == "directory" or entry.type == "link" then
+          local sub_init = Util.join(entry.path, "init.lua")
+          if M.fast_file_exists(sub_init) then
+            add(modname .. "." .. entry.name, sub_init)
+          end
+        end
+      end
+    end
+  end
+
+  table.sort(results, function(a, b)
+    return a.modname < b.modname
+  end)
+  return results
+end
+
+return M

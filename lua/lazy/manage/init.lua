@@ -1,0 +1,715 @@
+local Config = require("lazy.core.config")
+local Fs = require("lazy.core.fs")
+local Git = require("lazy.manage.git")
+local Lock = require("lazy.manage.lock")
+local Process = require("lazy.core.process")
+local Runner = require("lazy.manage.runner")
+local Spec = require("lazy.core.spec")
+local Util = require("lazy.core.util")
+
+---@class LazyManage
+local M = {}
+
+local GIT_ENV = {
+  GIT_TERMINAL_PROMPT = "0",
+}
+
+---@param opts? {plugins?: string[]|string}
+---@return table[]
+local function select_plugins(opts)
+  local wanted = nil
+  if opts and opts.plugins then
+    wanted = {}
+    if type(opts.plugins) == "string" then
+      wanted[opts.plugins] = true
+    elseif type(opts.plugins) == "table" then
+      for _, name in ipairs(opts.plugins) do
+        wanted[name] = true
+      end
+    end
+  end
+
+  local list = {}
+  for _, plugin in pairs(Config.plugins) do
+    if not wanted or wanted[plugin.name] then
+      list[#list + 1] = plugin
+    end
+  end
+  table.sort(list, function(a, b)
+    return a.name < b.name
+  end)
+  return list
+end
+
+--- Run `plugin.build` hook(s) if declared.
+---@param plugin table
+---@return boolean ok
+---@return string? err
+function M.build_plugin(plugin)
+  local build = plugin.build
+  if not build or build == false then
+    return true, nil
+  end
+
+  local steps
+  if type(build) == "table" and not (type(build[1]) == "string" and build._is_argv) then
+    -- Distinguish between an argv table (e.g. { "make", "install" }) vs a list of build steps:
+    -- If every item is a string and #build >= 1 and plugin.build_argv is not set, treat string list:
+    -- Convention: a string is a shell command, a function is a Lua hook, a table of strings is argv,
+    -- and a table containing tables/functions is a list of steps.
+    local all_strings = #build > 0
+    for _, item in ipairs(build) do
+      if type(item) ~= "string" then
+        all_strings = false
+        break
+      end
+    end
+    if all_strings then
+      steps = { build }
+    else
+      steps = build
+    end
+  else
+    steps = { build }
+  end
+
+  local env = {
+    REX_PLUGIN_DIR = plugin.dir or "",
+    REX_CONFIG_DIR = Config.options.config_dir,
+    REX_DATA_DIR = Util.dirname(Config.options.root),
+    REX_STATE_DIR = Config.options.state_dir,
+  }
+
+  for _, step in ipairs(steps) do
+    if type(step) == "function" then
+      local ok, err = pcall(step, plugin)
+      if not ok then
+        return false, "Build function failed for `" .. plugin.name .. "`: " .. tostring(err)
+      end
+    elseif type(step) == "string" then
+      local res, err = Process.exec({ "/bin/sh", "-c", step }, {
+        cwd = plugin.dir,
+        env = env,
+        timeout = Config.options.git.timeout or 120,
+      })
+      if not res or not res.ok then
+        return false, err or (res and Util.trim(res.stderr)) or ("Build command failed: " .. step)
+      end
+    elseif type(step) == "table" and type(step[1]) == "string" then
+      local res, err = Process.exec(step, {
+        cwd = plugin.dir,
+        env = env,
+        timeout = Config.options.git.timeout or 120,
+      })
+      if not res or not res.ok then
+        return false, err or (res and Util.trim(res.stderr)) or ("Build command failed: " .. step[1])
+      end
+    end
+  end
+
+  return true, nil
+end
+
+--- Install missing remote plugins (in parallel), checkout configured refs, run build hooks, update lockfile.
+---@param opts? {plugins?: string[]|string, lockfile?: boolean}
+---@return {installed: table[], skipped: string[], failed: table[], built: string[]}
+function M.install(opts)
+  opts = opts or {}
+  Spec.update_state()
+  Fs.mkdir_p(Config.options.root)
+
+  local summary = { installed = {}, skipped = {}, failed = {}, built = {} }
+  local jobs = {}
+  local to_install = {}
+
+  for _, plugin in ipairs(select_plugins(opts)) do
+    if plugin._.is_local or plugin.virtual then
+      summary.skipped[#summary.skipped + 1] = plugin.name
+    elseif plugin._.installed then
+      summary.skipped[#summary.skipped + 1] = plugin.name
+    elseif not plugin.url or plugin.url == "" then
+      summary.failed[#summary.failed + 1] = {
+        name = plugin.name,
+        error = "Missing git URL",
+      }
+    else
+      to_install[#to_install + 1] = plugin
+      local marker = plugin.dir .. ".cloning"
+      jobs[#jobs + 1] = {
+        name = plugin.name,
+        argv = Git.clone_argv(plugin),
+        env = GIT_ENV,
+        timeout = Config.options.git.timeout or 120,
+        on_before = function()
+          if Fs.exists(plugin.dir) then
+            Fs.rm_rf(plugin.dir)
+          end
+          Fs.write_file(marker, tostring(os.time()) .. "\n")
+        end,
+        on_after = function(_, res)
+          if res and res.ok then
+            os.remove(marker)
+          else
+            Fs.rm_rf(plugin.dir)
+            os.remove(marker)
+          end
+        end,
+      }
+    end
+  end
+
+  local results = Runner.run_parallel(jobs)
+
+  for _, plugin in ipairs(to_install) do
+    local r = results[plugin.name]
+    if not r or not r.ok then
+      summary.failed[#summary.failed + 1] = {
+        name = plugin.name,
+        error = r and r.error or "Clone failed",
+      }
+    else
+      local ok_ref = true
+      local ref_err = nil
+      if plugin.commit or plugin.tag or (plugin.version and plugin.version ~= false) then
+        local target, terr = Git.resolve_target(plugin)
+        if not target then
+          ok_ref, ref_err = false, terr
+        else
+          ok_ref, ref_err = Git.checkout(plugin, target, { force = true })
+        end
+      end
+      if not ok_ref then
+        summary.failed[#summary.failed + 1] = {
+          name = plugin.name,
+          error = ref_err or "Checkout failed",
+        }
+      else
+        local info = Git.info(plugin.dir) or {}
+        if plugin.build then
+          local bok, berr = M.build_plugin(plugin)
+          if bok then
+            summary.built[#summary.built + 1] = plugin.name
+          else
+            summary.failed[#summary.failed + 1] = {
+              name = plugin.name,
+              error = berr,
+            }
+            ok_ref = false
+          end
+        end
+        if ok_ref then
+          summary.installed[#summary.installed + 1] = {
+            name = plugin.name,
+            commit = info.short_commit or info.commit,
+            branch = info.branch,
+            tag = info.tag,
+          }
+        end
+      end
+    end
+  end
+
+  Spec.update_state()
+  if opts.lockfile ~= false then
+    Lock.update()
+  end
+  return summary
+end
+
+--- Update installed remote plugins (skipping pinned and local plugins).
+---@param opts? {plugins?: string[]|string, lockfile?: boolean, force?: boolean}
+---@return {updated: table[], up_to_date: string[], pinned: string[], skipped: string[], failed: table[], built: string[]}
+function M.update(opts)
+  opts = opts or {}
+  Spec.update_state()
+
+  local summary = {
+    updated = {},
+    up_to_date = {},
+    pinned = {},
+    skipped = {},
+    failed = {},
+    built = {},
+  }
+
+  local jobs = {}
+  local candidates = {}
+
+  for _, plugin in ipairs(select_plugins(opts)) do
+    if plugin._.is_local or plugin.virtual or not plugin._.installed or not Git.is_repo(plugin.dir) then
+      summary.skipped[#summary.skipped + 1] = plugin.name
+    elseif plugin.pin then
+      summary.pinned[#summary.pinned + 1] = plugin.name
+    else
+      candidates[#candidates + 1] = plugin
+      jobs[#jobs + 1] = {
+        name = plugin.name,
+        argv = Git.fetch_argv(plugin),
+        cwd = plugin.dir,
+        env = GIT_ENV,
+        timeout = Config.options.git.timeout or 120,
+      }
+    end
+  end
+
+  local results = Runner.run_parallel(jobs)
+
+  for _, plugin in ipairs(candidates) do
+    local r = results[plugin.name]
+    if not r or not r.ok then
+      summary.failed[#summary.failed + 1] = {
+        name = plugin.name,
+        error = r and r.error or "Fetch failed",
+      }
+    else
+      local before = Git.info(plugin.dir) or {}
+      local target, terr = Git.resolve_target(plugin)
+      if not target then
+        summary.failed[#summary.failed + 1] = {
+          name = plugin.name,
+          error = terr or "Could not resolve update target",
+        }
+      elseif before.commit and target.commit and before.commit == target.commit then
+        summary.up_to_date[#summary.up_to_date + 1] = plugin.name
+      else
+        local cok, cerr = Git.checkout(plugin, target, { force = opts.force })
+        if not cok then
+          summary.failed[#summary.failed + 1] = {
+            name = plugin.name,
+            error = cerr or "Checkout failed",
+          }
+        else
+          local after = Git.info(plugin.dir) or {}
+          local build_ok = true
+          if plugin.build then
+            local bok, berr = M.build_plugin(plugin)
+            if bok then
+              summary.built[#summary.built + 1] = plugin.name
+            else
+              summary.failed[#summary.failed + 1] = {
+                name = plugin.name,
+                error = berr,
+              }
+              build_ok = false
+            end
+          end
+          if build_ok then
+            summary.updated[#summary.updated + 1] = {
+              name = plugin.name,
+              from = before.short_commit or before.commit,
+              to = after.short_commit or after.commit,
+              branch = after.branch,
+              tag = after.tag,
+              subject = after.subject,
+            }
+          end
+        end
+      end
+    end
+  end
+
+  Spec.update_state()
+  if opts.lockfile ~= false then
+    Lock.update()
+  end
+  return summary
+end
+
+--- Remove unmanaged plugin directories from `Config.options.root`.
+---@param opts? {dry_run?: boolean, lockfile?: boolean}
+---@return {removed: string[], failed: table[], dry_run: boolean}
+function M.clean(opts)
+  opts = opts or {}
+  Spec.update_state()
+  local root_prefix = Config.options.root .. "/"
+  local summary = {
+    removed = {},
+    failed = {},
+    dry_run = opts.dry_run == true,
+  }
+
+  for _, item in ipairs(Config.to_clean or {}) do
+    -- Extra guard: ONLY delete paths strictly inside Config.options.root.
+    if item.dir:sub(1, #root_prefix) ~= root_prefix then
+      summary.failed[#summary.failed + 1] = {
+        name = item.name,
+        error = "Refusing to clean path outside plugin root: " .. item.dir,
+      }
+    elseif opts.dry_run then
+      summary.removed[#summary.removed + 1] = item.name
+    else
+      local ok, err = Fs.rm_rf(item.dir)
+      if ok then
+        summary.removed[#summary.removed + 1] = item.name
+      else
+        summary.failed[#summary.failed + 1] = {
+          name = item.name,
+          error = err or "Failed to remove directory",
+        }
+      end
+    end
+  end
+
+  Spec.update_state()
+  if not opts.dry_run and opts.lockfile ~= false then
+    Lock.update()
+  end
+  return summary
+end
+
+--- Restore plugins to exact commits recorded in `lazy-lock.json`.
+---@param opts? {plugins?: string[]|string, force?: boolean}
+---@return {restored: table[], unchanged: string[], skipped: string[], failed: table[]}
+function M.restore(opts)
+  opts = opts or {}
+  Lock.reset()
+  local lock = Lock.load()
+  local summary = { restored = {}, unchanged = {}, skipped = {}, failed = {} }
+
+  -- First install any missing plugins that are in the spec.
+  M.install({ plugins = opts.plugins, lockfile = false })
+  Spec.update_state()
+
+  for _, plugin in ipairs(select_plugins(opts)) do
+    local entry = lock[plugin.name]
+    if plugin._.is_local or plugin.virtual or not plugin._.installed or not entry or not entry.commit then
+      summary.skipped[#summary.skipped + 1] = plugin.name
+    else
+      local info = Git.info(plugin.dir) or {}
+      if info.commit == entry.commit then
+        summary.unchanged[#summary.unchanged + 1] = plugin.name
+      else
+        local sha = Git.rev_parse(plugin.dir, entry.commit)
+        if not sha then
+          Git.fetch(plugin)
+          sha = Git.rev_parse(plugin.dir, entry.commit)
+        end
+        if not sha then
+          summary.failed[#summary.failed + 1] = {
+            name = plugin.name,
+            error = "Locked commit not found: " .. entry.commit,
+          }
+        else
+          local cok, cerr = Git.checkout(plugin, { kind = "commit", ref = sha, commit = sha }, { force = opts.force })
+          if not cok then
+            summary.failed[#summary.failed + 1] = {
+              name = plugin.name,
+              error = cerr or "Restore checkout failed",
+            }
+          else
+            if plugin.build then
+              M.build_plugin(plugin)
+            end
+            summary.restored[#summary.restored + 1] = {
+              name = plugin.name,
+              from = info.short_commit,
+              to = sha:sub(1, 7),
+            }
+          end
+        end
+      end
+    end
+  end
+
+  return summary
+end
+
+--- Check for available updates without modifying any plugin working trees.
+---@param opts? {plugins?: string[]|string}
+---@return {updates: table[], up_to_date: string[], pinned: string[], failed: table[]}
+function M.check(opts)
+  opts = opts or {}
+  Spec.update_state()
+
+  local summary = { updates = {}, up_to_date = {}, pinned = {}, failed = {} }
+  local jobs = {}
+  local candidates = {}
+
+  for _, plugin in ipairs(select_plugins(opts)) do
+    if not plugin._.is_local and not plugin.virtual and plugin._.installed and Git.is_repo(plugin.dir) then
+      if plugin.pin then
+        summary.pinned[#summary.pinned + 1] = plugin.name
+      else
+        candidates[#candidates + 1] = plugin
+        jobs[#jobs + 1] = {
+          name = plugin.name,
+          argv = Git.fetch_argv(plugin),
+          cwd = plugin.dir,
+          env = GIT_ENV,
+          timeout = Config.options.git.timeout or 120,
+        }
+      end
+    end
+  end
+
+  local results = Runner.run_parallel(jobs)
+
+  for _, plugin in ipairs(candidates) do
+    local r = results[plugin.name]
+    if not r or not r.ok then
+      summary.failed[#summary.failed + 1] = {
+        name = plugin.name,
+        error = r and r.error or "Fetch failed",
+      }
+    else
+      local info = Git.info(plugin.dir) or {}
+      local target, terr = Git.resolve_target(plugin)
+      if not target then
+        summary.failed[#summary.failed + 1] = {
+          name = plugin.name,
+          error = terr or "Could not resolve target",
+        }
+      elseif info.commit and target.commit and info.commit ~= target.commit then
+        local behind = Git.count_between(plugin.dir, info.commit, target.commit)
+        summary.updates[#summary.updates + 1] = {
+          name = plugin.name,
+          current = info.short_commit,
+          target = target.commit:sub(1, 7),
+          ref = target.ref,
+          behind = behind,
+        }
+      else
+        summary.up_to_date[#summary.up_to_date + 1] = plugin.name
+      end
+    end
+  end
+
+  return summary
+end
+
+--- Run `install`, `clean`, and `update` in sequence (mirrors `:Lazy sync`).
+---@param opts? {plugins?: string[]|string, force?: boolean}
+---@return {install: table, clean: table, update: table}
+function M.sync(opts)
+  opts = opts or {}
+  local inst = M.install({ plugins = opts.plugins, lockfile = false })
+  local cln = M.clean({ lockfile = false })
+  local upd = M.update({ plugins = opts.plugins, lockfile = true, force = opts.force })
+  return {
+    install = inst,
+    clean = cln,
+    update = upd,
+  }
+end
+
+--- Run build hooks for specified or all installed plugins.
+---@param opts? {plugins?: string[]|string}
+---@return {built: string[], skipped: string[], failed: table[]}
+function M.build(opts)
+  local summary = { built = {}, skipped = {}, failed = {} }
+  for _, plugin in ipairs(select_plugins(opts)) do
+    if not plugin._.installed or not plugin.build then
+      summary.skipped[#summary.skipped + 1] = plugin.name
+    else
+      local ok, err = M.build_plugin(plugin)
+      if ok then
+        summary.built[#summary.built + 1] = plugin.name
+      else
+        summary.failed[#summary.failed + 1] = {
+          name = plugin.name,
+          error = err,
+        }
+      end
+    end
+  end
+  return summary
+end
+
+--- Fetch git log entries for one or all installed git plugins.
+---@param opts? {plugins?: string[]|string, limit?: integer}
+---@return table<string, table[]>
+function M.log(opts)
+  opts = opts or {}
+  local extra = opts.limit and { "-" .. tostring(opts.limit) } or nil
+  local out = {}
+  for _, plugin in ipairs(select_plugins(opts)) do
+    if plugin.dir and not plugin.virtual and plugin._.installed and Git.is_repo(plugin.dir) then
+      out[plugin.name] = Git.log(plugin.dir, extra)
+    end
+  end
+  return out
+end
+
+--- Return structured status for all configured, disabled, and cleanable plugins.
+---@return table
+function M.status()
+  Spec.update_state()
+  Lock.load()
+  local plugins = {}
+  for _, plugin in ipairs(select_plugins()) do
+    local git_info = (plugin.dir and not plugin.virtual and plugin._.installed and Git.is_repo(plugin.dir))
+        and Git.info(plugin.dir)
+      or nil
+    local lock_entry = Lock.get(plugin)
+    plugins[#plugins + 1] = {
+      name = plugin.name,
+      dir = plugin.dir,
+      url = plugin.url,
+      installed = plugin._.installed == true,
+      loaded = plugin._.loaded ~= nil,
+      load_time_ms = plugin._.loaded and plugin._.loaded.time or nil,
+      load_reason = plugin._.loaded and plugin._.loaded.reason or nil,
+      lazy = plugin.lazy == true,
+      local_plugin = plugin._.is_local == true,
+      dev = plugin.dev == true,
+      virtual = plugin.virtual == true,
+      pin = plugin.pin == true,
+      cond = plugin._.cond ~= false,
+      branch = git_info and git_info.branch or plugin.branch,
+      commit = git_info and git_info.short_commit or nil,
+      full_commit = git_info and git_info.commit or nil,
+      tag = git_info and git_info.tag or nil,
+      dirty = git_info and git_info.dirty or false,
+      locked_commit = lock_entry and lock_entry.commit and lock_entry.commit:sub(1, 7) or nil,
+      dependencies = plugin.dependencies or {},
+      error = plugin._.error,
+    }
+  end
+
+  local disabled = Util.tbl_keys(Config.disabled or {})
+  table.sort(disabled)
+
+  local to_clean = {}
+  for _, item in ipairs(Config.to_clean or {}) do
+    to_clean[#to_clean + 1] = { name = item.name, dir = item.dir }
+  end
+
+  return {
+    version = Config.version,
+    root = Config.options.root,
+    lockfile = Config.options.lockfile,
+    setup_ms = Config.stats.setup_ms,
+    plugins = plugins,
+    disabled = disabled,
+    to_clean = to_clean,
+  }
+end
+
+--- Run a diagnostic health check.
+---@return {ok: boolean, git?: string, root: string, lockfile: string, checks: table[]}
+function M.health()
+  local checks = {}
+  local all_ok = true
+  local function record(level, label, detail)
+    if level == "error" then
+      all_ok = false
+    end
+    checks[#checks + 1] = { level = level, label = label, detail = detail }
+  end
+
+  local git_ver, git_raw = Git.version()
+  if not git_ver then
+    record("error", "git", "git executable not found")
+  else
+    record("ok", "git", git_raw)
+    if git_ver < require("lazy.manage.semver").version("2.19.0") and Config.options.git.filter ~= false then
+      record("warn", "git filter", "git < 2.19.0 does not support --filter=blob:none; set git.filter = false")
+    end
+  end
+
+  local rex_cli = Process.find_rex_cli()
+  if rex_cli then
+    record("ok", "rex CLI", rex_cli)
+  else
+    record("warn", "rex CLI", "rex CLI not found (in-app config reload unavailable)")
+  end
+
+  if Fs.is_dir(Config.options.root) then
+    record("ok", "plugin root", Config.options.root)
+  else
+    record("info", "plugin root", Config.options.root .. " (will be created on first install)")
+  end
+
+  if Config.spec then
+    for _, n in ipairs(Config.spec.notifs or {}) do
+      record(n.level == "error" and "error" or "warn", "spec", n.msg)
+    end
+  end
+
+  Spec.update_state()
+  Lock.reset()
+  local lock = Lock.load()
+  for _, plugin in ipairs(select_plugins()) do
+    if not plugin._.installed then
+      record("warn", plugin.name, "not installed (run lazy_install or lazy_sync)")
+    elseif plugin._.error then
+      record("error", plugin.name, plugin._.error)
+    elseif plugin.dir and not plugin.virtual and not plugin._.is_local and Git.is_repo(plugin.dir) then
+      local info = Git.info(plugin.dir)
+      if info and info.dirty then
+        record("warn", plugin.name, "working tree has uncommitted changes")
+      end
+      local locked = lock[plugin.name]
+      if locked and info and info.commit and locked.commit ~= info.commit then
+        record(
+          "info",
+          plugin.name,
+          "HEAD (" .. info.short_commit .. ") differs from lockfile (" .. locked.commit:sub(1, 7) .. ")"
+        )
+      end
+    end
+  end
+
+  if #(Config.to_clean or {}) > 0 then
+    local names = {}
+    for _, c in ipairs(Config.to_clean) do
+      names[#names + 1] = c.name
+    end
+    record("info", "unmanaged plugins", "run lazy_clean to remove: " .. table.concat(names, ", "))
+  end
+
+  return {
+    ok = all_ok,
+    git = git_raw,
+    root = Config.options.root,
+    lockfile = Config.options.lockfile,
+    checks = checks,
+  }
+end
+
+--- Return startup & per-plugin load timings.
+---@return {setup_ms: number, plugins: {name: string, time_ms: number, reason: table}[]}
+function M.profile()
+  local items = {}
+  for _, plugin in pairs(Config.plugins) do
+    if plugin._.loaded then
+      items[#items + 1] = {
+        name = plugin.name,
+        time_ms = plugin._.loaded.time or 0,
+        reason = plugin._.loaded.reason or {},
+      }
+    end
+  end
+  table.sort(items, function(a, b)
+    if a.time_ms ~= b.time_ms then
+      return a.time_ms > b.time_ms
+    end
+    return a.name < b.name
+  end)
+  return {
+    setup_ms = Config.stats.setup_ms,
+    plugins = items,
+  }
+end
+
+--- Trigger `rex config reload` on the local Rex server.
+---@return {reloaded: boolean, output?: string, error?: string}
+function M.reload_config()
+  local cli = Process.find_rex_cli()
+  if not cli then
+    return { reloaded = false, error = "Could not locate the `rex` CLI executable" }
+  end
+  local res, err = Process.exec({ cli, "config", "reload" }, { timeout = 15 })
+  if not res or not res.ok then
+    return {
+      reloaded = false,
+      error = err or (res and Util.trim(res.stderr ~= "" and res.stderr or res.stdout)) or "rex config reload failed",
+    }
+  end
+  return {
+    reloaded = true,
+    output = Util.trim(res.stdout),
+  }
+end
+
+return M

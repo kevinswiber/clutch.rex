@@ -1,0 +1,445 @@
+local Config = require("lazy.core.config")
+local Fs = require("lazy.core.fs")
+local Handlers = require("lazy.core.handlers")
+local Spec = require("lazy.core.spec")
+local Util = require("lazy.core.util")
+
+---@class LazyCoreLoader
+local M = {}
+
+---@type table<string, boolean>
+M._loading = {}
+
+---@type table<string, string> -- modname -> plugin name
+M._mod_owners = {}
+
+---@type boolean
+M._loader_installed = false
+
+--- Find a Lua module file inside a plugin directory.
+--- Checks `<dir>/lua/<rel>.lua`, `<dir>/lua/<rel>/init.lua`, `<dir>/<rel>.lua`, `<dir>/<rel>/init.lua`.
+---@param dir string
+---@param modname string
+---@return string?
+function M.find_mod_file(dir, modname)
+  if not dir or dir == "" then
+    return nil
+  end
+  local rel = modname:gsub("%.", "/")
+  local candidates = {
+    Util.join(dir, "lua", rel .. ".lua"),
+    Util.join(dir, "lua", rel, "init.lua"),
+    Util.join(dir, rel .. ".lua"),
+    Util.join(dir, rel, "init.lua"),
+  }
+  for _, path in ipairs(candidates) do
+    if Fs.fast_file_exists(path) then
+      return path
+    end
+  end
+  return nil
+end
+
+--- Custom Lua 5.1 package.loaders entry.
+--- Resolves modules from loaded plugins and transparently lazy-loads unloaded plugins on `require()`.
+---@param modname string
+---@return function|string
+function M.package_loader(modname)
+  if type(modname) ~= "string" or modname == "" then
+    return "\n\t[lazy] invalid module name"
+  end
+
+  -- 1. Check currently loading or already-loaded plugins first.
+  for _, plugin in pairs(Config.plugins) do
+    if plugin.dir and not plugin.virtual and (plugin._.loaded or M._loading[plugin.name]) then
+      local file = M.find_mod_file(plugin.dir, modname)
+      if file then
+        M._mod_owners[modname] = plugin.name
+        local chunk, err = loadfile(file)
+        if not chunk then
+          error("Error loading module '" .. modname .. "' from " .. file .. ": " .. tostring(err), 0)
+        end
+        return chunk
+      end
+    end
+  end
+
+  -- 2. Check installed, enabled, cond-passing unloaded plugins (auto lazy-load on require!).
+  for _, plugin in pairs(Config.plugins) do
+    if
+      plugin.dir
+      and not plugin.virtual
+      and plugin._.installed
+      and plugin._.cond ~= false
+      and not plugin._.loaded
+      and not M._loading[plugin.name]
+    then
+      local file = M.find_mod_file(plugin.dir, modname)
+      if file then
+        M._mod_owners[modname] = plugin.name
+        return function()
+          local chunk, err = loadfile(file)
+          if not chunk then
+            error("Error loading module '" .. modname .. "' from " .. file .. ": " .. tostring(err), 0)
+          end
+          local start_ms = Util.now_ms()
+          M._loading[plugin.name] = true
+          M._load_deps(plugin)
+          local ok_mod, mod = pcall(chunk, modname)
+          if not ok_mod then
+            M._loading[plugin.name] = nil
+            error(mod, 0)
+          end
+          if mod == nil then
+            mod = true
+          end
+          package.loaded[modname] = mod
+          M._finish_load(plugin, { require = modname }, start_ms)
+          return package.loaded[modname]
+        end
+      end
+    end
+  end
+
+  return "\n\tno plugin module '" .. modname .. "' in lazy plugins"
+end
+
+function M.install_package_loader()
+  if M._loader_installed then
+    return
+  end
+  local loaders = package.loaders or package.searchers
+  if type(loaders) == "table" then
+    -- Insert after preload (1) and default Lua path (2) so user config overrides plugins,
+    -- just like lazy.nvim inserts at position 3.
+    local pos = math.min(3, #loaders + 1)
+    table.insert(loaders, pos, M.package_loader)
+    M._loader_installed = true
+  end
+end
+
+--- Infer the main entry module name for a plugin.
+---@param plugin table
+---@return string?
+function M.get_main(plugin)
+  if plugin.main then
+    return plugin.main
+  end
+  if not plugin.dir or plugin.virtual then
+    return nil
+  end
+
+  -- Build candidate module names from plugin.name
+  local base = plugin.name
+  base = base:gsub("%.rex$", ""):gsub("%.lua$", ""):gsub("%-rex$", "")
+  local stripped = base:gsub("^rex%-", ""):gsub("^rex_", "")
+
+  local candidates = {}
+  local seen = {}
+  local function add(c)
+    if c and c ~= "" and not seen[c] then
+      seen[c] = true
+      candidates[#candidates + 1] = c
+    end
+  end
+
+  add(stripped)
+  add(stripped:gsub("%-", "_"))
+  add(stripped:gsub("%-", "."))
+  add(base)
+  add(base:gsub("%-", "_"))
+  add(plugin.name)
+  add(plugin.name:gsub("%-", "_"))
+
+  for _, cand in ipairs(candidates) do
+    if M.find_mod_file(plugin.dir, cand) then
+      return cand
+    end
+  end
+
+  -- Fallback: if `<dir>/lua/` contains a single module, use it.
+  local lua_dir = Util.join(plugin.dir, "lua")
+  if Fs.is_dir(lua_dir) then
+    local mods = {}
+    for _, entry in ipairs(Fs.list_dir(lua_dir)) do
+      if entry.type == "file" and entry.name:sub(-4) == ".lua" then
+        mods[#mods + 1] = entry.name:sub(1, -5)
+      elseif entry.type == "directory" and Fs.fast_file_exists(Util.join(entry.path, "init.lua")) then
+        mods[#mods + 1] = entry.name
+      end
+    end
+    if #mods == 1 then
+      return mods[1]
+    end
+  end
+
+  return nil
+end
+
+--- Source `<plugin.dir>/plugin/*.lua` auto-entry files if present.
+---@param plugin table
+local function source_plugin_dir(plugin)
+  if not plugin.dir or plugin.virtual then
+    return
+  end
+  local plugin_dir = Util.join(plugin.dir, "plugin")
+  if not Fs.is_dir(plugin_dir) then
+    return
+  end
+  for _, file in ipairs(Fs.list_files(plugin_dir, "*.lua")) do
+    Util.try(function()
+      local chunk, err = loadfile(file)
+      if not chunk then
+        error(err, 0)
+      end
+      chunk()
+    end, {
+      msg = "Failed to source " .. file .. " for plugin `" .. plugin.name .. "`",
+      on_error = function(msg)
+        plugin._.error = msg
+        Util.log("error", msg)
+      end,
+    })
+  end
+end
+
+---@param plugin table
+local function run_config(plugin)
+  local has_opts = Spec.has_field(plugin, "opts")
+  local opts = Spec.resolve_opts(plugin)
+
+  if type(plugin.config) == "function" then
+    Util.try(function()
+      plugin.config(plugin, opts)
+    end, {
+      msg = "Failed to run `config` for plugin `" .. plugin.name .. "`",
+      on_error = function(msg)
+        plugin._.error = msg
+        Util.log("error", msg)
+      end,
+    })
+    return
+  end
+
+  if plugin.config == true or (plugin.config == nil and has_opts) then
+    local main = M.get_main(plugin)
+    if not main then
+      local msg = "Could not determine `main` module for plugin `" .. plugin.name .. "`"
+      plugin._.error = msg
+      Util.log("error", msg)
+      return
+    end
+    Util.try(function()
+      local mod = require(main)
+      if type(mod) == "table" and type(mod.setup) == "function" then
+        mod.setup(opts)
+      elseif type(mod) == "table" and type(mod.register) == "function" then
+        mod.register(opts)
+      else
+        error("Module `" .. main .. "` does not expose a `setup(opts)` or `register(opts)` function", 0)
+      end
+    end, {
+      msg = "Failed to setup plugin `" .. plugin.name .. "` (main: `" .. main .. "`)",
+      on_error = function(msg)
+        plugin._.error = msg
+        Util.log("error", msg)
+      end,
+    })
+  end
+end
+
+--- Load one or more plugins immediately (with dependencies, plugin/*.lua, handlers, and config).
+---@param plugins string|table|(string|table)[]
+---@param reason? table
+---@param opts? {force?: boolean}
+function M.load(plugins, reason, opts)
+  local list
+  if type(plugins) == "string" or (type(plugins) == "table" and plugins.name) then
+    list = { plugins }
+  else
+    list = plugins or {}
+  end
+
+  for _, item in ipairs(list) do
+    local plugin = type(item) == "string" and Config.plugins[item] or item
+    if not plugin then
+      Util.log("error", "Plugin not found: " .. tostring(item))
+    elseif not plugin._.loaded and not M._loading[plugin.name] then
+      if not plugin._.installed then
+        Util.log("warn", "Plugin `" .. plugin.name .. "` is not installed (run `lazy_install` or `lazy_sync`).")
+      elseif plugin._.cond == false and not (opts and opts.force) then
+        -- skipped by cond
+      else
+        M._load_one(plugin, reason or { manual = true }, opts)
+      end
+    end
+  end
+end
+
+---@param plugin table
+---@param opts? {force?: boolean}
+function M._load_deps(plugin, opts)
+  for _, dep_name in ipairs(plugin.dependencies or {}) do
+    local dep = Config.plugins[dep_name]
+    if dep and not dep._.loaded then
+      if M._loading[dep.name] then
+        Util.log("warn", "Circular plugin dependency detected: " .. plugin.name .. " -> " .. dep.name)
+      else
+        M.load(dep, { dep = plugin.name }, opts)
+      end
+    end
+  end
+end
+
+---@param plugin table
+---@param reason table
+---@param start_ms number
+function M._finish_load(plugin, reason, start_ms)
+  -- Source `<dir>/plugin/*.lua`
+  source_plugin_dir(plugin)
+
+  -- Apply declarative Rex modes, settings, actions, and keys
+  Handlers.apply_config_fields(plugin)
+  Handlers.register_actions(plugin, M, false)
+  Handlers.register_keys(plugin, M, false)
+
+  -- Run config / setup(opts)
+  run_config(plugin)
+
+  local elapsed = math.max(0, Util.now_ms() - start_ms)
+  M._loading[plugin.name] = nil
+  plugin._.loaded = {
+    time = elapsed,
+    reason = reason,
+  }
+  Config.stats.plugins[plugin.name] = elapsed
+end
+
+---@param plugin table
+---@param reason table
+---@param opts? {force?: boolean}
+function M._load_one(plugin, reason, opts)
+  M._loading[plugin.name] = true
+  local start_ms = Util.now_ms()
+  M._load_deps(plugin, opts)
+  M._finish_load(plugin, reason, start_ms)
+end
+
+---@return table[]
+function M.get_start_plugins()
+  local list = {}
+  for _, plugin in pairs(Config.plugins) do
+    if plugin._.installed and plugin._.cond ~= false and not plugin.lazy and not plugin._.loaded then
+      list[#list + 1] = plugin
+    end
+  end
+  table.sort(list, function(a, b)
+    local ap = a.priority or 50
+    local bp = b.priority or 50
+    if ap ~= bp then
+      return ap > bp
+    end
+    return a.name < b.name
+  end)
+  return list
+end
+
+--- Run startup sequence: init hooks -> lazy triggers -> eager plugins in priority order.
+function M.startup()
+  M.install_package_loader()
+
+  -- 1. Run `init` hooks for all enabled, cond-passing plugins (even if lazy).
+  local all = Util.tbl_values(Config.plugins)
+  table.sort(all, function(a, b)
+    local ap = a.priority or 50
+    local bp = b.priority or 50
+    if ap ~= bp then
+      return ap > bp
+    end
+    return a.name < b.name
+  end)
+  for _, plugin in ipairs(all) do
+    if plugin._.cond ~= false and type(plugin.init) == "function" then
+      Util.try(function()
+        plugin.init(plugin)
+      end, {
+        msg = "Failed to run `init` for plugin `" .. plugin.name .. "`",
+        on_error = function(msg)
+          plugin._.error = msg
+          Util.log("error", msg)
+        end,
+      })
+    end
+  end
+
+  -- 2. Register lazy triggers (actions and keys) so Rex knows about them right away.
+  Handlers.setup(M)
+
+  -- 3. Load all eager plugins in priority order.
+  for _, plugin in ipairs(M.get_start_plugins()) do
+    if not plugin._.loaded then
+      M.load(plugin, { start = "start" })
+    end
+  end
+end
+
+--- Deactivate a plugin and clear its loaded Lua modules from `package.loaded`.
+---@param plugin string|table
+function M.deactivate(plugin)
+  if type(plugin) == "string" then
+    plugin = Config.plugins[plugin]
+  end
+  if not plugin or not plugin._.loaded then
+    return
+  end
+
+  local main = M.get_main(plugin)
+  if main and type(package.loaded[main]) == "table" and type(package.loaded[main].deactivate) == "function" then
+    Util.try(function()
+      package.loaded[main].deactivate(plugin)
+    end, "Failed to deactivate module `" .. main .. "`")
+  end
+
+  if type(plugin.deactivate) == "function" then
+    Util.try(function()
+      plugin.deactivate(plugin)
+    end, "Failed to run `deactivate` for plugin `" .. plugin.name .. "`")
+  end
+
+  for modname, owner in pairs(M._mod_owners) do
+    if owner == plugin.name then
+      package.loaded[modname] = nil
+      package.preload[modname] = nil
+      M._mod_owners[modname] = nil
+    end
+  end
+
+  plugin._.loaded = nil
+  plugin._.registered = nil
+end
+
+--- Reload a single plugin in-process.
+---@param plugin string|table
+function M.reload(plugin)
+  if type(plugin) == "string" then
+    plugin = Config.plugins[plugin]
+  end
+  if not plugin then
+    error("Plugin not found", 0)
+  end
+  local was_loaded = plugin._.loaded ~= nil
+  M.deactivate(plugin)
+  if type(plugin.init) == "function" then
+    plugin.init(plugin)
+  end
+  if was_loaded or not plugin.lazy then
+    M.load(plugin, { reload = true })
+  end
+end
+
+function M.reset()
+  M._loading = {}
+  M._mod_owners = {}
+end
+
+return M
