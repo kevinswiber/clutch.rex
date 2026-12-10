@@ -281,17 +281,27 @@ T.test("a reload in flight shows as pending, not as a finished success", functio
   T.assert_eq(UI.job_lines(last)[#UI.job_lines(last)].title, "Reloaded the Rex config")
 end)
 
-T.test("old run records are pruned, and the latest is kept", function()
+T.test("old finished run records are pruned, and the latest is kept", function()
   local dir = Util.join(T.tmp, "prune_state")
   local Config = require("clutch.core.config")
   local saved = Config.options.state_dir
   Config.options.state_dir = dir
   local ok, err = pcall(function()
+    local ids = {}
     with_fake_start(function()
       for _ = 1, Job.KEEP_RUNS + 5 do
-        T.assert_true(Job.start("check").started)
+        local res = Job.start("check")
+        T.assert_true(res.started)
+        ids[#ids + 1] = res.id
       end
     end)
+    -- Faked starts never run, so they never finish: none of them may be pruned (review 4).
+    T.assert_eq(#Fs.list_dir(Job.runs_dir()), Job.KEEP_RUNS + 5, "unfinished runs are kept")
+    -- Once their launchers record exits they are final, and only the newest are kept.
+    for _, id in ipairs(ids) do
+      Fs.write_file(Job.exit_path(id), "0\n")
+    end
+    Job.prune_runs()
     T.assert_eq(#Fs.list_dir(Job.runs_dir()), Job.KEEP_RUNS, "only the newest runs are kept")
     T.assert_eq(Job.last().cmd, "check", "the latest run is still there")
   end)
@@ -299,6 +309,153 @@ T.test("old run records are pruned, and the latest is kept", function()
   if not ok then
     error(err, 0)
   end
+end)
+
+--- Run `fn` with `tbl[key]` replaced by `value`.
+local function with_patched(tbl, key, value, fn)
+  local saved = tbl[key]
+  tbl[key] = value
+  local ok, err = pcall(fn)
+  tbl[key] = saved
+  if not ok then
+    error(err, 0)
+  end
+end
+
+--- Script.main(args) with a reload that succeeds; returns the exit status, whether the reload
+--- was asked for, and the printed text.
+local function main_reloading(args)
+  local out, reloaded = {}, false
+  local code = Script.main(args, {
+    print = function(s)
+      out[#out + 1] = s
+    end,
+    reload = function()
+      reloaded = true
+      return { reloaded = true }
+    end,
+  })
+  return code, reloaded, table.concat(out, "\n")
+end
+
+T.test("an operation whose loaders or lockfile weren't written fails, and still reloads (review 4)", function()
+  local Shell = require("clutch.manage.shell")
+  local Lock = require("clutch.manage.lock")
+  local function shell_fails()
+    return { pending = {}, changed = {}, plugins = {}, error = "disk full" }
+  end
+  local function lock_fails()
+    return false, "read-only file system"
+  end
+  local repo = T.make_repo("persist", "persist")
+  local base = Util.join(T.tmp, "persist")
+  local config, paths = make_config(base, ("{ { url = %q, name = 'persist', opts = {} } }"):format(repo.url))
+
+  local cases = {
+    { cmd = "install", tbl = Shell, key = "sync_loaders", value = shell_fails, says = "disk full" },
+    { cmd = "update", tbl = Lock, key = "update", value = lock_fails, says = "read-only", change = true },
+    { cmd = "update", tbl = Shell, key = "sync_loaders", value = shell_fails, says = "disk full", change = true },
+    { cmd = "sync", tbl = Lock, key = "update", value = lock_fails, says = "read-only", change = true },
+    { cmd = "clean", tbl = Shell, key = "sync_loaders", value = shell_fails, says = "disk full", stray = true },
+    { cmd = "clean", tbl = Lock, key = "update", value = lock_fails, says = "read-only", stray = true },
+  }
+  for i, c in ipairs(cases) do
+    if c.change then
+      repo.commit("c" .. i .. ".txt", tostring(i) .. "\n")
+    end
+    if c.stray then
+      Fs.mkdir_p(Util.join(paths.root, "stray" .. i))
+    end
+    local code, reloaded, text
+    with_patched(c.tbl, c.key, c.value, function()
+      code, reloaded, text = main_reloading({ cmd = c.cmd, config = config })
+    end)
+    local what = ("case %d (%s, %s fails)"):format(i, c.cmd, c.key)
+    T.assert_eq(code, 1, what .. ": the run fails\n" .. text)
+    T.assert_true(text:find(c.says, 1, true), what .. ": says why\n" .. text)
+    local last = Job.last()
+    T.assert_eq(last.ok, false, what .. ": recorded as failed")
+    T.assert_eq(last.changed, true, what .. ": the checkout change is kept")
+    T.assert_true(reloaded, what .. ": and the config is still reloaded")
+  end
+end)
+
+--- A state directory that can't be created (its parent is a file), whoever runs the tests.
+local function unwritable_state(name)
+  local file = Util.join(T.tmp, name .. "-not-a-dir")
+  Fs.write_file(file, "")
+  return Util.join(file, "state")
+end
+
+T.test("a run started by hand records itself in the configured state directory (review 4)", function()
+  local repo = T.make_repo("hand", "hand")
+  local base = Util.join(T.tmp, "hand")
+  local config, paths = make_config(base, ("{ { url = %q, name = 'hand', opts = {} } }"):format(repo.url))
+  local Config = require("clutch.core.config")
+  -- What the script sees before the config load: the default state directory, unwritable here.
+  local default = unwritable_state("hand")
+  Config.options.state_dir = default
+  local out = {}
+  local code = Script.main({ cmd = "install", config = config }, {
+    print = function(s)
+      out[#out + 1] = s
+    end,
+    reload = function()
+      return { reloaded = true }
+    end,
+  })
+  local text = table.concat(out, "\n")
+  T.assert_eq(code, 0, text)
+  T.assert_true(not text:find("not recording", 1, true), text)
+  T.assert_eq(Config.options.state_dir, Util.join(paths.state))
+  local last = Job.last()
+  T.assert_true(last and last.cmd == "install" and last.state == "finished", Util.inspect(last))
+  T.assert_true(Fs.is_dir(Job.run_dir(last.id)), "its reservation is in the configured directory")
+
+  -- Both writable: the reservation is never made in the default directory.
+  default = Util.join(T.tmp, "hand-default")
+  Config.options.state_dir = default
+  repo.commit("y.txt", "y\n")
+  code = Script.main({ cmd = "update", config = config }, {
+    print = function() end,
+    reload = function()
+      return { reloaded = true }
+    end,
+  })
+  T.assert_eq(code, 0)
+  T.assert_true(not Fs.exists(Util.join(default, "jobs")), "nothing recorded under the default directory")
+  T.assert_eq(Job.last().cmd, "update")
+end)
+
+T.test("a background run whose config fails to load records that where it was reserved (review 4)", function()
+  local Config = require("clutch.core.config")
+  local launcher = Util.join(T.tmp, "announced-launcher")
+  local saved = Config.options.state_dir
+  Config.options.state_dir = launcher
+  local res, started
+  with_fake_start(function(s)
+    res = Job.start("sync")
+    started = s
+  end)
+  T.assert_true(res.started, Util.inspect(res))
+  local line = table.concat(started[1].argv, " ")
+  T.assert_true(line:find(" job_state=" .. launcher, 1, true), "the run is told its state directory: " .. line)
+  -- The run's own process starts with another (here unwritable) default state directory, and
+  -- its config fails before setup() names one.
+  Config.options.state_dir = unwritable_state("announced")
+  local broken = Util.join(T.tmp, "announced-config", "init.lua")
+  Fs.write_file(broken, "error('broken config')\n")
+  local code = Script.main({ cmd = "sync", job = res.id, job_state = launcher, config = broken }, {
+    print = function() end,
+  })
+  T.assert_eq(code, 1)
+  Config.options.state_dir = launcher
+  local last = Job.last()
+  Config.options.state_dir = saved
+  T.assert_eq(last and last.id, res.id, Util.inspect(last))
+  T.assert_eq(last.state, "finished")
+  T.assert_eq(last.ok, false)
+  T.assert_true(tostring(last.summary):find("broken config", 1, true), tostring(last.summary))
 end)
 
 ---------------------------------------------------------------------------

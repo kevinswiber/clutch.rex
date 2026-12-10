@@ -125,4 +125,98 @@ T.test("with no helper installed, acquire explains what's missing", function()
   assert_eq(copy.held(), false)
 end)
 
+---------------------------------------------------------------------------
+-- Process.hold outside Rex (review 4). Inside Rex, `rex.exec.start` holds the helper instead.
+---------------------------------------------------------------------------
+
+--- This interpreter, to start another Lua process with.
+local function interpreter()
+  return arg and arg[-1]
+end
+
+local function alive(pid)
+  local res = Process.exec({ "/bin/kill", "-0", tostring(pid) }, { timeout = 5 })
+  return res and res.ok
+end
+
+--- Wait up to `seconds` for `fn()` to be true.
+local function eventually(seconds, fn)
+  local deadline = os.time() + seconds
+  while os.time() <= deadline do
+    if fn() then
+      return true
+    end
+    Process.exec({ "sleep", "0.2" }, { timeout = 5 })
+  end
+  return fn()
+end
+
+local plain = type(rex) ~= "table"
+local function test_plain(name, fn)
+  if plain then
+    T.test(name, fn)
+  else
+    io.stderr:write("  SKIP  " .. name .. ": plain Lua only (inside Rex, rex.exec.start holds the helper)\n")
+  end
+end
+
+test_plain("the lock goes when its owner exits, even if a child inherited the helper's input", function()
+  local lock = lock_setup("owner_exit")
+  local root = Util.dirname(lock)
+  local base = Util.dirname(root)
+  local owner = Util.join(base, "owner.lua")
+  local pidfile = Util.join(base, "child.pid")
+  -- The owner takes the lock, starts a child that inherits all its descriptors (os.execute),
+  -- and exits without releasing.
+  Fs.write_file(
+    owner,
+    table.concat({
+      ("package.path = %q .. package.path"):format(root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;"),
+      "local Config = require('clutch.core.config')",
+      ("Config.options.root = %q"):format(root),
+      "local Oplock = require('clutch.manage.oplock')",
+      "assert(Oplock.acquire())",
+      ("os.execute(%q)"):format("sleep 30 >/dev/null 2>&1 & echo $! >'" .. pidfile .. "'"),
+      "os.exit(0)",
+      "",
+    }, "\n")
+  )
+  local res = Process.exec({ interpreter(), owner }, { timeout = 30 })
+  assert_true(res and res.ok, Util.inspect(res))
+  local child = Util.trim(Fs.read_file(pidfile) or "")
+  assert_true(child:match("^%d+$") and alive(child), "the inheriting child runs: " .. child)
+  local ok = eventually(5, function()
+    return not Oplock.held()
+  end)
+  Process.exec({ "/bin/kill", child }, { timeout = 5 })
+  assert_true(ok, "the lock is released once its owner is gone, while the child still runs")
+end)
+
+test_plain("waiting for a helper's first line is bounded, and a helper that never answers is stopped", function()
+  local base = Util.join(T.tmp, "hold_hang")
+  Fs.mkdir_p(base)
+  local pidfile = Util.join(base, "helper.pid")
+  local t0 = os.time()
+  local line, holder, err = Process.hold({ "/bin/sh", "-c", 'echo $$ >"$1"; exec sleep 20', "sh", pidfile }, 1)
+  local took = os.time() - t0
+  assert_eq(line, nil)
+  assert_eq(holder, nil)
+  assert_true(tostring(err):find("Timed out", 1, true), tostring(err))
+  assert_true(took <= 4, "returned after " .. took .. "s")
+  local pid = Util.trim(Fs.read_file(pidfile) or "")
+  assert_true(pid:match("^%d+$"), "the helper started")
+  assert_true(not alive(pid), "and was stopped")
+end)
+
+test_plain("a helper that exits without a line is reported at once", function()
+  local t0 = os.time()
+  local line, holder, err = Process.hold({ "/bin/sh", "-c", "exit 3" }, 10)
+  assert_eq(line, nil)
+  assert_eq(holder, nil)
+  assert_true(tostring(err):find("without output", 1, true), tostring(err))
+  assert_true(os.time() - t0 <= 2, "not after the timeout")
+  local busy = Process.hold({ "/bin/sh", "-c", "echo busy; exit 75" }, 10)
+  assert_eq(busy, "busy", "a helper's refusal is passed on")
+end)
+
 T.finish()

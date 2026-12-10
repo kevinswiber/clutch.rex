@@ -172,4 +172,205 @@ T.test("ensure does nothing without the lock", function()
   assert_eq(Oplock.ensure(), nil)
 end)
 
+--- Wrap `tbl[key]` with `wrapper(orig, ...)` and return a function that restores it.
+local function patch(tbl, key, wrapper)
+  local orig = tbl[key]
+  tbl[key] = function(...)
+    return wrapper(orig, ...)
+  end
+  return function()
+    tbl[key] = orig
+  end
+end
+
+--- Our helper is killed and process B takes the lock: from here on we are a former owner.
+local function lose_to(lock)
+  kill_holder(lock)
+  local B = other_process()
+  local ok, err = B.acquire()
+  assert_true(ok, err)
+  return B
+end
+
+--- Paths under `dir` whose names start with `prefix`.
+local function entries(dir, prefix)
+  local out = {}
+  for _, e in ipairs(Fs.list_dir(dir)) do
+    if e.name:sub(1, #prefix) == prefix then
+      out[#out + 1] = e.path
+    end
+  end
+  return out
+end
+
+T.test("the staging sweep fences each removal (review 4)", function()
+  -- A former owner that listed the root before losing the lock must not go on to delete the
+  -- staging directories of the new owner.
+  local root, lock = lock_setup("sweep")
+  Config.plugins = {}
+  for i = 1, 3 do
+    Fs.mkdir_p(Util.join(root, ".staging-p" .. i .. "-1-1"))
+  end
+  local B
+  local unpatch = patch(Fs, "rm_rf", function(orig, path)
+    local ok, err = orig(path)
+    if not B and Util.basename(path):sub(1, 9) == ".staging-" then
+      B = lose_to(lock)
+    end
+    return ok, err
+  end)
+  local Manage = require("clutch.manage")
+  local pok, perr = pcall(Manage.install)
+  unpatch()
+  assert_true(B, "the loss was staged")
+  assert_true(not pok and tostring(perr):find(Oplock.LOST, 1, true), tostring(perr))
+  assert_eq(#entries(root, ".staging-"), 2, "only the directory removed before the loss is gone")
+  B.release()
+end)
+
+T.test("self-update recovery fences each removal and its rename (review 4)", function()
+  local root, lock = lock_setup("recover")
+  local Me = require("clutch.manage.me")
+  local live = Me.live_dir()
+  Fs.mkdir_p(live)
+  for i = 1, 3 do
+    Fs.mkdir_p(Util.join(root, Me.OLD_PREFIX .. i .. "-1"))
+  end
+  assert_true(Oplock.acquire())
+  local B
+  local unpatch = patch(Fs, "rm_rf", function(orig, path)
+    local ok, err = orig(path)
+    if not B and Util.basename(path):sub(1, #Me.OLD_PREFIX) == Me.OLD_PREFIX then
+      B = lose_to(lock)
+    end
+    return ok, err
+  end)
+  local pok, perr = pcall(Me.recover)
+  unpatch()
+  assert_true(B, "the loss was staged")
+  assert_true(not pok and tostring(perr):find(Oplock.LOST, 1, true), tostring(perr))
+  assert_eq(#entries(root, Me.OLD_PREFIX), 2, "only the directory removed before the loss is gone")
+  B.release()
+  Oplock.release()
+
+  -- A new owner is mid-swap (its live checkout renamed aside): a former owner must not rename
+  -- the aside directory back.
+  assert_true(Oplock.acquire())
+  Fs.rm_rf(live)
+  B = lose_to(lock)
+  pok, perr = pcall(Me.recover)
+  assert_true(not pok and tostring(perr):find(Oplock.LOST, 1, true), tostring(perr))
+  assert_true(not Fs.exists(live), "nothing was renamed into the live path")
+  B.release()
+  Oplock.release()
+end)
+
+T.test("promote fences removing the old install marker (review 4)", function()
+  lock_setup("promote")
+  local base = Util.join(T.tmp, "promote")
+  local repo = T.make_repo("promote", "promplug")
+  local opts = T.options(base)
+  clutch.setup({ { url = repo.url, name = "promplug" } }, opts)
+  local dir = Util.join(opts.root, "promplug")
+  local marker = dir .. ".cloning"
+  Fs.write_file(marker, "")
+  local B
+  local unpatch = patch(Fs, "rename_noreplace", function(orig, from, to)
+    local ok, err = orig(from, to)
+    if not B and to == dir then
+      B = lose_to(Oplock.path())
+    end
+    return ok, err
+  end)
+  local Manage = require("clutch.manage")
+  local pok, perr = pcall(Manage.install)
+  unpatch()
+  assert_true(B, "the loss was staged")
+  assert_true(not pok and tostring(perr):find(Oplock.LOST, 1, true), tostring(perr))
+  assert_true(Fs.exists(marker), "the former owner removed nothing after the loss")
+  B.release()
+end)
+
+-- Rex can stop an action without unwinding its Lua stack, so with_lock never releases. Staged
+-- here with a coroutine that yields inside with_lock and is resumed only later; its helper is
+-- killed, as Rex kills what a stopped action started. GopherLua can't yield across with_lock's
+-- pcall, so under Rex this runs only in tests/action_timeout_spec.lua, with a real action on a
+-- scratch server.
+local test_interrupted = type(rex) == "table" and function(name)
+  io.stderr:write("  SKIP  " .. name .. ": GopherLua can't yield across pcall (see tests/action_timeout_spec.lua)\n")
+end or T.test
+test_interrupted("a with_lock call that never returned doesn't poison the next one (review 4)", function()
+  local _, lock = lock_setup("interrupted")
+  local after
+  local co = coroutine.create(function()
+    return Oplock.with_lock(function()
+      coroutine.yield("holding")
+      after = "resumed"
+      Oplock.ensure()
+      after = "changed something"
+    end, function(err)
+      return "busy: " .. err
+    end)
+  end)
+  local ok, state = coroutine.resume(co)
+  assert_true(ok and state == "holding", tostring(state))
+  kill_holder(lock)
+  -- The next operation, from another invocation, takes the lock anew.
+  local res = Oplock.with_lock(function()
+    assert_true(Oplock.ensure(), "the new hold is ours")
+    return "acquired"
+  end, function(err)
+    return "busy: " .. err
+  end)
+  assert_eq(res, "acquired")
+  assert_eq(Oplock.held(), false, "and released it")
+  -- The interrupted operation resumes while yet another operation holds the lock: it stops.
+  local B = other_process()
+  assert_true(B.acquire())
+  local rok, rerr = coroutine.resume(co)
+  assert_true(not rok and tostring(rerr):find(Oplock.LOST, 1, true), tostring(rerr))
+  assert_eq(after, "resumed", "it stopped at its fence")
+  assert_true(B.ensure(), "B's lock is untouched")
+  B.release()
+  -- Even with the lock free, a resumed retired operation can't re-enter or start a nested one.
+  local co2 = coroutine.create(function()
+    return Oplock.with_lock(function()
+      coroutine.yield()
+      return Oplock.with_lock(function()
+        return "nested"
+      end, function(err)
+        return "busy: " .. err
+      end)
+    end, function(err)
+      return "busy: " .. err
+    end)
+  end)
+  assert_true(coroutine.resume(co2))
+  kill_holder(lock)
+  assert_eq(Oplock.with_lock(function()
+    return "again"
+  end, function(err)
+    return err
+  end), "again")
+  rok, rerr = coroutine.resume(co2)
+  assert_true(not rok and tostring(rerr):find(Oplock.LOST, 1, true), tostring(rerr))
+end)
+
+T.test("re-entry belongs to the with_lock call: nested operations still re-enter", function()
+  lock_setup("nested")
+  local depth_ok = Oplock.with_lock(function()
+    return Oplock.with_lock(function()
+      return Oplock.ensure() == true and Oplock.held() == false
+    end, function()
+      return false
+    end)
+  end, function()
+    return false
+  end)
+  assert_true(depth_ok, "a nested with_lock re-enters the outer hold")
+  local C = other_process()
+  assert_true(C.acquire(), "and everything was released")
+  C.release()
+end)
+
 T.finish()

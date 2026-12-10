@@ -199,6 +199,7 @@ function M.status(opts)
   local plugins = {}
   local pending = {}
   local changed = {}
+  local errors = {}
 
   local names = Util.tbl_keys(Config.plugins)
   table.sort(names)
@@ -223,7 +224,7 @@ function M.status(opts)
 
             for _, h in ipairs(hooks) do
               local digest = M.sha256(h.path)
-              local state
+              local state, herr
               if pref == false then
                 state = "disabled"
               elseif pref == true then
@@ -233,7 +234,13 @@ function M.status(opts)
                 if not stored then
                   state = "pending"
                   plugin_pending[#plugin_pending + 1] = sh
-                elseif digest and stored == digest then
+                elseif not digest then
+                  -- Only two digests that were both computed and differ show drift; a hook
+                  -- we couldn't hash is an I/O error, not a changed hook.
+                  state = "error"
+                  herr = "could not compute the SHA-256 of " .. h.path
+                  errors[#errors + 1] = { name = name, shell = sh, rel = h.rel, error = herr }
+                elseif stored == digest then
                   state = "approved"
                 else
                   state = "changed"
@@ -245,6 +252,7 @@ function M.status(opts)
                 path = h.path,
                 sha256 = digest,
                 state = state,
+                error = herr,
               }
             end
             shells_out[sh] = hook_entries
@@ -284,6 +292,8 @@ function M.status(opts)
     plugins = plugins,
     pending = pending,
     changed = changed,
+    -- Approved hooks whose digest couldn't be computed: their state is unknown.
+    errors = errors,
   }
 end
 
@@ -291,7 +301,7 @@ end
 ---@param plugin_name string
 ---@param shell_name? "zsh"|"bash"|"fish"
 ---@return boolean active
----@return "enabled"|"approved"|"pending"|"changed"|"disabled"|"none" state
+---@return "enabled"|"approved"|"pending"|"changed"|"disabled"|"error"|"none" state
 ---@return table? entry
 function M.plugin_state(plugin_name, shell_name)
   local st = M.status({ plugins = plugin_name })
@@ -301,6 +311,7 @@ function M.plugin_state(plugin_name, shell_name)
   end
   local shells = shell_name and { shell_name } or M.SHELLS
   local saw_enabled, saw_approved, saw_pending, saw_changed, saw_disabled = false, false, false, false, false
+  local saw_error = false
   for _, sh in ipairs(shells) do
     for _, h in ipairs(entry.shells[sh] or {}) do
       if h.state == "enabled" then
@@ -313,10 +324,14 @@ function M.plugin_state(plugin_name, shell_name)
         saw_pending = true
       elseif h.state == "disabled" then
         saw_disabled = true
+      elseif h.state == "error" then
+        saw_error = true
       end
     end
   end
-  if saw_changed then
+  if saw_error then
+    return false, "error", entry
+  elseif saw_changed then
     return false, "changed", entry
   elseif saw_enabled then
     return true, "enabled", entry
@@ -405,7 +420,12 @@ local function snapshot(path, sh, digest)
     Fs.rm_rf(reserved)
     return nil, "error", ("could not write the snapshot of %s: %s"):format(path, tostring(werr))
   end
-  if M.sha256(tmp) ~= digest then
+  local got = M.sha256(tmp)
+  if not got then
+    Fs.rm_rf(reserved)
+    return nil, "error", ("could not compute the SHA-256 of the snapshot of %s"):format(path)
+  end
+  if got ~= digest then
     Fs.rm_rf(reserved)
     return nil, "changed", nil
   end
@@ -423,10 +443,14 @@ end
 ---@param keep table<string, boolean>
 local function prune_snapshots(keep)
   for _, entry in ipairs(Fs.list_dir(M.hooks_dir())) do
+    -- Fence each removal: if we lost the lock since the loaders were written, a new owner may
+    -- have published loaders that source snapshots outside our `keep` set.
     if entry.type == "file" and not keep[Util.norm(entry.path)] then
+      Oplock.ensure()
       os.remove(entry.path)
     elseif entry.type == "directory" and entry.name:sub(1, 5) == ".tmp-" then
       -- A temp directory left by a writer that died; writers hold the operation lock, as we do.
+      Oplock.ensure()
       Fs.rm_rf(entry.path)
     end
   end
@@ -453,6 +477,8 @@ local function sync_unlocked()
         local source
         if h.state == "enabled" then
           source = h.path
+        elseif h.state == "error" then
+          snapshot_errors[#snapshot_errors + 1] = h.error
         elseif h.state == "approved" then
           local approved = trust[p.name] and trust[p.name][sh] and trust[p.name][sh][h.rel]
           local why, serr
@@ -491,7 +517,7 @@ local function sync_unlocked()
   -- would silently drop an approved hook, and pruning would remove what the current loaders
   -- source.
   if #snapshot_errors > 0 then
-    st.error = "Shell hook snapshots could not be written, loaders left as they were: "
+    st.error = "Shell hook snapshots could not be published, loaders left as they were: "
       .. table.concat(snapshot_errors, "; ")
     Util.log("warn", st.error)
     return st

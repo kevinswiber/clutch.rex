@@ -32,6 +32,7 @@ M.USAGE = table.concat({
   "  config=PATH     the Rex config file to read plugin specs from",
   "                  (default: $REX_CONFIG, else $XDG_CONFIG_HOME/rex/init.lua)",
   "  job=ID          set by background runs: the id their status is recorded under",
+  "  job_state=PATH  set by background runs: the state directory their id was reserved in",
 }, "\n")
 
 -- Commands that install missing plugins.
@@ -202,7 +203,9 @@ function M.failed(cmd, res)
     end
     return false
   end
-  return n(res.failed) > 0
+  -- The lockfile or the shell loaders not being written is a failure of the operation, even
+  -- when every checkout changed as asked (`changed` still decides the reload).
+  return n(res.failed) > 0 or res.lock_error ~= nil or res.shell_error ~= nil
 end
 
 ---@param lines string[]
@@ -239,6 +242,14 @@ end
 
 ---@param lines string[]
 ---@param res table
+local function add_lock(lines, res)
+  if res.lock_error then
+    add(lines, "FAILED", "lockfile not updated: " .. tostring(res.lock_error))
+  end
+end
+
+---@param lines string[]
+---@param res table
 local function add_shell(lines, res)
   local names = {}
   for _, item in ipairs(res.shell_changed or {}) do
@@ -251,7 +262,7 @@ local function add_shell(lines, res)
     add(lines, "shell", "hooks need approval: " .. table.concat(names, ", ") .. " (Plugins: Shell Hooks)")
   end
   if res.shell_error then
-    add(lines, "shell", "loaders not updated: " .. tostring(res.shell_error))
+    add(lines, "FAILED", "shell loaders not updated: " .. tostring(res.shell_error))
   end
 end
 
@@ -263,6 +274,7 @@ function formatters.install(lines, res)
   end
   add_names(lines, "built", res.built)
   add_failed(lines, res)
+  add_lock(lines, res)
   add_shell(lines, res)
 end
 
@@ -298,6 +310,7 @@ function formatters.update(lines, res)
   end
   add_self_skipped(lines, res)
   add_failed(lines, res)
+  add_lock(lines, res)
   add_shell(lines, res)
 end
 
@@ -306,6 +319,8 @@ formatters["self-update"] = formatters.update
 function formatters.clean(lines, res)
   add_names(lines, res.dry_run and "would rm" or "removed", res.removed)
   add_failed(lines, res)
+  add_lock(lines, res)
+  add_shell(lines, res)
 end
 
 function formatters.sync(lines, res)
@@ -473,13 +488,25 @@ function M.reload()
   return M.reload_outcome(res)
 end
 
+local main
+
 --- Run the script. Returns the process exit status.
 ---@param args table rex.args
 ---@param opts? {print?: fun(s: string), reload?: fun(): table}
 ---@return integer
 function M.main(args, opts)
-  args = args or {}
-  opts = opts or {}
+  local ok, code = pcall(main, args or {}, opts or {})
+  Job.pin(nil)
+  if not ok then
+    error(code, 0)
+  end
+  return code
+end
+
+---@param args table
+---@param opts table
+---@return integer
+main = function(args, opts)
   local out = opts.print or print
   local cmd = args.cmd
   if type(cmd) ~= "string" or not Job.COMMANDS[cmd] then
@@ -490,12 +517,20 @@ function M.main(args, opts)
   local started = os.time()
   local log = os.getenv("CLUTCH_JOB_LOG")
   -- This run's status lives in its own file (Job.run_path), which no other run writes. A run
-  -- started by Job.start was given its id and already published as the latest; a run started
-  -- by hand publishes itself.
+  -- started by Job.start was given its id, reserved in the launcher's state directory, and
+  -- already published as the latest there; it keeps recording in that directory, whatever its
+  -- own config load says. A run started by hand reserves its id once the config has said where
+  -- the state directory is, and publishes itself.
   local announced = Job.valid_id(args.job)
   local id = announced and args.job or nil
   local record = announced or not READ_ONLY[cmd]
-  if record and not id then
+  if announced and type(args.job_state) == "string" and args.job_state ~= "" then
+    Job.pin(Util.norm(args.job_state))
+  end
+
+  local config = M.config_path(args)
+  local ok, err = M.load_config(config)
+  if ok and record and not id then
     local rerr
     id, rerr = Job.reserve()
     if not id then
@@ -504,9 +539,6 @@ function M.main(args, opts)
       record = false
     end
   end
-
-  local config = M.config_path(args)
-  local ok, err = M.load_config(config)
   if not ok then
     out("clutch.rex: " .. tostring(err))
     if announced then

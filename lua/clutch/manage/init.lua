@@ -190,6 +190,7 @@ local function sweep_staging()
   local entries = Fs.list_dir(Config.options.root)
   for _, entry in ipairs(entries) do
     if entry.type == "directory" and entry.name:sub(1, 9) == ".staging-" then
+      Oplock.ensure()
       Fs.rm_rf(entry.path)
     elseif
       entry.type == "directory"
@@ -197,10 +198,22 @@ local function sweep_staging()
     then
       -- The directory lock of earlier versions (`.lock`) and what its takeovers left behind
       -- (`.lock-new-*`, `.lock-dead-*`, `.lock-stale-*`). The lock is `.oplock` now.
+      Oplock.ensure()
       Fs.rm_rf(entry.path)
     end
   end
   Me.recover(entries)
+end
+
+--- The error of a failed `Lock.update()`, for an operation summary's `lock_error`.
+---@param ok boolean
+---@param err? string
+---@return string?
+local function lock_error(ok, err)
+  if ok then
+    return nil
+  end
+  return "could not write " .. tostring(Config.options.lockfile) .. ": " .. tostring(err or "unknown error")
 end
 
 --- Move a finished staging checkout to the plugin's directory. Never replaces or deletes anything
@@ -216,6 +229,7 @@ local function promote(from, to)
     Fs.rm_rf(from)
     return false, err
   end
+  Oplock.ensure()
   os.remove(to .. ".cloning")
   return true, nil
 end
@@ -392,7 +406,7 @@ local function install_unlocked(opts)
 
   Spec.update_state()
   if opts.lockfile ~= false then
-    Lock.update()
+    summary.lock_error = lock_error(Lock.update())
   end
   local shell_st = Shell.sync_loaders()
   summary.shell_pending = shell_st.pending
@@ -711,7 +725,7 @@ local function update_unlocked(opts)
 
   Spec.update_state()
   if opts.lockfile ~= false then
-    Lock.update()
+    summary.lock_error = lock_error(Lock.update())
   end
   local shell_st = Shell.sync_loaders()
   summary.shell_pending = shell_st.pending
@@ -761,10 +775,11 @@ local function clean_unlocked(opts)
     Builds.forget(summary.removed)
   end
   if not opts.dry_run and opts.lockfile ~= false then
-    Lock.update()
+    summary.lock_error = lock_error(Lock.update())
   end
   if not opts.dry_run then
-    Shell.sync_loaders()
+    local shell_st = Shell.sync_loaders()
+    summary.shell_error = shell_st.error
   end
   return summary
 end
@@ -1545,6 +1560,9 @@ function M.health()
       item.name,
       "shell hooks pending approval (" .. table.concat(item.shells, ", ") .. "); run Plugins: Shell Hooks"
     )
+  end
+  for _, item in ipairs(shell_st.errors or {}) do
+    record("error", item.name, "shell hook " .. item.rel .. " (" .. item.shell .. "): " .. item.error)
   end
 
   return {

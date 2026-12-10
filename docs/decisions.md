@@ -503,6 +503,21 @@ any loader or pruning any snapshot, so the previous loaders and the snapshots th
 published; the error is returned the same way as a failed loader write (`approve`/`revoke` fail,
 operations show "loaders not updated", `sync` returns it in `error`).
 
+Revisited again 2026-12-10 (fourth review): a snapshot or an approved hook that couldn't be
+hashed (`Shell.sha256` returned nil) still counted as drift: the hook was reported changed and
+the regenerated loaders left it out, so a transient hashing failure silently unpublished
+approved hooks. Now only two digests that were both computed and differ establish drift. A
+failed hash of the snapshot copy is a snapshot error (loaders and snapshots left as they were,
+error returned); a failed hash of an approved hook gives it state `error` in `status()` (listed in
+`errors`, not `changed`, and reported by health), and regeneration treats it the same way.
+
+The fourth review also found that operations only displayed a failed regeneration: the run's
+result stayed successful, so `bin/clutch.lua` could exit 0 and Last Background Run show success
+with loaders that hadn't changed (clean dropped the error entirely). Install, update, restore, and
+clean now fail when their loaders weren't written ("shell loaders not updated"), and install,
+update, and clean also when the lockfile wasn't (`lock_error`, "lockfile not updated"). The
+checkout change itself is still reported, so the config is still reloaded.
+
 **Trade-offs:**
 - Inside a hook, `$0`, `${BASH_SOURCE[0]}`, and `status filename` name the copy, so a hook can't
   find sibling files next to itself (documented for plugin authors).
@@ -977,6 +992,22 @@ recording its result. A run that is still "started" after `Job.CONFIRM_SECONDS` 
 record (the shell itself died) is shown as "not confirmed". This also narrows the "reload
 pending" trade-off above: a run killed during its reload now shows its exit code.
 
+**Revisited (2026-12-10, fourth review):** pruning counted every run directory against the 20,
+protecting only the latest run and the caller's, so 20 newer starts removed the log and exit
+record of an older run that was still going (a long `check`). The retention count now applies
+only to final runs: finished, with an exit record from the launcher, or an earlier version's
+status file. A run that isn't final is never counted and is removed only once abandoned: a
+reservation with no status after `CONFIRM_SECONDS` (60), or a run that hasn't finished after
+`ABANDON_SECONDS` (one day; its process died without its launcher recording an exit). Trade-off:
+up to 20 finished runs plus any number of unfinished ones younger than a day are kept.
+
+The same review found that a run started by hand reserved its id before it loaded the config
+that names `state_dir`, so with an unwritable default directory it ran unrecorded, and with two
+writable ones its reservation and its status could land in different directories (defeating
+the collision protection). A run started by hand now reserves its id after the config load. A
+background run is told the directory its launcher reserved it in (`job_state=`) and records
+itself there for the whole run (`Job.pin`), including a failed config load.
+
 ## 24. `strict_lockfile` rechecks a plugin's checkout before reading new modules
 
 **Status:** Active (2026-12-10)
@@ -1097,7 +1128,15 @@ LuaJIT, and Lua 5.4.
 - `Oplock.acquire` starts the helper through `Process.hold`: inside Rex, `rex.exec.start` with
   `stdin = true` (the first output line arrives through the `stdout` callback while `h:wait(0.01)`
   polls); under LuaJIT and Lua 5.4, `io.popen(..., "w")` with the helper's output sent through a
-  FIFO, so the first line is read with a blocking read. The helper retries a non-blocking lock
+  FIFO, so the first line is read with a blocking read. Plain Lua can't mark the pipe
+  close-on-exec, so a child the owner starts later (`os.execute`) inherits its write end and
+  kept the helper, and the lock, after the owner exited (fourth review); and the FIFO open and
+  read ignored the timeout. Now the wrapper that runs the helper also starts a watchdog that
+  kills the helper and its descendants once the owner (the wrapper's parent) is gone, checked
+  every second, and a timer independent of the wrapper writes `timeout` into the FIFO (kept in a
+  private directory until the handshake is over) after the timeout, so a lost wrapper or a
+  helper that never answers can't block the caller; such a helper is killed. The acquisition is
+  acknowledged only after both the helper's `ok` and the wrapper's report that the watchdog runs. The helper retries a non-blocking lock
   for 50 ms (to ride over a `held()` probe), prints `busy` and exits 75 if it can't, or writes
   `<id> <pid>` into `.oplock` and prints `ok <pid>`.
 - The helper is found once per process by opening `flock`, `lockf`, and `perl` in the usual
@@ -1126,7 +1165,27 @@ LuaJIT, and Lua 5.4.
   records, the shell trust store, snapshots, and loaders, and when an operation re-enters a lock
   it holds. A new holder writes `.oplock` before it does anything else, so once another process
   can change anything, the old owner's next `ensure()` fails.
-- Re-entrancy within one Lua state is kept (`sync` holds the lock across install, clean, update).
+  A step that changes several paths fences each one at its mutation site, not once before it
+  enumerates them (fourth review): pruning shell snapshots, the staging sweep, self-update
+  recovery (each removal and the rename back), clean, and promote's removal of an old install
+  marker. A former owner that paused between publishing loaders and pruning would otherwise
+  delete snapshots a new owner's loaders source.
+- Re-entrancy is kept (`sync` holds the lock across install, clean, update), but it belongs to
+  the `with_lock` call that took the lock, not to the Lua state (fourth review). Rex stops an
+  action at 30 seconds without unwinding its Lua stack, so `with_lock` never released; the
+  state kept a positive depth and a dead helper, and every later action in it re-entered that
+  hold and failed with "lost the operation lock" until the config was reloaded. Now a hold
+  records the function `with_lock` runs the operation in, and code re-enters the hold only
+  while that function is on its stack (the same stack walk as decision 24's config-load test).
+  The next independent acquisition finds a hold that isn't on its stack: if its helper still
+  runs and still holds the lock, that operation is still going (another coroutine) and the
+  caller gets "busy"; otherwise the hold is retired (its helper closed) and the lock is taken
+  anew. A retired hold's function is remembered, so an interrupted operation that resumes is
+  fenced: its `ensure()` and any nested acquisition raise "lost the operation lock". A bare
+  `Oplock.acquire()` (tests) isn't tied to a call and is re-entered by anything in the state
+  until `release()`. `tests/action_timeout_spec.lua` checks this with a real action on a scratch
+  server; it takes about 30 seconds, so it runs only under LuaJIT (the code under test runs in
+  the server's GopherLua either way).
 - The staging sweep removes the directory lock of earlier versions (`.lock`, `.lock-new-*`,
   `.lock-dead-*`, `.lock-stale-*`), which nothing uses any more.
 
@@ -1144,6 +1203,11 @@ LuaJIT, and Lua 5.4.
 - Between an `ensure()` and the change it guards there is still a gap of one call. It matters only
   if the helper is killed from outside in that gap and another operation starts and acts in it.
 - On a network filesystem the lock is only as good as that filesystem's `flock`.
+- Under plain Lua (tests, and `bin/` scripts run outside Rex), the lock can outlive an owner
+  that exited while a child holds the helper's input by up to the watchdog's one-second poll,
+  plus the time `kill -0` takes to notice; owner PID reuse within that second would keep it until
+  the reused process exits. Each acquisition starts a few more short processes there (the FIFO
+  setup, the timer, the watchdog), and the timer's `sleep` lingers up to the timeout.
 
 **Revisit if:** a supported platform has none of `flock`, `lockf`, and `perl`, or Rex's Lua gains
 a file-locking call.

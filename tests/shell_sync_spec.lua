@@ -19,6 +19,7 @@ package.path = root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;" .. pa
 package.path = root_dir .. "/tests/?.lua;" .. package.path
 
 local Fs = require("clutch.core.fs")
+local Process = require("clutch.core.process")
 local Shell = require("clutch.manage.shell")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
@@ -315,5 +316,101 @@ for _, step in ipairs({ "reserve", "write", "rename" }) do
     assert_eq(#st.changed, 0, "a failed write is not reported as a changed hook")
   end)
 end
+
+--- Kill the helper that holds the operation lock now, as if it were killed from outside.
+local function kill_holder()
+  local Oplock = require("clutch.manage.oplock")
+  local pid = (Fs.read_file(Oplock.path()) or ""):match("^%S+ (%d+)")
+  assert_true(pid, "the lock file names its holder")
+  local res = Process.exec({ "/bin/kill", "-KILL", pid }, { timeout = 5 })
+  assert_true(res and res.ok, Util.inspect(res))
+end
+
+T.test("an owner that lost the lock after publishing loaders doesn't prune the new owner's snapshots", function()
+  -- Review 4: A writes its loaders, then loses its helper and pauses. B takes the lock and
+  -- publishes loaders sourcing new snapshots. A resumes pruning with its obsolete keep set and
+  -- must stop before deleting anything B's loaders source.
+  local hooks = fixture("prune_after_loss")
+  assert_true(Shell.approve("shplug"))
+  for sh, path in pairs(hooks) do
+    Fs.write_file(path, "echo v2-" .. sh .. "\n")
+  end
+  local S2 = other_process()
+  local fired, b_ok, b_err = false, nil, nil
+  local unpatch = patch(Fs, "write_file", function(orig, path, content)
+    local ok, err = orig(path, content)
+    if not fired and path == Shell.loader_path("fish") then
+      fired = true
+      kill_holder()
+      for sh, hook in pairs(hooks) do
+        orig(hook, "echo v3-" .. sh .. "\n")
+      end
+      b_ok, b_err = S2.approve("shplug")
+    end
+    return ok, err
+  end)
+  local pok, perr = pcall(Shell.approve, "shplug")
+  unpatch()
+  assert_true(fired, "the race was staged")
+  assert_true(b_ok, "B approves while A is paused: " .. tostring(b_err))
+  assert_true(not pok and tostring(perr):find("lost the operation lock", 1, true), "A stops: " .. tostring(perr))
+  assert_eq(#sourced(), 3, "B's loaders source the v3 hooks")
+  assert_sourced_exist("after A resumed")
+  for _, path in ipairs(sourced()) do
+    assert_true((Fs.read_file(path) or ""):find("v3-", 1, true), "B's snapshot " .. path)
+  end
+end)
+
+--- Make `Shell.sha256` fail for paths `match` accepts. Returns a function that restores it.
+local function break_hash(match)
+  return patch(Shell, "sha256", function(orig, path)
+    if match(path) then
+      return nil
+    end
+    return orig(path)
+  end)
+end
+
+T.test("a snapshot that can't be hashed is an error, not a changed hook (review 4)", function()
+  fixture("hash_snapshot")
+  assert_true(Shell.approve("shplug"))
+  local published = {}
+  for _, sh in ipairs(Shell.SHELLS) do
+    published[sh] = Fs.read_file(Shell.loader_path(sh))
+  end
+  local hooks_dir = Shell.hooks_dir()
+  local unpatch = break_hash(function(path)
+    return path:sub(1, #hooks_dir + 1) == hooks_dir .. "/"
+  end)
+  local st = Shell.sync_loaders()
+  unpatch()
+  assert_true(st.error and st.error:find("SHA-256", 1, true), tostring(st.error))
+  assert_eq(#st.changed, 0, "no hook is reported changed")
+  for _, sh in ipairs(Shell.SHELLS) do
+    assert_eq(Fs.read_file(Shell.loader_path(sh)), published[sh], sh .. " loader unchanged")
+  end
+  assert_eq(#sourced(), 3, "the approved hooks stay sourced")
+  assert_sourced_exist("after a failed hash")
+end)
+
+T.test("an approved hook that can't be hashed is an error in status and sync, not drift (review 4)", function()
+  local hooks = fixture("hash_hook")
+  assert_true(Shell.approve("shplug"))
+  local published = Fs.read_file(Shell.loader_path("zsh"))
+  local unpatch = break_hash(function(path)
+    return path == hooks.zsh
+  end)
+  local st = Shell.status()
+  local _, state = Shell.plugin_state("shplug", "zsh")
+  local sync_st = Shell.sync_loaders()
+  unpatch()
+  assert_eq(#st.changed, 0, "status reports no drift")
+  assert_eq(#st.errors, 1, "status reports the hash error")
+  assert_eq(state, "error")
+  assert_true(sync_st.error and sync_st.error:find(hooks.zsh, 1, true), tostring(sync_st.error))
+  assert_eq(#sync_st.changed, 0)
+  assert_eq(Fs.read_file(Shell.loader_path("zsh")), published, "zsh loader unchanged")
+  assert_eq(#sourced(), 3)
+end)
 
 T.finish()

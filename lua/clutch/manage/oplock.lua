@@ -11,8 +11,11 @@
 -- lock is held exactly while its operation runs: there is no staleness, no takeover, and nothing
 -- to clean up. The file itself is never removed or replaced.
 --
--- Within one Lua state the lock is re-entrant, so `sync` can hold it while calling `install`,
--- `clean`, and `update`.
+-- The lock is re-entrant within the `with_lock` call that took it, so `sync` can hold it while
+-- calling `install`, `clean`, and `update`. Re-entry is tied to that call (its frame on the Lua
+-- stack), not to the Lua state: Rex can stop an action without unwinding its stack, and the
+-- next action in the same state must take the lock anew rather than re-enter a dead hold. The
+-- dead hold is retired, and an interrupted operation that resumes is fenced.
 --
 -- The holder writes a line identifying itself into `.oplock` once it has the lock. `ensure()`
 -- compares that line with ours: if it changed, someone else acquired the lock (our helper was
@@ -151,11 +154,27 @@ function M.available(name)
   return find_bin(name) ~= nil
 end
 
-local depth = 0
----@type ClutchProcessHolder?
-local holder = nil
----@type string? the line our holder wrote into the lock file
-local identity = nil
+---@class ClutchOplockHold
+---@field holder ClutchProcessHolder the helper holding the lock
+---@field identity string the line the helper wrote into the lock file
+---@field depth integer re-entry depth
+---@field frame? function the function `with_lock` runs its operation in; nil for a bare `acquire()`
+
+-- The lock this Lua state holds, if any. A hold taken by `with_lock` belongs to that call: code
+-- re-enters it only while that call's `frame` is on the stack. Rex can stop an action (after 30
+-- seconds) without unwinding its Lua stack, so `with_lock` never gets to release; the next
+-- `with_lock`, from another action, doesn't find the frame on its stack and retires the hold
+-- instead of re-entering it (see `acquire_hold`).
+---@type ClutchOplockHold?
+local current = nil
+
+-- Frames of holds that were retired while their operation hadn't released them. Code running
+-- inside one of them (an interrupted operation that resumes) is fenced: `ensure()` raises.
+---@type table<function, boolean>
+local retired = {}
+
+-- `active()` returns this when the running code belongs to a retired hold.
+local RETIRED = {}
 
 ---@return string
 function M.path()
@@ -182,11 +201,69 @@ local function held_for()
   return t and math.max(0, os.time() - t) or nil
 end
 
+--- The hold the running code belongs to: `current` when this code runs inside it (inside its
+--- `with_lock` call, or anywhere for a bare `acquire()`), `RETIRED` when it runs inside a hold
+--- that was retired, else nil (this code doesn't hold the lock).
+---@return ClutchOplockHold|table|nil
+local function active()
+  if current and current.frame == nil then
+    return current
+  end
+  if not current and next(retired) == nil then
+    return nil
+  end
+  local level = 2
+  while true do
+    local info = debug.getinfo(level, "f")
+    if not info then
+      return nil
+    end
+    local fn = info.func
+    if fn ~= nil then
+      if current and fn == current.frame then
+        return current
+      end
+      if retired[fn] then
+        return RETIRED
+      end
+    end
+    level = level + 1
+  end
+end
+
+--- Whether we still hold the lock of `hold`: its helper still runs (when that can be told) and
+--- the lock file still names it.
+---@param hold ClutchOplockHold
+---@return boolean
+local function still_ours(hold)
+  if hold.holder.running() == false then
+    return false
+  end
+  return recorded() == hold.identity
+end
+
+---@return string
+local function lost_message()
+  local line = recorded()
+  return ("%s %s%s; stopping before changing anything else"):format(
+    M.LOST,
+    M.path(),
+    line and (not current or line ~= current.identity) and " (another process holds it now)" or ""
+  )
+end
+
+--- Close a hold's helper, which releases its lock if it still has it.
+---@param hold ClutchOplockHold
+local function close(hold)
+  pcall(hold.holder.close)
+end
+
 --- Whether another process holds the lock, without taking it.
 ---@return boolean held
 ---@return integer? age seconds the holder has held it, when known
 function M.held()
-  if depth > 0 then
+  local a = active()
+  if a and a ~= RETIRED then
     return false, nil
   end
   local h = M.helper()
@@ -218,19 +295,43 @@ local function busy_message(age)
   )
 end
 
---- Acquire the lock, or explain who holds it.
----@return boolean ok
+--- Acquire the lock for `frame` (see `ClutchOplockHold`), re-entering the hold the running code
+--- belongs to, or explain who holds it.
+---@param frame? function
+---@return ClutchOplockHold? hold
 ---@return string? err
-function M.acquire()
-  if depth > 0 then
+local function acquire_hold(frame)
+  local a = active()
+  if a == RETIRED then
+    -- An operation whose hold was retired resumed: it must not start anything new.
+    error(lost_message(), 0)
+  end
+  if a then
     -- A nested operation must not start on a lock that was lost.
-    M.ensure()
-    depth = depth + 1
-    return true, nil
+    if not still_ours(a) then
+      error(lost_message(), 0)
+    end
+    a.depth = a.depth + 1
+    return a, nil
+  end
+  if current then
+    -- This state holds the lock for an operation that isn't on this stack. If its helper still
+    -- runs and still holds the lock, that operation is still going (in another coroutine): we
+    -- are busy. Otherwise its invocation ended without releasing (Rex stopped the action):
+    -- retire the hold, so a resumed operation is fenced, and take the lock anew.
+    if current.holder.running() == true and recorded() == current.identity then
+      return nil, busy_message(held_for())
+    end
+    if current.frame then
+      retired[current.frame] = true
+    end
+    local old = current
+    current = nil
+    close(old)
   end
   local helper = M.helper()
   if not helper then
-    return false, "clutch.rex needs `flock`, `lockf`, or `perl` for its operation lock, and found none of them"
+    return nil, "clutch.rex needs `flock`, `lockf`, or `perl` for its operation lock, and found none of them"
   end
   Fs.mkdir_p(Config.options.root)
   local id = new_id()
@@ -243,69 +344,61 @@ function M.acquire()
   local line, h, err = Process.hold(argv, 10)
   if line and h and line:match("^ok %d+$") then
     local pid = line:match("^ok (%d+)$")
-    holder = h
-    identity = id .. " " .. pid
-    depth = 1
-    return true, nil
+    current = { holder = h, identity = id .. " " .. pid, depth = 1, frame = frame }
+    return current, nil
   end
   if h then
     h.close()
   end
   if line == "busy" then
-    return false, busy_message(held_for())
+    return nil, busy_message(held_for())
   end
-  return false, ("Could not take the operation lock %s: %s"):format(M.path(), tostring(err or line))
+  return nil, ("Could not take the operation lock %s: %s"):format(M.path(), tostring(err or line))
 end
 
---- Whether we still hold the lock we acquired: our helper still runs (when that can be told)
---- and the lock file still names it.
----@return boolean
-local function still_ours()
-  if not holder or not identity then
-    return false
-  end
-  if holder.running() == false then
-    return false
-  end
-  return recorded() == identity
+--- Acquire the lock, or explain who holds it. A bare `acquire()` isn't tied to a call: until
+--- `release()`, everything in this Lua state re-enters it. Operations use `with_lock`.
+---@return boolean ok
+---@return string? err
+function M.acquire()
+  local hold, err = acquire_hold(nil)
+  return hold ~= nil, err
 end
 
 --- Stop the operation if it no longer holds the lock: raises an error starting with `M.LOST`.
 --- Call it before every change to the plugin root (a promote, a swap, removing a checkout, a git
---- command, writing the lockfile or the shell loaders). Does nothing when the lock isn't held
---- in this Lua state (read-only commands run without it).
----@return boolean? held nil when this state doesn't hold the lock
+--- command, writing the lockfile or the shell loaders). Does nothing when the running code
+--- doesn't hold the lock (read-only commands run without it).
+---@return boolean? held nil when this code doesn't hold the lock
 function M.ensure()
-  if depth == 0 then
+  local a = active()
+  if a == nil then
     return nil
   end
-  if still_ours() then
+  if a ~= RETIRED and still_ours(a) then
     return true
   end
-  local line = recorded()
-  error(
-    ("%s %s%s; stopping before changing anything else"):format(
-      M.LOST,
-      M.path(),
-      line and line ~= identity and " (another process holds it now)" or ""
-    ),
-    0
-  )
+  error(lost_message(), 0)
 end
 
+--- Release one level of `hold`; the last one closes its helper. Nothing if it was retired.
+---@param hold ClutchOplockHold
+local function release_hold(hold)
+  if current ~= hold then
+    return
+  end
+  hold.depth = hold.depth - 1
+  if hold.depth > 0 then
+    return
+  end
+  current = nil
+  close(hold)
+end
+
+--- Release a bare `acquire()` (or one level of the hold this state has).
 function M.release()
-  if depth == 0 then
-    return
-  end
-  depth = depth - 1
-  if depth > 0 then
-    return
-  end
-  local h = holder
-  holder = nil
-  identity = nil
-  if h then
-    h.close()
+  if current then
+    release_hold(current)
   end
 end
 
@@ -322,16 +415,22 @@ end
 ---@param on_busy fun(err: string): T
 ---@return T
 function M.with_lock(fn, on_busy)
-  local ok, err = M.acquire()
-  if not ok then
+  -- The hold belongs to this call: code re-enters it only while `frame` is on the stack. Not a
+  -- tail call, so `frame` stays on the stack while `fn` runs.
+  local function frame()
+    local res = pack(fn())
+    return res
+  end
+  local hold, err = acquire_hold(frame)
+  if not hold then
     return on_busy(err or "lock busy")
   end
-  local res = pack(pcall(fn))
-  M.release()
-  if not res[1] then
-    error(res[2], 0)
+  local ok, res = pcall(frame)
+  release_hold(hold)
+  if not ok then
+    error(res, 0)
   end
-  return unpack(res, 2, res.n)
+  return unpack(res, 1, res.n)
 end
 
 return M
