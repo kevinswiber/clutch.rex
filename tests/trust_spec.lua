@@ -123,6 +123,45 @@ test("clutch.lua dependencies stay plugin metadata at every depth", function()
   end
 end)
 
+-- strict_lockfile applies to require() ---------------------------------------------------
+
+test("strict_lockfile refuses a drifted lazy plugin loaded through require()", function()
+  local base = Util.join(tmp_root, "strict")
+  local work = Util.join(base, "remote")
+  Fs.mkdir_p(Util.join(work, "lua"))
+  Fs.write_file(Util.join(work, "lua", "strict_mod.lua"), "_G.__strict_mod_ran = true\nreturn { v = 1 }\n")
+  TestGit.run(work, { "init", "-q", "-b", "main" })
+  TestGit.run(work, { "add", "-A" })
+  TestGit.run(work, { "commit", "-q", "-m", "init" })
+  local spec = { { url = "file://" .. work, name = "strict-plug", lazy = true } }
+  local opts = options(base)
+  clutch.setup(spec, opts)
+  local inst = clutch.install()
+  assert_eq(#inst.installed, 1, Util.inspect(inst.failed))
+
+  local file = Util.join(Config.plugins["strict-plug"].dir, "lua", "strict_mod.lua")
+  Fs.write_file(file, "_G.__strict_mod_ran = true\nreturn { tampered = true }\n")
+  local strict = options(base, { security = { strict_lockfile = true } })
+  package.loaded["strict_mod"] = nil
+  _G.__strict_mod_ran = nil
+  clutch.setup(spec, strict)
+  local ok, err = pcall(require, "strict_mod")
+  assert_true(not ok, "require() must fail for a dirty checkout")
+  assert_true(tostring(err):find("strict_lockfile", 1, true), tostring(err))
+  assert_eq(_G.__strict_mod_ran, nil, "the module must not run")
+  assert_true(Config.plugins["strict-plug"]._.loaded == nil)
+  assert_true(Config.plugins["strict-plug"]._.error ~= nil)
+
+  -- A clean checkout still lazy-loads through require().
+  TestGit.run(Config.plugins["strict-plug"].dir, { "checkout", "-q", "--", "." })
+  package.loaded["strict_mod"] = nil
+  clutch.setup(spec, strict)
+  local mod = require("strict_mod")
+  assert_eq(mod.v, 1)
+  assert_true(Config.plugins["strict-plug"]._.loaded ~= nil)
+  _G.__strict_mod_ran = nil
+end)
+
 -- Shell loaders ----------------------------------------------------------------------
 
 local function shell_fixture(name, pkg_rel)

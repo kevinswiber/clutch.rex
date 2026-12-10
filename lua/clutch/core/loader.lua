@@ -60,6 +60,55 @@ function M.find_mod_file(dir, modname)
   return nil
 end
 
+--- Verify lockfile integrity before loading when `security.strict_lockfile = true`.
+---@param plugin table
+---@return boolean ok
+---@return string? err
+local function check_strict_lockfile_uncached(plugin)
+  if not (Config.options.security and Config.options.security.strict_lockfile) then
+    return true, nil
+  end
+  if plugin._.is_local or plugin.virtual or not plugin.dir then
+    return true, nil
+  end
+  local Git = require("clutch.manage.git")
+  local Lock = require("clutch.manage.lock")
+  local locked = Lock.get(plugin)
+  if not locked or not Git.is_full_sha(locked.commit) then
+    return false, "strict_lockfile: plugin `" .. plugin.name .. "` has no valid locked commit in clutch-lock.json"
+  end
+  local info = Git.info(plugin.dir)
+  if not info or not info.commit then
+    return false, "strict_lockfile: plugin `" .. plugin.name .. "` is not a valid git repository"
+  end
+  if info.commit ~= locked.commit then
+    return false,
+      "strict_lockfile: plugin `" .. plugin.name .. "` HEAD (" .. info.commit:sub(1, 7) .. ") does not match lockfile (" .. locked.commit:sub(1, 7) .. ")"
+  end
+  if info.dirty then
+    return false, "strict_lockfile: plugin `" .. plugin.name .. "` has uncommitted modifications"
+  end
+  return true, nil
+end
+
+--- `check_strict_lockfile_uncached`, remembering a rejection (with the plugin's error) for the
+--- rest of this config load, so a rejected plugin stays rejected and git runs once for it.
+---@param plugin table
+---@return boolean ok
+---@return string? err
+local function check_strict_lockfile(plugin)
+  if plugin._.lock_rejected then
+    return false, plugin._.lock_rejected
+  end
+  local ok, err = check_strict_lockfile_uncached(plugin)
+  if not ok then
+    plugin._.lock_rejected = err
+    plugin._.error = err
+    Util.log("error", err)
+  end
+  return ok, err
+end
+
 --- Custom Lua 5.1 package.loaders entry.
 --- Resolves modules from loaded plugins and transparently lazy-loads unloaded plugins on `require()`.
 ---@param modname string
@@ -97,6 +146,11 @@ function M.package_loader(modname)
     then
       local file = M.find_mod_file(plugin.dir, modname)
       if file then
+        -- The same integrity check as `M.load`: require() must not run what loading refuses.
+        local ok_lock, lock_err = check_strict_lockfile(plugin)
+        if not ok_lock then
+          return "\n\t[clutch] " .. lock_err
+        end
         M._mod_owners[modname] = plugin.name
         return function()
           local chunk, err = loadfile(file)
@@ -289,37 +343,6 @@ local function run_config(plugin)
   end
 end
 
---- Verify lockfile integrity before loading when `security.strict_lockfile = true`.
----@param plugin table
----@return boolean ok
----@return string? err
-local function check_strict_lockfile(plugin)
-  if not (Config.options.security and Config.options.security.strict_lockfile) then
-    return true, nil
-  end
-  if plugin._.is_local or plugin.virtual or not plugin.dir then
-    return true, nil
-  end
-  local Git = require("clutch.manage.git")
-  local Lock = require("clutch.manage.lock")
-  local locked = Lock.get(plugin)
-  if not locked or not Git.is_full_sha(locked.commit) then
-    return false, "strict_lockfile: plugin `" .. plugin.name .. "` has no valid locked commit in clutch-lock.json"
-  end
-  local info = Git.info(plugin.dir)
-  if not info or not info.commit then
-    return false, "strict_lockfile: plugin `" .. plugin.name .. "` is not a valid git repository"
-  end
-  if info.commit ~= locked.commit then
-    return false,
-      "strict_lockfile: plugin `" .. plugin.name .. "` HEAD (" .. info.commit:sub(1, 7) .. ") does not match lockfile (" .. locked.commit:sub(1, 7) .. ")"
-  end
-  if info.dirty then
-    return false, "strict_lockfile: plugin `" .. plugin.name .. "` has uncommitted modifications"
-  end
-  return true, nil
-end
-
 --- Load one or more plugins immediately (with dependencies, plugin/*.lua, handlers, and config).
 --- Accepts a plugin name/table, a list of them, or `{ plugins = ... }` (matching lazy.nvim).
 ---@param plugins string|table|(string|table)[]
@@ -348,11 +371,7 @@ function M.load(plugins, reason, opts)
       elseif plugin._.needs_build then
         -- its build hasn't run for this checkout; `M.startup` warned about it
       else
-        local ok_lock, lock_err = check_strict_lockfile(plugin)
-        if not ok_lock then
-          plugin._.error = lock_err
-          Util.log("error", lock_err)
-        else
+        if check_strict_lockfile(plugin) then
           M._load_one(plugin, reason or { manual = true }, opts)
         end
       end
