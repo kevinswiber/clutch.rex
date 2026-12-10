@@ -93,7 +93,7 @@ function M.new(label)
     Process.exec = function(argv, opts)
       if type(argv) == "table" then
         for _, a in ipairs(argv) do
-          if a == "status" or a == "ls-files" or a == "log" or a == "rev-parse" then
+          if a == "status" or a == "ls-files" or a == "log" or a == "rev-parse" or a == "ls-tree" or a == "cat-file" then
             calls[#calls + 1] = a
             break
           end
@@ -110,10 +110,11 @@ function M.new(label)
   end
 
   --- An installed, locked plugin `name` with modules `<name>_main` and `<name>_main.extra`, plus
-  --- `opts.files` (path -> content) in its commit. Returns its directory, a function that runs
-  --- setup with strict_lockfile (forgetting its modules first), and the main module name.
+  --- `opts.files` (path -> content) and `opts.links` (path -> symlink target) in its commit.
+  --- Returns its directory, a function that runs setup with strict_lockfile (forgetting its
+  --- modules first), and the main module name.
   ---@param name string
-  ---@param opts? {lazy?: boolean, init?: string, files?: table<string, string>, extra_specs?: table[]}
+  ---@param opts? {lazy?: boolean, init?: string, files?: table<string, string>, links?: table<string, string>, extra_specs?: table[]}
   function T.fixture(name, opts)
     opts = opts or {}
     local base = Util.join(T.tmp, name)
@@ -126,6 +127,12 @@ function M.new(label)
       local path = Util.join(work, rel)
       Fs.mkdir_p(path:match("^(.*)/[^/]+$"))
       Fs.write_file(path, content)
+    end
+    for rel, target in pairs(opts.links or {}) do
+      local path = Util.join(work, rel)
+      Fs.mkdir_p(path:match("^(.*)/[^/]+$"))
+      local r = Process.exec({ "ln", "-s", target, path }, { timeout = 5 })
+      T.assert_true(r and r.ok, "ln -s " .. target .. " " .. path)
     end
     TestGit.run(work, { "init", "-q", "-b", "main" })
     TestGit.run(work, { "add", "-A" })

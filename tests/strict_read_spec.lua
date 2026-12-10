@@ -47,7 +47,7 @@ end)
 -- Module reads after the config load ---------------------------------------------------------
 
 T.test("after the config load, each new module read from an active plugin is checked", function()
-  local dir, load, main = T.fixture("active")
+  local dir, load, main = T.fixture("active", { files = { ["lua/active_main/more.lua"] = "return { v = 5 }\n" } })
   local extra = Util.join(dir, "lua", main, "extra.lua")
 
   load()
@@ -59,7 +59,16 @@ T.test("after the config load, each new module read from an active plugin is che
   end)
   T.assert_true(vok, tostring(v))
   T.assert_eq(v, 1)
-  T.assert_eq(#calls, 1, "one git call per new module read: " .. Util.inspect(calls))
+  -- The locked commit's tree once per plugin, then one git call per new module read.
+  T.assert_eq(table.concat(calls, " "), "ls-tree cat-file", Util.inspect(calls))
+  calls = T.git_calls(function()
+    vok, v = T.at_runtime(function()
+      return require(main .. ".more").v
+    end)
+  end)
+  T.assert_true(vok, tostring(v))
+  T.assert_eq(v, 5)
+  T.assert_eq(table.concat(calls, " "), "cat-file", Util.inspect(calls))
 
   -- A tracked module edited after the plugin loaded.
   load()

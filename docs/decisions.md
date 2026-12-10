@@ -929,6 +929,11 @@ modules the plugin read while loading skipped the per-file check because the plu
 "loading". And "the config load is over" meant `clutch.setup()` had returned, so a `require()`
 later in the user's config already paid for a git process per module inside the five seconds.
 
+A third review found that the per-file check (then `git ls-files`) compared the file with the
+index, not the locked commit, so an edit staged after the plugin's full check passed. A tracked
+symlink passed as its unchanged link entry while `loadfile` read its target. And the file was
+opened again after the check, so a change in between ran unchecked.
+
 **Options considered:**
 - The full check (two git processes, about 23 ms inside Rex) on every fresh module read.
   Rejected: a plugin requiring ten modules during startup would add a quarter second to a config
@@ -954,15 +959,27 @@ records the commit it verified.
 `M.startup` records the config file's main chunk: the outermost file chunk (`what == "main"`,
 source ending in `.lua`) on the stack. `M.in_config_load()` walks the stack for that function.
 Every fresh read of a module or `plugin/*.lua` file from a plugin compares HEAD with the verified
-commit; a mismatch rejects the plugin. Outside the config load, it also runs
-`git ls-files -z -v -c -m -- :(literal)<file>`, whose output must be exactly `H <file>`: the file
-is in the index at that path and unmodified. That refuses modified, untracked, and ignored files,
-files reached through an untracked directory link (git doesn't follow it, so the path has no index
-entry), and assume-unchanged or skip-worktree entries (`h`, `S`). The per-file check applies to the
-module that starts a lazy activation, to every module and `plugin/*.lua` file the plugin reads
-while it loads, and to later reads. Inside the config chunk, including a `require()` after
-`clutch.setup()` returns, reads compare HEAD only. A failed `git status` or `git ls-files` rejects
-the plugin.
+commit; a mismatch rejects the plugin. Outside the config load, the read is also checked against
+the verified commit itself, not the index: the file's path must be a regular file in that commit's
+tree (mode `100644` or `100755`, from one `git ls-tree -r -z --full-tree <commit>` per plugin and
+commit, kept since a commit's tree never changes), and the file, read once, must equal that blob
+(`git cat-file blob <oid>`, one process per file). The loader then compiles those same bytes
+(`loadstring`, named the way `loadfile` names the file, so errors and tracebacks are unchanged)
+instead of opening the file again. That refuses modified files whether or not the edit is staged,
+untracked and ignored files, files reached through a directory link (tracked or not, since the
+tree lists no path through it), tracked symlinks (mode `120000`), and edits hidden by
+assume-unchanged or skip-worktree; and a change after the check never runs. A file that differs
+from its locked blob is refused rather than replaced with the locked bytes, so the drift shows up
+as an error. The per-file check applies to the module that starts a lazy activation, to every
+module and `plugin/*.lua` file the plugin reads while it loads, and to later reads. Inside the
+config chunk, including a `require()` after `clutch.setup()` returns, reads compare HEAD only. A
+failed `git status`, `git ls-tree`, or `git cat-file` rejects the plugin.
+
+Options for the bytes: `git cat-file blob` alone (one process) would also catch a tracked symlink
+in practice, since the link's blob is its target path, but it can't see the mode; `git ls-tree`
+plus `git hash-object` on the file would reopen it; `git archive` gives mode and bytes in one
+process but applies `export-subst` and smudge filters. Listing the tree once per plugin keeps the
+per-file cost at one process.
 
 A `rex do` script or a callback that calls `setup()` has no config file chunk to record, so all
 its reads get the per-file check. Code run in a coroutine has its own stack, so its reads count as
@@ -973,19 +990,29 @@ reads "after the config load" under all three runtimes.
 0.008 ms at a depth of 25 frames. Full check on a 30-file plugin: about 23 ms before and after
 this change. On a repo with 2,000 tracked files and 20,000 untracked plus 20,000 ignored files:
 about 24 ms before, 49 ms after (the `.lua` scan walks untracked and ignored directories).
-`git ls-files` per file: about 10 to 12 ms.
+`git ls-files` per file: about 10 to 12 ms. With the locked bytes instead (third review), ten
+modules read after the config load from a small plugin: about 13.4 ms each including the one
+`git ls-tree`, against 12.1 ms each with `git ls-files`; `git cat-file blob` alone is about
+12.5 ms; `git ls-tree -r` on a 2,000-file commit about 15 ms plus under 1 ms to parse it.
 
 **Trade-offs:** During the config load (at most five seconds), an edit to a tracked file that
 leaves HEAD alone, or a new untracked or ignored module, made after a plugin's full check is not
 caught for modules first read in that window. An untracked link to a directory (its name doesn't
 end in `.lua`) passes the full check, so a module read through it during the config load isn't
-caught either; after the config load `ls-files` refuses it. A plugin with untracked or ignored
+caught either, nor is a module that is a tracked symlink to a file the full check doesn't look at
+(outside the checkout, or not named `.lua`); after the config load the per-file check refuses all
+of these. A plugin with untracked or ignored
 `.lua` files of its own (generated files, a test cache) is refused under `strict_lockfile`; non-Lua
 files are allowed. The full check trusts the index: `git status` skips entries marked
-assume-unchanged or skip-worktree, so an edit hidden that way passes it (the per-file check refuses
-such entries); whoever can set those flags can also change `.git` in ways no check here covers.
-Each module read for the first time after the config load costs one git process, and a lazy
-activation then costs the full check plus one per module.
+assume-unchanged or skip-worktree, so an edit hidden that way passes it (the per-file check
+compares bytes, so it refuses the edit); whoever can change `.git` (objects, refs) can make the
+locked commit say anything, and no check here covers that. After the config load, a module must be
+byte-for-byte its blob: a plugin whose checkout converts line endings or runs a smudge filter
+(`.gitattributes` `eol=crlf`, `filter=`), a module reached through a symlink the plugin tracks,
+and a path that differs only in case from the one in the commit (on a case-insensitive file
+system) are refused. The first module read after the config load costs two git processes
+(`ls-tree` and `cat-file`) and each later one one, and a lazy activation then costs the full check
+plus those.
 
 **Revisit if:** Rex exposes file metadata (mtime) to Lua, which would let the working tree check be
 cached until something changes; Rex adds a "config loaded" event or a way to tell callback context

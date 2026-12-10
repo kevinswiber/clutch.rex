@@ -204,17 +204,49 @@ local function check_strict_lockfile(plugin)
   return ok, err
 end
 
+--- The verified commit's tree: path -> `{ mode, oid }` for each blob, from one `git ls-tree`.
+--- A commit's tree never changes, so it is kept while the plugin stays verified at that commit.
+---@param plugin table
+---@return table<string, {mode: string, oid: string}>?
+local function locked_tree(plugin)
+  local commit = plugin._.lock_verified
+  local cached = plugin._.lock_tree
+  if cached and cached.commit == commit then
+    return cached.entries
+  end
+  local Git = require("clutch.manage.git")
+  local res = Git.exec({ "ls-tree", "-r", "-z", "--full-tree", commit }, { cwd = plugin.dir, timeout = 5 })
+  if not res or not res.ok then
+    return nil
+  end
+  local entries = {}
+  local out, pos = res.stdout, 1
+  while pos <= #out do
+    local stop = out:find("\0", pos, true) or (#out + 1)
+    local mode, kind, oid, path = out:sub(pos, stop - 1):match("^(%d+) (%a+) (%x+)\t(.*)$")
+    if kind == "blob" then
+      entries[path] = { mode = mode, oid = oid }
+    end
+    pos = stop + 1
+  end
+  plugin._.lock_tree = { commit = commit, entries = entries }
+  return entries
+end
+
 --- Under `strict_lockfile`, check a module file that a plugin is about to read for the first time
 --- (a module from `require()`, or a `plugin/*.lua` file): its checkout may have changed since
 --- `check_strict_lockfile`. HEAD is compared with the verified commit on every such read (read
---- from `.git`, no process). Outside the config load (`M.in_config_load`), git also checks that
---- one file: it must be in the index at that path and unmodified, so a modified, untracked, or
---- ignored file, or one reached through an untracked directory link, is refused. Reads during the
---- config load skip that git call. See docs/decisions.md.
+--- from `.git`, no process). Outside the config load (`M.in_config_load`), the file is also read
+--- once and compared with its blob in the verified commit, where it must be a regular file, and
+--- the bytes are returned for the caller to compile instead of opening the file again. So a
+--- modified file (staged or not), an untracked or ignored one, a tracked symlink, a file reached
+--- through a directory link, and a change made after the check are all refused or never run.
+--- Reads during the config load skip that and return no bytes. See docs/decisions.md 24.
 ---@param plugin table
 ---@param file string
 ---@return boolean ok
 ---@return string? err
+---@return string? bytes the checked contents of `file`, when it was read
 local function check_module_read(plugin, file)
   if not strict_enabled() or plugin._.is_local or plugin.virtual or not plugin.dir then
     return true, nil
@@ -240,28 +272,62 @@ local function check_module_read(plugin, file)
       )
     )
   end
-  if not M.in_config_load() then
-    local prefix = plugin.dir .. "/"
-    if file:sub(1, #prefix) ~= prefix then
-      return reject(plugin, "strict_lockfile: " .. file .. " is outside plugin `" .. plugin.name .. "`")
-    end
-    local rel = file:sub(#prefix + 1)
-    -- `-c` lists the index entry (`H`; `-v` tags assume-unchanged ones `h`, which `-m` would
-    -- not compare, and skip-worktree ones `S`), `-m` adds a `C` line if the file differs from
-    -- it. Nothing at all: not in the index.
-    local Git = require("clutch.manage.git")
-    local res = Git.exec(
-      { "ls-files", "-z", "-v", "-c", "-m", "--", ":(literal)" .. rel },
-      { cwd = plugin.dir, timeout = 5 }
-    )
-    if not res or not res.ok then
-      return reject(plugin, "strict_lockfile: could not check " .. rel .. " in plugin `" .. plugin.name .. "`")
-    end
-    if res.stdout ~= "H " .. rel .. "\0" then
-      return reject(plugin, "strict_lockfile: " .. rel .. " in plugin `" .. plugin.name .. "` differs from the locked commit")
-    end
+  if M.in_config_load() then
+    return true, nil
   end
-  return true, nil
+  local prefix = plugin.dir .. "/"
+  if file:sub(1, #prefix) ~= prefix then
+    return reject(plugin, "strict_lockfile: " .. file .. " is outside plugin `" .. plugin.name .. "`")
+  end
+  local rel = file:sub(#prefix + 1)
+  local tree = locked_tree(plugin)
+  if not tree then
+    return reject(plugin, "strict_lockfile: could not list the locked commit of plugin `" .. plugin.name .. "`")
+  end
+  local entry = tree[rel]
+  if not entry then
+    return reject(plugin, "strict_lockfile: " .. rel .. " in plugin `" .. plugin.name .. "` is not in the locked commit")
+  end
+  if entry.mode ~= "100644" and entry.mode ~= "100755" then
+    return reject(
+      plugin,
+      "strict_lockfile: " .. rel .. " in plugin `" .. plugin.name .. "` is not a regular file in the locked commit"
+    )
+  end
+  -- Read the file once; the caller compiles these bytes, so a change after this check can't run.
+  local bytes = Fs.read_file(file)
+  local Git = require("clutch.manage.git")
+  local blob = bytes and Git.exec({ "cat-file", "blob", entry.oid }, { cwd = plugin.dir, timeout = 5 })
+  if not blob or not blob.ok then
+    return reject(plugin, "strict_lockfile: could not check " .. rel .. " in plugin `" .. plugin.name .. "`")
+  end
+  if blob.stdout ~= bytes then
+    return reject(plugin, "strict_lockfile: " .. rel .. " in plugin `" .. plugin.name .. "` differs from the locked commit")
+  end
+  return true, nil, bytes
+end
+
+local load_string = loadstring or load
+
+---@type string? what goes before a file path to name a chunk the way `loadfile` does
+local file_chunk_prefix
+
+--- Compile a module file: from `bytes` when `check_module_read` verified them, named the way
+--- `loadfile` names the file (`@path` in PUC Lua and LuaJIT; GopherLua uses the name as is), so
+--- errors, tracebacks, and `M.record_config_chunk` see the same thing. Else from the file itself.
+---@param file string
+---@param bytes string?
+---@return function? chunk
+---@return string? err
+local function compile(file, bytes)
+  if not bytes then
+    return loadfile(file)
+  end
+  if not file_chunk_prefix then
+    local _, msg = pcall(load_string("error('x')", "@f"))
+    file_chunk_prefix = tostring(msg):sub(1, 2) == "@f" and "" or "@"
+  end
+  return load_string(bytes, file_chunk_prefix .. file)
 end
 
 --- Custom Lua 5.1 package.loaders entry.
@@ -278,12 +344,12 @@ function M.package_loader(modname)
     if plugin.dir and not plugin.virtual and (plugin._.loaded or M._loading[plugin.name]) then
       local file = M.find_mod_file(plugin.dir, modname)
       if file then
-        local ok_lock, lock_err = check_module_read(plugin, file)
+        local ok_lock, lock_err, bytes = check_module_read(plugin, file)
         if not ok_lock then
           return "\n\t[clutch] " .. lock_err
         end
         M._mod_owners[modname] = plugin.name
-        local chunk, err = loadfile(file)
+        local chunk, err = compile(file, bytes)
         if not chunk then
           error("Error loading module '" .. modname .. "' from " .. file .. ": " .. tostring(err), 0)
         end
@@ -307,16 +373,16 @@ function M.package_loader(modname)
       if file then
         -- The same integrity check as `M.load`: require() must not run what loading refuses.
         -- Then the module itself, like every module read after it.
-        local ok_lock, lock_err = check_strict_lockfile(plugin)
+        local ok_lock, lock_err, bytes = check_strict_lockfile(plugin)
         if ok_lock then
-          ok_lock, lock_err = check_module_read(plugin, file)
+          ok_lock, lock_err, bytes = check_module_read(plugin, file)
         end
         if not ok_lock then
           return "\n\t[clutch] " .. lock_err
         end
         M._mod_owners[modname] = plugin.name
         return function()
-          local chunk, err = loadfile(file)
+          local chunk, err = compile(file, bytes)
           if not chunk then
             error("Error loading module '" .. modname .. "' from " .. file .. ": " .. tostring(err), 0)
           end
@@ -446,11 +512,12 @@ local function source_plugin_dir(plugin)
   end
   for _, file in ipairs(Fs.list_files(plugin_dir, "*.lua")) do
     -- A rejection marks the plugin; its error is already recorded and logged.
-    if not check_module_read(plugin, file) then
+    local ok_lock, _, bytes = check_module_read(plugin, file)
+    if not ok_lock then
       return
     end
     Util.try(function()
-      local chunk, err = loadfile(file)
+      local chunk, err = compile(file, bytes)
       if not chunk then
         error(err, 0)
       end
