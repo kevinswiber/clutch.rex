@@ -270,7 +270,7 @@ test("install.missing: starts one background install, never waits, guards agains
     local line = table.concat(s.argv, " ")
     assert_true(line:find("/fake/rex --autostart=false", 1, true), line)
     assert_true(line:find("cmd=install", 1, true) and line:find("reload=true", 1, true), line)
-    assert_true(line:find(Job.log_path("install"), 1, true), "output goes to the log: " .. line)
+    assert_true(line:find(Job.log_path(Job.last().id), 1, true), "output goes to the run's log: " .. line)
     assert_eq(s.opts.env.REX_CLUTCH_NO_INSTALL, "1")
     assert_true(not Fs.is_dir(Util.join(opts.root, "a.rex")), "setup did not clone")
     assert_eq(Job.last().state, "started")

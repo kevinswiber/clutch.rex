@@ -205,7 +205,7 @@ require("clutch").setup({ { import = "plugins" } }, {
 | **Plugins: Startup Profile** | `rex do clutch_profile --json` | Inspect setup and per-plugin load timings |
 | **Plugins: Reload Rex Config** | `rex do clutch_reload --json` | Run `rex config reload` |
 
-¹ Runs in the background (see [Time limits](#time-limits)). The action returns `{ "started": true, "log": "..." }` right away. When the operation changes plugins it reloads your Rex config; pass `reload=false` to skip that. Its output goes to the log, `~/.local/state/rex/clutch/jobs/<command>.log`, and **Plugins: Last Background Run** shows the summary. Only one operation runs at a time: starting another while one runs reports that it's busy.
+¹ Runs in the background (see [Time limits](#time-limits)). The action returns `{ "started": true, "log": "..." }` right away. When the operation changes plugins it reloads your Rex config; pass `reload=false` to skip that. Its output goes to the run's log, `~/.local/state/rex/clutch/jobs/runs/<id>/output.log`, and **Plugins: Last Background Run** shows the summary. Only one operation runs at a time: starting another while one runs reports that it's busy.
 
 ### From a terminal
 
@@ -333,7 +333,7 @@ Approving, revoking, and regenerating the loaders hold the same lock as install 
 | `~/.config/rex/clutch-lock.json` | Lockfile |
 | `~/.local/state/rex/clutch/` | Shell hook approvals and other state |
 | `~/.local/state/rex/clutch/builds.json` | Which commit each plugin's `build` last ran for, and whether it worked |
-| `~/.local/state/rex/clutch/jobs/` | Logs of background operations, each run's status under `runs/` (the newest 20), and `last.json` naming the latest run |
+| `~/.local/state/rex/clutch/jobs/` | One directory per run under `runs/` (the newest 20) with its status and log, and `last.json` naming the latest run |
 
 ## Writing a plugin
 

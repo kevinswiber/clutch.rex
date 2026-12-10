@@ -801,6 +801,15 @@ during the reload call left a record saying it finished successfully.
 **Revisit if:** Users want a history view of past runs, or Rex adds a notification call for
 scripts.
 
+**Revisited (2026-12-10, third review):** per-run files were only isolated if ids were unique, and
+ids were `<time>-<math.random>`. Stock LuaJIT doesn't seed `math.random`, so two processes
+starting in the same second drew the same id and wrote each other's status; logs were shared per
+command (`jobs/<cmd>.log`) anyway. Each run now reserves `jobs/runs/<id>/` with `mkdir` (which
+fails if it exists, so a colliding id is retried with the next one) and keeps both its status
+(`status.json`) and, for background runs, its log (`output.log`) in it. Job.start reserves the
+directory before launching; a run started by hand reserves its own. Pruning removes whole run
+directories. Status files of earlier versions (`runs/<id>.json`) are still read and pruned.
+
 ## 24. `strict_lockfile` rechecks a plugin's checkout before reading new modules
 
 **Status:** Active (2026-12-10)

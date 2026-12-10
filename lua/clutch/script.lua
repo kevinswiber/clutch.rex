@@ -489,8 +489,17 @@ function M.main(args, opts)
   -- started by Job.start was given its id and already published as the latest; a run started
   -- by hand publishes itself.
   local announced = Job.valid_id(args.job)
-  local id = announced and args.job or Job.new_id()
+  local id = announced and args.job or nil
   local record = announced or not READ_ONLY[cmd]
+  if record and not id then
+    local rerr
+    id, rerr = Job.reserve()
+    if not id then
+      -- The operation still runs; only Last Background Run won't show it.
+      out("clutch.rex: not recording this run: " .. tostring(rerr))
+      record = false
+    end
+  end
 
   local config = M.config_path(args)
   local ok, err = M.load_config(config)
