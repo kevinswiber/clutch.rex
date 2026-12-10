@@ -274,4 +274,37 @@ function M.install_missing()
   return { started = res.started, missing = missing, log = res.log, error = res.error }
 end
 
+--- `install.missing` for builds: start a background `cmd=build` for plugins held back because
+--- their build hasn't run for their checkout. Same rules as `install_missing`: at most once per
+--- `MISSING_RETRY_SECONDS` for the same set of plugins, never while an operation runs. A build
+--- that fails again doesn't reload the config, and a reload doesn't retry it, so nothing loops.
+---@param names string[] plugins that need a build
+---@return {started: boolean, reason?: string, log?: string, error?: string}
+function M.build_needed(names)
+  if #names == 0 then
+    return { started = false, reason = "nothing to build" }
+  end
+  local key = table.concat(names, ",")
+  local guard = Util.join(M.dir(), "build-needed")
+  local prev = Fs.read_file(guard)
+  if prev then
+    local t, prev_key = prev:match("^(%d+)\n([^\n]*)")
+    t = tonumber(t)
+    if t and prev_key == key and os.time() - t < M.MISSING_RETRY_SECONDS then
+      return { started = false, reason = "recently attempted" }
+    end
+  end
+  if Oplock.held() then
+    return { started = false, reason = "operation running" }
+  end
+  Fs.write_file(guard, tostring(os.time()) .. "\n" .. key .. "\n")
+  local res = M.start("build", { reload = true }, { at_load = true })
+  if res.started then
+    Util.log("info", ("Building %d plugin(s) in the background: %s (log: %s)"):format(#names, key, res.log))
+  else
+    Util.log("warn", "Could not start background build: " .. tostring(res.error))
+  end
+  return { started = res.started, log = res.log, error = res.error }
+end
+
 return M

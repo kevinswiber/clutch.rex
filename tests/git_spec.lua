@@ -138,6 +138,7 @@ test("git lifecycle: install, build, lockfile, check, update, pin, semver, resto
     root = plug_root,
     config_dir = cfg_dir,
     lockfile = lock_path,
+    state_dir = Util.join(cfg_dir, "state"),
     git = { filter = false },
     actions = { enabled = false },
     install = { missing = false },

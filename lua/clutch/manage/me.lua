@@ -31,6 +31,7 @@ M.MODULES = {
   "clutch.core.spec",
   "clutch.core.util",
   "clutch.manage",
+  "clutch.manage.builds",
   "clutch.manage.git",
   "clutch.manage.job",
   "clutch.manage.lock",

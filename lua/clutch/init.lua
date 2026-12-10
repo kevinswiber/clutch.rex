@@ -78,8 +78,10 @@ function M.setup(spec, opts)
 
   -- Optional install of missing plugins (off by default). Never waits on git: it starts a
   -- background run of bin/clutch.lua, which reloads the config when it's done.
-  if Config.options.install.missing and os.getenv("REX_CLUTCH_NO_INSTALL") ~= "1" then
-    Job.install_missing()
+  local auto = Config.options.install.missing and os.getenv("REX_CLUTCH_NO_INSTALL") ~= "1"
+  local installing = false
+  if auto then
+    installing = Job.install_missing().started
   end
 
   if Config.spec then
@@ -88,6 +90,19 @@ function M.setup(spec, opts)
 
   -- Install package.loaders hook, run init hooks, register lazy triggers, and load eager plugins.
   Loader.startup()
+
+  -- With install.missing, plugins held back for a build get one in the background too, unless
+  -- an install just started (it builds what it installs, and its reload comes back here).
+  if auto and not installing then
+    local names = {}
+    for _, plugin in pairs(Config.plugins) do
+      if plugin._.needs_build then
+        names[#names + 1] = plugin.name
+      end
+    end
+    table.sort(names)
+    Job.build_needed(names)
+  end
 
   -- Register built-in `clutch*` Rex Command Palette / CLI actions.
   Actions.register()

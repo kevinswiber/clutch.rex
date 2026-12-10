@@ -91,6 +91,7 @@ function M.package_loader(modname)
       and not plugin.virtual
       and plugin._.installed
       and plugin._.cond ~= false
+      and not plugin._.needs_build
       and not plugin._.loaded
       and not M._loading[plugin.name]
     then
@@ -344,6 +345,8 @@ function M.load(plugins, reason, opts)
         Util.log("warn", "Plugin `" .. plugin.name .. "` is not installed (run `clutch_install` or `clutch_sync`).")
       elseif plugin._.cond == false and not (opts and opts.force) then
         -- skipped by cond
+      elseif plugin._.needs_build then
+        -- its build hasn't run for this checkout; `M.startup` warned about it
       else
         local ok_lock, lock_err = check_strict_lockfile(plugin)
         if not ok_lock then
@@ -410,7 +413,13 @@ end
 function M.get_start_plugins()
   local list = {}
   for _, plugin in pairs(Config.plugins) do
-    if plugin._.installed and plugin._.cond ~= false and not plugin.lazy and not plugin._.loaded then
+    if
+      plugin._.installed
+      and plugin._.cond ~= false
+      and not plugin._.needs_build
+      and not plugin.lazy
+      and not plugin._.loaded
+    then
       list[#list + 1] = plugin
     end
   end
@@ -425,9 +434,29 @@ function M.get_start_plugins()
   return list
 end
 
+--- Hold back plugins whose build hasn't succeeded for the commit they're on: they don't load
+--- at all this time (no init, actions, keys, or setup). Warns once per plugin.
+---@return table[] held
+function M.hold_back_unbuilt()
+  local Builds = require("clutch.manage.builds")
+  local held = Builds.hold_back()
+  for _, plugin in ipairs(held) do
+    Util.log(
+      "warn",
+      ("Not loading `%s`: %s. Run Plugins: Sync or Plugins: Build, or `%s`."):format(
+        plugin.name,
+        plugin._.needs_build,
+        Builds.build_command()
+      )
+    )
+  end
+  return held
+end
+
 --- Run startup sequence: init hooks -> lazy triggers -> eager plugins in priority order.
 function M.startup()
   M.install_package_loader()
+  M.hold_back_unbuilt()
 
   -- 1. Run `init` hooks for all enabled, cond-passing plugins (even if lazy).
   local all = Util.tbl_values(Config.plugins)
@@ -440,7 +469,7 @@ function M.startup()
     return a.name < b.name
   end)
   for _, plugin in ipairs(all) do
-    if plugin._.cond ~= false and type(plugin.init) == "function" then
+    if plugin._.cond ~= false and not plugin._.needs_build and type(plugin.init) == "function" then
       Util.try(function()
         plugin.init(plugin)
       end, {

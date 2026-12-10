@@ -25,6 +25,7 @@ M.USAGE = table.concat({
   "options:",
   "  plugin=NAME     only these plugins (comma-separated)",
   "  force=true      update/restore/sync: discard local changes in plugin checkouts",
+  "                  build: rebuild every plugin, not only those that need it",
   "  dry_run=true    clean: list what would be removed",
   "  json=true       print the result as JSON",
   "  reload=false    don't run `rex config reload` after a change",
@@ -134,7 +135,7 @@ local function run(cmd, args)
   elseif cmd == "restore" then
     return Manage.restore({ plugins = plugins, force = force })
   elseif cmd == "build" then
-    return Manage.build({ plugins = plugins })
+    return Manage.build({ plugins = plugins, force = force })
   elseif cmd == "check" then
     return Manage.check({ plugins = plugins })
   elseif cmd == "status" then
@@ -162,6 +163,7 @@ function M.changed(cmd, res)
     return M.changed("install", res.install or {})
       or M.changed("clean", res.clean or {})
       or M.changed("update", res.update or {})
+      or M.changed("build", res.build or {})
   elseif cmd == "install" then
     return n(res.installed) > 0
   elseif cmd == "update" or cmd == "self-update" then
@@ -188,6 +190,7 @@ function M.failed(cmd, res)
     return M.failed("install", res.install or {})
       or M.failed("clean", res.clean or {})
       or M.failed("update", res.update or {})
+      or M.failed("build", res.build or {})
   elseif cmd == "verify" or cmd == "health" then
     return res.ok == false
   elseif cmd == "status" then
@@ -284,6 +287,9 @@ function formatters.sync(lines, res)
   formatters.install(lines, res.install or {})
   formatters.clean(lines, res.clean or {})
   formatters.update(lines, res.update or {})
+  local bld = res.build or {}
+  add_names(lines, "built", bld.built)
+  add_failed(lines, bld)
 end
 
 function formatters.restore(lines, res)
@@ -294,12 +300,16 @@ function formatters.restore(lines, res)
     add(lines, "unchanged", tostring(#res.unchanged) .. " already at the locked commit")
   end
   add_self_skipped(lines, res)
+  add_names(lines, "built", res.built)
   add_failed(lines, res)
   add_shell(lines, res)
 end
 
 function formatters.build(lines, res)
   add_names(lines, "built", res.built)
+  if n(res.up_to_date) > 0 then
+    add(lines, "current", tostring(#res.up_to_date) .. " already built for their commit (force=true rebuilds)")
+  end
   add_failed(lines, res)
 end
 
@@ -313,6 +323,9 @@ function formatters.check(lines, res)
   end
   add_names(lines, "pinned", res.pinned)
   add_self_skipped(lines, res)
+  for _, item in ipairs(res.needs_build or {}) do
+    add(lines, "build", item.name .. ": needs build, " .. item.reason .. (item.error and (" (" .. item.error .. ")") or ""))
+  end
   add_failed(lines, res)
 end
 
@@ -322,6 +335,12 @@ function formatters.status(lines, res)
       or (not p.installed and "not installed")
       or (p.virtual and "virtual")
       or (p.lazy and "lazy" or "installed")
+    if p.needs_build then
+      state = state .. (p.held_back and ", not loaded" or "") .. ", needs build: " .. p.needs_build
+    end
+    if p.build and p.build.error then
+      state = state .. " (last build failed: " .. p.build.error:gsub("\n", " ") .. ")"
+    end
     local note = ""
     if p.me then
       note = p.managed and " (updates itself)" or (" (does not update itself: " .. tostring(p.skip_reason) .. ")")

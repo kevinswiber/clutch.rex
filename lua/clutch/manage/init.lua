@@ -1,3 +1,4 @@
+local Builds = require("clutch.manage.builds")
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
@@ -42,6 +43,22 @@ local function select_plugins(opts)
     return a.name < b.name
   end)
   return list
+end
+
+--- Why a build command failed: its stderr, else its stdout, else its exit status.
+---@param res table?
+---@param err string?
+---@param what string
+---@return string
+local function command_error(res, err, what)
+  if err then
+    return err
+  end
+  local out = res and Util.trim(res.stderr ~= "" and res.stderr or (res.stdout or "")) or ""
+  if out ~= "" then
+    return out
+  end
+  return ("Build command failed: %s (exit status %s)"):format(what, tostring(res and res.code or "?"))
 end
 
 --- Run `plugin.build` hook(s) if declared.
@@ -96,7 +113,7 @@ function M.build_plugin(plugin)
         timeout = Config.options.git.timeout or 120,
       })
       if not res or not res.ok then
-        return false, err or (res and Util.trim(res.stderr)) or ("Build command failed: " .. step)
+        return false, command_error(res, err, step)
       end
     elseif type(step) == "table" and type(step[1]) == "string" then
       local res, err = Process.exec(step, {
@@ -105,12 +122,23 @@ function M.build_plugin(plugin)
         timeout = Config.options.git.timeout or 120,
       })
       if not res or not res.ok then
-        return false, err or (res and Util.trim(res.stderr)) or ("Build command failed: " .. step[1])
+        return false, command_error(res, err, table.concat(step, " "))
       end
     end
   end
 
   return true, nil
+end
+
+--- Run `plugin.build` and record the result for the commit it ran at.
+---@param plugin table
+---@param commit? string the checked-out commit, when the caller knows it
+---@return boolean ok
+---@return string? err
+local function run_build(plugin, commit)
+  local ok, err = M.build_plugin(plugin)
+  Builds.record(plugin, commit or Git.head_commit(plugin.dir), ok, err)
+  return ok, err
 end
 
 local function should_verify_signature(plugin)
@@ -284,7 +312,7 @@ local function install_unlocked(opts)
       else
         local info = Git.info(plugin.dir) or {}
         if plugin.build then
-          local bok, berr = M.build_plugin(plugin)
+          local bok, berr = run_build(plugin, info.commit)
           if bok then
             summary.built[#summary.built + 1] = plugin.name
           else
@@ -352,7 +380,7 @@ local function apply_update(plugin, summary, force)
         local after = Git.info(plugin.dir) or {}
         local build_ok = true
         if plugin.build then
-          local bok, berr = M.build_plugin(plugin)
+          local bok, berr = run_build(plugin, after.commit)
           if bok then
             summary.built[#summary.built + 1] = plugin.name
           else
@@ -609,6 +637,9 @@ local function clean_unlocked(opts)
   end
 
   Spec.update_state()
+  if not opts.dry_run then
+    Builds.forget(summary.removed)
+  end
   if not opts.dry_run and opts.lockfile ~= false then
     Lock.update()
   end
@@ -664,7 +695,7 @@ local function restore_unlocked(opts)
   opts = opts or {}
   Lock.reset()
   local lock = Lock.load()
-  local summary = { restored = {}, unchanged = {}, skipped = {}, failed = {} }
+  local summary = { restored = {}, unchanged = {}, skipped = {}, failed = {}, built = {} }
 
   -- First install any missing plugins that are in the spec.
   M.install({ plugins = opts.plugins, lockfile = false })
@@ -698,7 +729,12 @@ local function restore_unlocked(opts)
             }
           else
             if plugin.build then
-              M.build_plugin(plugin)
+              local bok, berr = run_build(plugin, sha)
+              if bok then
+                summary.built[#summary.built + 1] = plugin.name
+              else
+                summary.failed[#summary.failed + 1] = { name = plugin.name, error = berr }
+              end
             end
             summary.restored[#summary.restored + 1] = {
               name = plugin.name,
@@ -738,10 +774,22 @@ function M.check(opts)
   opts = opts or {}
   Spec.update_state()
 
-  local summary = { updates = {}, up_to_date = {}, pinned = {}, skipped = {}, failed = {} }
+  local summary = { updates = {}, up_to_date = {}, pinned = {}, skipped = {}, failed = {}, needs_build = {} }
   local jobs = {}
   local candidates = {}
   local plugins = select_plugins(opts)
+
+  Builds.reset()
+  for _, plugin in ipairs(plugins) do
+    local reason, rec = Builds.needs_build(plugin)
+    if reason then
+      summary.needs_build[#summary.needs_build + 1] = {
+        name = plugin.name,
+        reason = reason,
+        error = rec and rec.error or nil,
+      }
+    end
+  end
 
   -- clutch.rex is checked like any plugin, but only when it may update itself.
   local me = Me.selected(opts)
@@ -811,31 +859,44 @@ function M.check(opts)
   return summary
 end
 
---- Run `install`, `clean`, and `update` in sequence (mirrors `:Lazy sync`).
+--- Run `install`, `clean`, and `update` in sequence (mirrors `:Lazy sync`), then build the
+--- plugins that still need a build (a failed or changed build the other steps didn't retry).
 ---@param opts? {plugins?: string[]|string, force?: boolean}
----@return {install: table, clean: table, update: table}
+---@return {install: table, clean: table, update: table, build: table}
 local function sync_unlocked(opts)
   opts = opts or {}
+  Builds.begin()
   local inst = M.install({ plugins = opts.plugins, lockfile = false })
   local cln = M.clean({ lockfile = false })
   local upd = M.update({ plugins = opts.plugins, lockfile = true, force = opts.force })
+  local bld = M.build({ plugins = opts.plugins, needed = true, skip_attempted = true })
   return {
     install = inst,
     clean = cln,
     update = upd,
+    build = bld,
   }
 end
 
---- Run build hooks for specified or all installed plugins.
----@param opts? {plugins?: string[]|string}
----@return {built: string[], skipped: string[], failed: table[]}
+--- Run build hooks. By default only for plugins that need a build (see `Builds.needs_build`).
+--- `force` rebuilds every installed plugin with a `build`; so does naming plugins, unless
+--- `needed` is set.
+---@param opts? {plugins?: string[]|string, force?: boolean, needed?: boolean, skip_attempted?: boolean}
+---@return {built: string[], up_to_date: string[], skipped: string[], failed: table[]}
 local function build_unlocked(opts)
-  local summary = { built = {}, skipped = {}, failed = {} }
+  opts = opts or {}
+  Builds.reset()
+  local all =opts.force == true or (opts.plugins ~= nil and not opts.needed)
+  local summary = { built = {}, up_to_date = {}, skipped = {}, failed = {} }
   for _, plugin in ipairs(select_plugins(opts)) do
     if not plugin._.installed or not plugin.build then
       summary.skipped[#summary.skipped + 1] = plugin.name
+    elseif opts.skip_attempted and Builds.attempted(plugin.name) then
+      summary.skipped[#summary.skipped + 1] = plugin.name
+    elseif not all and not Builds.needs_build(plugin) then
+      summary.up_to_date[#summary.up_to_date + 1] = plugin.name
     else
-      local ok, err = M.build_plugin(plugin)
+      local ok, err = run_build(plugin)
       if ok then
         summary.built[#summary.built + 1] = plugin.name
       else
@@ -865,6 +926,7 @@ end
 local INSTALL_FIELDS = { "installed", "skipped", "failed", "built" }
 local UPDATE_FIELDS = { "updated", "up_to_date", "pinned", "skipped", "failed", "built" }
 local CLEAN_FIELDS = { "removed", "failed" }
+local BUILD_FIELDS = { "built", "up_to_date", "skipped", "failed" }
 
 ---@param fn function
 ---@param fields string[]|fun(err: string): table
@@ -872,7 +934,13 @@ local function locked(fn, fields)
   local on_busy = type(fields) == "function" and fields or busy(fields)
   return function(opts)
     return Oplock.with_lock(function()
-      return fn(opts)
+      -- Plugins installed before build tracking get a record before anything changes them,
+      -- and plugins this operation installed without a `build` get one afterwards. (Each
+      -- operation refreshes `plugin._.installed` itself; `adopt` only reads files.)
+      Builds.adopt()
+      local res = fn(opts)
+      Builds.adopt()
+      return res
     end, on_busy)
   end
 end
@@ -884,13 +952,19 @@ M.update = locked(update_unlocked, UPDATE_FIELDS)
 --- Remove unmanaged plugin directories. See `clean_unlocked`.
 M.clean = locked(clean_unlocked, CLEAN_FIELDS)
 --- Restore plugins to locked commits. See `restore_unlocked`.
-M.restore = locked(restore_unlocked, { "restored", "unchanged", "skipped", "failed" })
---- Install, clean, and update. See `sync_unlocked`.
+M.restore = locked(restore_unlocked, { "restored", "unchanged", "skipped", "failed", "built" })
+--- Install, clean, update, and build. See `sync_unlocked`.
 M.sync = locked(sync_unlocked, function(err)
-  return { busy = err, install = busy(INSTALL_FIELDS)(err), clean = busy(CLEAN_FIELDS)(err), update = busy(UPDATE_FIELDS)(err) }
+  return {
+    busy = err,
+    install = busy(INSTALL_FIELDS)(err),
+    clean = busy(CLEAN_FIELDS)(err),
+    update = busy(UPDATE_FIELDS)(err),
+    build = busy(BUILD_FIELDS)(err),
+  }
 end)
---- Re-run build hooks. See `build_unlocked`.
-M.build = locked(build_unlocked, { "built", "skipped", "failed" })
+--- Run build hooks that need to run. See `build_unlocked`.
+M.build = locked(build_unlocked, BUILD_FIELDS)
 
 --- Fetch git log entries for one or all installed git plugins.
 ---@param opts? {plugins?: string[]|string, limit?: integer}
@@ -916,12 +990,14 @@ end
 function M.status()
   Spec.update_state()
   Lock.load()
+  Builds.reset()
   local plugins = {}
   for _, plugin in ipairs(select_plugins()) do
     local git_info = (plugin.dir and not plugin.virtual and plugin._.installed and Git.is_repo(plugin.dir))
         and Git.info(plugin.dir)
       or nil
     local lock_entry = Lock.get(plugin)
+    local needs_build, build_rec = Builds.needs_build(plugin, git_info and git_info.commit or nil)
     plugins[#plugins + 1] = {
       name = plugin.name,
       dir = plugin.dir,
@@ -944,6 +1020,17 @@ function M.status()
       locked_commit = lock_entry and lock_entry.commit and lock_entry.commit:sub(1, 7) or nil,
       dependencies = plugin.dependencies or {},
       error = plugin._.error,
+      -- Why the plugin's build has to run (nil when it doesn't), and whether that kept it from
+      -- loading when the config last loaded.
+      needs_build = needs_build,
+      held_back = plugin._.needs_build ~= nil,
+      build = plugin.build and build_rec and {
+        commit = build_rec.commit and build_rec.commit:sub(1, 7) or nil,
+        ok = build_rec.ok ~= false,
+        time = build_rec.time,
+        error = build_rec.error,
+        adopted = build_rec.adopted,
+      } or nil,
     }
   end
 
@@ -1003,6 +1090,7 @@ end
 function M.verify(opts)
   Spec.update_state()
   Lock.reset()
+  Builds.reset()
   local lock = Lock.load()
   local verified = {}
   local issues = {}
@@ -1059,6 +1147,12 @@ function M.verify(opts)
             plugin_issues[#plugin_issues + 1] = "commit signature verification failed: " .. tostring(serr)
           end
         end
+      end
+      local needs_build, rec = Builds.needs_build(plugin)
+      if needs_build then
+        plugin_issues[#plugin_issues + 1] = "needs build: "
+          .. needs_build
+          .. (rec and rec.error and (" (" .. rec.error .. ")") or "")
       end
 
       if #plugin_issues == 0 then
@@ -1128,6 +1222,7 @@ function M.health()
 
   Spec.update_state()
   Lock.reset()
+  Builds.reset()
   local lock = Lock.load()
   for _, plugin in ipairs(select_plugins()) do
     if not plugin._.installed then
@@ -1153,6 +1248,18 @@ function M.health()
           "info",
           plugin.name,
           "HEAD (" .. info.short_commit .. ") differs from lockfile (" .. locked.commit:sub(1, 7) .. ")"
+        )
+      end
+      local needs_build, rec = Builds.needs_build(plugin, info and info.commit or nil)
+      if needs_build then
+        record(
+          "warn",
+          plugin.name,
+          "needs build: "
+            .. needs_build
+            .. (rec and rec.error and (" (" .. rec.error .. ")") or "")
+            .. (plugin._.needs_build and "; not loaded" or "")
+            .. "; run Plugins: Sync or Plugins: Build"
         )
       end
     end

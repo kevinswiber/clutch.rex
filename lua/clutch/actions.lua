@@ -166,12 +166,10 @@ function M.register()
     name = "clutch_build",
     cmd = "build",
     title = "Plugins: Build",
-    description = "Run declared build hooks for installed plugins (runs in the background).",
+    description = "Run build hooks that haven't succeeded for the plugin's current commit (runs in the background).",
     keywords = "plugins clutch build compile",
-    args = { plugin = "string?", reload = "boolean?" },
-    script_args = function(args)
-      return { plugin = args.plugin, reload = args.reload }
-    end,
+    args = { plugin = "string?", force = "boolean?", reload = "boolean?" },
+    script_args = plugin_args,
   })
 
   rex.action({

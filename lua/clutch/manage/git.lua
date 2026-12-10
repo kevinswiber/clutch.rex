@@ -202,6 +202,76 @@ function M.info(dir)
   return info
 end
 
+---@param s string?
+---@return string?
+local function sha_or_nil(s)
+  s = s and Util.trim(s)
+  if s and M.is_full_sha(s) then
+    return s
+  end
+  return nil
+end
+
+--- The commit checked out in `dir`, read from `.git/HEAD` and the refs it points to. Unlike
+--- `M.info`, this starts no process, so it is safe to call for every plugin at config load.
+--- Returns nil when it can't tell (not a repo, unborn branch, a ref format it doesn't read).
+---@param dir string
+---@return string?
+function M.head_commit(dir)
+  if type(dir) ~= "string" or dir == "" then
+    return nil
+  end
+  local gitdir = Util.join(dir, ".git")
+  local head = Fs.read_file(Util.join(gitdir, "HEAD"))
+  if not head then
+    -- `.git` may be a file pointing elsewhere (worktrees, submodules).
+    local link = Fs.read_file(gitdir)
+    local target = link and link:match("^gitdir:%s*([^\r\n]+)")
+    if not target then
+      return nil
+    end
+    gitdir = target:sub(1, 1) == "/" and target or Util.join(dir, target)
+    head = Fs.read_file(Util.join(gitdir, "HEAD"))
+    if not head then
+      return nil
+    end
+  end
+  head = Util.trim(head)
+  local direct = sha_or_nil(head)
+  if direct then
+    return direct
+  end
+  local ref = head:match("^ref:%s*(%S+)")
+  if not ref or ref:find("..", 1, true) then
+    return nil
+  end
+  -- Linked worktrees keep shared refs in the common directory.
+  local common = Fs.read_file(Util.join(gitdir, "commondir"))
+  common = common and Util.trim(common)
+  local dirs = { gitdir }
+  if common and common ~= "" then
+    dirs[#dirs + 1] = common:sub(1, 1) == "/" and common or Util.join(gitdir, common)
+  end
+  for _, d in ipairs(dirs) do
+    local loose = sha_or_nil(Fs.read_file(Util.join(d, ref)))
+    if loose then
+      return loose
+    end
+  end
+  for _, d in ipairs(dirs) do
+    local packed = Fs.read_file(Util.join(d, "packed-refs"))
+    if packed then
+      for line in packed:gmatch("[^\n]+") do
+        local sha, name = line:match("^(%x+)%s+(%S+)$")
+        if name == ref and M.is_full_sha(sha) then
+          return sha
+        end
+      end
+    end
+  end
+  return nil
+end
+
 ---@param dir string
 ---@return string?
 function M.default_branch(dir)

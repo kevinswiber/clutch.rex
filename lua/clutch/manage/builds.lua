@@ -1,0 +1,287 @@
+-- Build records: which commit each plugin's `build` last ran for on this machine.
+--
+-- Build output (compiled helpers, generated files) belongs to one machine, so the records live
+-- in `<state_dir>/builds.json`, not in clutch-lock.json, which users share across machines.
+-- Each entry holds the commit that was built, a fingerprint of the `build` spec, whether the
+-- build succeeded, when it ran, and a short error when it failed.
+--
+-- A plugin that declares `build` needs a build when its record failed, was made for another
+-- commit, or for a different `build` spec. A plugin with no record at all (installed before
+-- clutch.rex tracked builds, or the state file was deleted) is assumed built at the commit it
+-- is on: the next operation records that, so nothing stops loading after an upgrade.
+--
+-- Everything here reads files directly and starts no process, so the config load can use it.
+local Config = require("clutch.core.config")
+local Fs = require("clutch.core.fs")
+local Git = require("clutch.manage.git")
+local Util = require("clutch.core.util")
+
+---@class ClutchBuildRecord
+---@field commit? string
+---@field build? string fingerprint of the `build` spec; absent when the plugin declared none
+---@field ok boolean
+---@field time? integer
+---@field error? string
+---@field adopted? boolean recorded without running a build (see the top of this file)
+
+---@class ClutchManageBuilds
+local M = {}
+
+--- Longest error message kept in a record.
+M.MAX_ERROR = 500
+
+---@type table<string, ClutchBuildRecord>
+M.records = {}
+M._loaded = false
+
+--- Plugins whose build ran in the current operation (see `M.begin`).
+---@type table<string, boolean>
+M._attempted = {}
+
+---@return string
+function M.path()
+  return Util.join(Config.options.state_dir, "builds.json")
+end
+
+function M.reset()
+  M.records = {}
+  M._loaded = false
+end
+
+---@return table<string, ClutchBuildRecord>
+function M.load()
+  if M._loaded then
+    return M.records
+  end
+  M.records = {}
+  M._loaded = true
+  local content = Fs.read_file(M.path())
+  if content and Util.trim(content) ~= "" then
+    local ok, decoded = pcall(Util.json_decode, content)
+    if ok and type(decoded) == "table" then
+      M.records = decoded
+    else
+      Util.log("warn", "Ignoring unreadable build records in " .. M.path())
+    end
+  end
+  return M.records
+end
+
+---@return boolean ok
+---@return string? err
+function M.save()
+  local encoded, err = Util.json_encode(M.records, { indent = true })
+  if not encoded then
+    return false, err
+  end
+  return Fs.write_file(M.path(), encoded .. "\n")
+end
+
+---@param name string
+---@return ClutchBuildRecord?
+function M.get(name)
+  return M.load()[name]
+end
+
+local function quote(s)
+  return '"' .. tostring(s):gsub('[\\"]', "\\%0") .. '"'
+end
+
+--- A string that changes when the `build` spec changes. Commands are kept as written (an argv
+--- list as quoted words); a Lua function can't be compared, so it is just "function".
+---@param build any
+---@return string?
+function M.fingerprint(build)
+  if build == nil or build == false then
+    return nil
+  end
+  local t = type(build)
+  if t == "function" then
+    return "function"
+  elseif t == "string" then
+    return build
+  elseif t == "table" then
+    local all_strings = #build > 0
+    for _, item in ipairs(build) do
+      if type(item) ~= "string" then
+        all_strings = false
+        break
+      end
+    end
+    local parts = {}
+    if all_strings then
+      for _, item in ipairs(build) do
+        parts[#parts + 1] = quote(item)
+      end
+      return "argv: " .. table.concat(parts, " ")
+    end
+    for _, step in ipairs(build) do
+      parts[#parts + 1] = M.fingerprint(step) or ""
+    end
+    return "steps: " .. table.concat(parts, " ; ")
+  end
+  return t
+end
+
+--- Plugins whose builds are never tracked: local directories (`dir`, `dev`), symlinks under the
+--- plugin root, virtual specs, and clutch.rex itself (it has no `build`). Their builds are the user's business.
+---@param plugin table
+---@return boolean
+function M.exempt(plugin)
+  return plugin.virtual == true
+    or plugin._.me == true
+    or plugin._.is_local == true
+    or plugin._.is_symlink == true
+    or plugin.dev == true
+end
+
+--- Short form of a build error for the record.
+---@param err any
+---@return string
+local function short_error(err)
+  local s = Util.trim(tostring(err or ""))
+  if s == "" then
+    s = "build failed"
+  end
+  if #s > M.MAX_ERROR then
+    s = s:sub(1, M.MAX_ERROR) .. "..."
+  end
+  return s
+end
+
+--- Forget which builds ran; call at the start of an operation that may build more than once.
+function M.begin()
+  M._attempted = {}
+end
+
+---@param name string
+---@return boolean
+function M.attempted(name)
+  return M._attempted[name] == true
+end
+
+--- Record the result of running `plugin.build` at `commit`.
+---@param plugin table
+---@param commit string?
+---@param ok boolean
+---@param err? any
+function M.record(plugin, commit, ok, err)
+  M.load()
+  M._attempted[plugin.name] = true
+  M.records[plugin.name] = {
+    commit = commit,
+    build = M.fingerprint(plugin.build),
+    ok = ok == true,
+    time = os.time(),
+    error = not ok and short_error(err) or nil,
+  }
+  local sok, serr = M.save()
+  if not sok then
+    Util.log("warn", "Could not write build records " .. M.path() .. ": " .. tostring(serr))
+  end
+end
+
+--- Drop the records of plugins that are gone.
+---@param names string[]
+function M.forget(names)
+  M.load()
+  local changed = false
+  for _, name in ipairs(names) do
+    if M.records[name] then
+      M.records[name] = nil
+      changed = true
+    end
+  end
+  if changed then
+    M.save()
+  end
+end
+
+--- Whether `plugin` needs its build run. Returns a reason, or nil when it doesn't (no `build`,
+--- exempt, not installed, built for this commit and spec, or not tracked yet).
+---@param plugin table
+---@param commit? string the checked-out commit; read from .git when nil
+---@return string? reason
+---@return ClutchBuildRecord? record
+function M.needs_build(plugin, commit)
+  local fp = M.fingerprint(plugin.build)
+  if not fp or M.exempt(plugin) or not plugin._.installed then
+    return nil, nil
+  end
+  local rec = M.get(plugin.name)
+  if not rec then
+    return nil, nil
+  end
+  if rec.build ~= fp then
+    return "the build step changed since the last build", rec
+  end
+  if rec.ok == false then
+    return "the last build failed", rec
+  end
+  commit = commit or Git.head_commit(plugin.dir)
+  if commit and rec.commit ~= commit then
+    return ("the checkout moved to %s since the last build (%s)"):format(
+      commit:sub(1, 7),
+      tostring(rec.commit or "?"):sub(1, 7)
+    ),
+      rec
+  end
+  return nil, rec
+end
+
+--- Record installed plugins that have no record yet as they are now, without building them
+--- (see the top of this file). Runs at the start and end of every operation that holds the lock.
+function M.adopt()
+  M.load()
+  local changed = false
+  for _, plugin in pairs(Config.plugins) do
+    if plugin._.installed and not M.exempt(plugin) and plugin.dir and not M.records[plugin.name] then
+      local commit = Git.head_commit(plugin.dir)
+      if commit then
+        M.records[plugin.name] = {
+          commit = commit,
+          build = M.fingerprint(plugin.build),
+          ok = true,
+          time = os.time(),
+          adopted = true,
+        }
+        changed = true
+      end
+    end
+  end
+  if changed then
+    local ok, err = M.save()
+    if not ok then
+      Util.log("warn", "Could not write build records " .. M.path() .. ": " .. tostring(err))
+    end
+  end
+end
+
+--- At config load: mark every plugin that needs a build with `plugin._.needs_build = reason`,
+--- so the loader holds it back. Returns the held-back plugins sorted by name.
+---@return table[]
+function M.hold_back()
+  M.reset()
+  local held = {}
+  for _, plugin in pairs(Config.plugins) do
+    if plugin.build then
+      local reason = M.needs_build(plugin)
+      if reason then
+        plugin._.needs_build = reason
+        held[#held + 1] = plugin
+      end
+    end
+  end
+  table.sort(held, function(a, b)
+    return a.name < b.name
+  end)
+  return held
+end
+
+--- The command that runs builds from a terminal.
+---@return string
+function M.build_command()
+  return "rex do " .. Util.join(Config.me, "bin", "clutch.lua") .. " cmd=build"
+end
+
+return M

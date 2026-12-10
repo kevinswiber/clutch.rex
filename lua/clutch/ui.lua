@@ -43,6 +43,8 @@ local function plugin_subtitle(p)
     parts[#parts + 1] = "ERROR"
   elseif not p.installed then
     parts[#parts + 1] = "not installed"
+  elseif p.needs_build then
+    parts[#parts + 1] = "needs build" .. (p.held_back and ", not loaded" or "")
   elseif p.loaded then
     parts[#parts + 1] = "loaded" .. (p.load_time_ms and (" (" .. fmt_ms(p.load_time_ms) .. ")") or "")
   elseif not p.cond then
@@ -78,7 +80,7 @@ local function plugin_subtitle(p)
 end
 
 local function plugin_icon(p)
-  if p.error then
+  if p.error or p.needs_build then
     return "exclamationmark.triangle"
   elseif not p.installed then
     return "arrow.down.circle"
@@ -168,9 +170,23 @@ function M.show_plugin_detail(p)
     end
   end
   if not p.me then
-    items[#items + 1] = { id = "build", title = "Run Build Step", icon = "hammer" }
+    local build_sub = nil
+    if p.needs_build then
+      build_sub = "Needs build: " .. p.needs_build
+    elseif p.build and p.build.commit then
+      build_sub = "Last built at " .. p.build.commit .. (p.build.adopted and " (assumed; not built by clutch.rex)" or "")
+    end
+    items[#items + 1] = { id = "build", title = "Run Build Step", subtitle = build_sub, icon = "hammer" }
   end
   items[#items + 1] = { id = "info:state", title = "Status", subtitle = plugin_subtitle(p), icon = plugin_icon(p) }
+  if p.build and p.build.error then
+    items[#items + 1] = {
+      id = "info:build",
+      title = "Last Build Failed",
+      subtitle = p.build.error,
+      icon = "exclamationmark.triangle",
+    }
+  end
   if p.dir then
     items[#items + 1] = { id = "info:dir", title = "Directory", subtitle = p.dir, icon = "folder" }
   end
@@ -494,10 +510,12 @@ end
 
 function M.show_home()
   local st = Manage.status()
-  local loaded, lazy_count, missing = 0, 0, 0
+  local loaded, lazy_count, missing, unbuilt = 0, 0, 0, 0
   for _, p in ipairs(st.plugins) do
     if not p.installed then
       missing = missing + 1
+    elseif p.needs_build then
+      unbuilt = unbuilt + 1
     elseif p.loaded then
       loaded = loaded + 1
     elseif p.lazy then
@@ -511,6 +529,9 @@ function M.show_home()
     missing,
     #st.to_clean
   )
+  if unbuilt > 0 then
+    summary = summary .. string.format(" · %d need build", unbuilt)
+  end
 
   local choice = pick("Plugins (clutch)", {
     { id = "status", title = "Installed & Configured Plugins", subtitle = summary, icon = "shippingbox" },
@@ -522,7 +543,12 @@ function M.show_home()
     { id = "self-update", title = "Update clutch.rex", subtitle = "Update the plugin manager itself", icon = "arrow.up.circle" },
     { id = "clean", title = "Clean", subtitle = "Remove unused plugins from " .. st.root, icon = "trash" },
     { id = "restore", title = "Restore", subtitle = "Checkout exact commits from clutch-lock.json", icon = "lock" },
-    { id = "build", title = "Build", subtitle = "Run plugin build hooks", icon = "hammer" },
+    {
+      id = "build",
+      title = "Build",
+      subtitle = unbuilt > 0 and (tostring(unbuilt) .. " plugin(s) need a build") or "Run build hooks that need to run",
+      icon = "hammer",
+    },
     { id = "health", title = "Health Check", subtitle = "Verify git, specs, repos, and lockfile", icon = "stethoscope" },
     { id = "verify", title = "Verify Integrity", subtitle = "Check lockfile SHAs, origins, dirty trees, and signatures", icon = "checkmark.shield" },
     { id = "shell", title = "Shell Hooks", subtitle = "Approve, revoke, or view setup snippets for plugin shell hooks", icon = "terminal" },
