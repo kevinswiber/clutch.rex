@@ -31,7 +31,8 @@ local function snapshot(dir, file)
   return {
     head = Git.head_commit(dir),
     file = Fs.read_file(file),
-    index = Fs.read_file(Util.join(dir, ".git", "index")),
+    -- What the index holds; git may rewrite the file itself just to refresh stat data.
+    index = TestGit.run(dir, { "ls-files", "--stage" }),
     ref = ok and ref or nil,
   }
 end
@@ -40,7 +41,7 @@ local function assert_unchanged(dir, file, before, what)
   local now = snapshot(dir, file)
   T.assert_eq(now.head, before.head, what .. ": HEAD")
   T.assert_eq(now.file, before.file, what .. ": tracked edit kept")
-  T.assert_true(now.index == before.index, what .. ": index unchanged")
+  T.assert_eq(now.index, before.index, what .. ": index unchanged")
   T.assert_eq(Git.incomplete_reason(Config.plugins[Util.basename(dir)]), nil, what .. ": not held back")
   T.assert_true(not Fs.exists(Util.join(dir, ".git", Git.DISCARD_RECORD)), what .. ": no record")
   F.assert_cleaned_up(dir)
