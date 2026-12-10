@@ -1043,6 +1043,11 @@ the collision protection). A run started by hand now reserves its id after the c
 background run is told the directory its launcher reserved it in (`job_state=`) and records
 itself there for the whole run (`Job.pin`), including a failed config load.
 
+**Revisited (2026-12-10, fifth review):** a background run that starts another one (pinned to
+directory A, its loaded config naming B) reserved the child's id in A but passed `job_state=B`,
+splitting the child's reservation and status across directories again. `Job.start` now passes
+the directory the reservation was made in (`Job.state_dir()`: the pinned one, else the config's).
+
 ## 24. `strict_lockfile` rechecks a plugin's checkout before reading new modules
 
 **Status:** Active (2026-12-10)

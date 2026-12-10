@@ -48,9 +48,15 @@ function M.pin(state_dir)
   pinned = state_dir
 end
 
+--- The state directory runs are recorded under: the pinned one (see `M.pin`), else the config's.
+---@return string
+function M.state_dir()
+  return pinned or Config.options.state_dir
+end
+
 ---@return string
 function M.dir()
-  return Util.join(pinned or Config.options.state_dir, "jobs")
+  return Util.join(M.state_dir(), "jobs")
 end
 
 --- Background runs keep their files in their own directory, `jobs/runs/<id>/`: `status.json`,
@@ -420,7 +426,9 @@ function M.start(cmd, args, opts)
   M.write_run(id, { cmd = cmd, state = "started", started_at = started_at, log = log })
   M.publish(id)
   M.prune_runs(id)
-  local script_args = { job = id, job_state = Config.options.state_dir }
+  -- The directory the id was just reserved in, which is the pinned one when this runs inside a
+  -- background run (a nested start), not necessarily the one its config names.
+  local script_args = { job = id, job_state = M.state_dir() }
   for k, v in pairs(args or {}) do
     if k ~= "job" and k ~= "job_state" then
       script_args[k] = v

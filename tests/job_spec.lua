@@ -86,6 +86,30 @@ T.test("runs started in the same second by unseeded processes get their own ids 
   assert_true(Fs.is_dir(Job.run_dir(a.id)) and Fs.is_dir(Job.run_dir(b.id)))
 end)
 
+T.test("a nested start tells the child the directory its id was reserved in (review 5)", function()
+  setup("nested")
+  local pinned_dir = Util.join(T.tmp, "nested", "pinned-state")
+  local argv
+  Job.pin(pinned_dir)
+  local ok, err = pcall(with_start, function(a)
+    argv = a
+    return { pid = 1 }, nil
+  end, "/fake/rex", function()
+    local res = Job.start("check")
+    assert_true(res.started, Util.inspect(res))
+    assert_true(Fs.is_dir(Util.join(pinned_dir, "jobs", "runs", res.id)), "reserved in the pinned directory")
+  end)
+  Job.pin(nil)
+  assert_true(ok, tostring(err))
+  local seen
+  for _, a in ipairs(argv) do
+    if a:sub(1, 10) == "job_state=" then
+      seen = a:sub(11)
+    end
+  end
+  assert_eq(seen, pinned_dir, "job_state names the directory that holds the reservation")
+end)
+
 --- A launch that really runs the detached shell command, synchronously, with `rex` replaced by
 --- `cli` (e.g. a program that exits at once, as `rex do` does when the server is gone).
 local function run_launcher(argv)
