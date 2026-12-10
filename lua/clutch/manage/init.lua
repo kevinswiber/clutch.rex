@@ -375,81 +375,115 @@ local function install_unlocked(opts)
   return summary
 end
 
+--- Finish a checkout whose submodules a previous run failed to set up (see
+--- `Git.submodules_incomplete`), and build the plugin if it still needs it. Failures go to
+--- `summary.failed`, builds to `summary.built`.
+---@param plugin table
+---@param summary table
+---@return boolean? reconciled nil when there was nothing to do
+local function finish_submodules(plugin, summary)
+  if not Git.submodules_incomplete(plugin) then
+    return nil
+  end
+  local ok, err = Git.update_submodules(plugin)
+  if not ok then
+    summary.failed[#summary.failed + 1] = { name = plugin.name, error = err or "git submodule update failed" }
+    return false
+  end
+  if plugin.build and Builds.needs_build(plugin) then
+    local bok, berr = run_build(plugin)
+    if bok then
+      summary.built[#summary.built + 1] = plugin.name
+    else
+      summary.failed[#summary.failed + 1] = { name = plugin.name, error = berr }
+    end
+  end
+  return true
+end
+
 --- Check out `plugin`'s update target after a successful fetch, and record the result.
+---
+--- Nothing changes before the target's signature is verified (when required), also when only
+--- a forced reset at the current commit is needed. A checkout that moved HEAD counts as an
+--- update even when its submodules or build then fail, so the run reloads.
 ---@param plugin table
 ---@param summary table
 ---@param force? boolean
 local function apply_update(plugin, summary, force)
+  local function fail(err)
+    summary.failed[#summary.failed + 1] = { name = plugin.name, error = err }
+  end
   local before = Git.info(plugin.dir) or {}
   local target, terr = Git.resolve_target(plugin)
   if not target then
-    summary.failed[#summary.failed + 1] = {
-      name = plugin.name,
-      error = terr or "Could not resolve update target",
-    }
-  elseif before.commit and target.commit and before.commit == target.commit then
-    if force and before.dirty then
+    return fail(terr or "Could not resolve update target")
+  end
+  local same = before.commit and target.commit and before.commit == target.commit
+  local discard = force and before.dirty
+  local incomplete = Git.submodules_incomplete(plugin)
+  if same and not discard and not incomplete then
+    summary.up_to_date[#summary.up_to_date + 1] = plugin.name
+    return
+  end
+  if should_verify_signature(plugin) then
+    local sig_ok, sig_err = Git.verify_signature(plugin.dir, target.tag or target.commit, target.tag ~= nil)
+    if not sig_ok then
+      return fail("Signature verification failed (refusing update): " .. tostring(sig_err))
+    end
+  end
+
+  if same then
+    if discard then
       local dok, derr = Git.discard_changes(plugin.dir)
       if not dok then
-        summary.failed[#summary.failed + 1] = { name = plugin.name, error = derr }
-      else
-        summary.updated[#summary.updated + 1] = {
-          name = plugin.name,
-          from = before.short_commit,
-          to = before.short_commit,
-          branch = before.branch,
-          tag = before.tag,
-          subject = before.subject,
-          discarded = true,
-        }
+        return fail(derr)
       end
-    else
-      summary.up_to_date[#summary.up_to_date + 1] = plugin.name
     end
-  else
-    local sig_ok, sig_err = true, nil
-    if should_verify_signature(plugin) then
-      sig_ok, sig_err = Git.verify_signature(plugin.dir, target.tag or target.commit, target.tag ~= nil)
-    end
-    if not sig_ok then
-      summary.failed[#summary.failed + 1] = {
+    local reconciled = finish_submodules(plugin, summary)
+    if discard or reconciled then
+      summary.updated[#summary.updated + 1] = {
         name = plugin.name,
-        error = "Signature verification failed (refusing update): " .. tostring(sig_err),
+        from = before.short_commit,
+        to = before.short_commit,
+        branch = before.branch,
+        tag = before.tag,
+        subject = before.subject,
+        discarded = discard or nil,
+        submodules = reconciled or nil,
       }
+    end
+    return
+  end
+
+  local cok, cerr, moved = Git.checkout(plugin, target, { force = force })
+  if not cok and not moved then
+    return fail(cerr or "Checkout failed")
+  end
+  -- The checkout moved, so this is an update whether or not the rest succeeds: the caller must
+  -- reload so a missing build holds the plugin back (see Builds.hold_back).
+  local after = Git.info(plugin.dir) or {}
+  local item = {
+    name = plugin.name,
+    from = before.short_commit or before.commit,
+    to = after.short_commit or after.commit,
+    branch = after.branch,
+    tag = after.tag,
+    subject = after.subject,
+    discarded = discard or nil,
+  }
+  summary.updated[#summary.updated + 1] = item
+  if not cok then
+    -- Submodules failed; the build waits until a later run finishes them.
+    item.submodules_failed = true
+    return fail(cerr or "git submodule update failed")
+  end
+  if plugin.build then
+    local bok, berr = run_build(plugin, after.commit)
+    if bok then
+      summary.built[#summary.built + 1] = plugin.name
     else
-      local cok, cerr = Git.checkout(plugin, target, { force = force })
-      if not cok then
-        summary.failed[#summary.failed + 1] = {
-          name = plugin.name,
-          error = cerr or "Checkout failed",
-        }
-      else
-        -- The checkout moved, so this is an update whether or not the build succeeds: the
-        -- caller must reload so a failed build holds the plugin back (see Builds.hold_back).
-        local after = Git.info(plugin.dir) or {}
-        local item = {
-          name = plugin.name,
-          from = before.short_commit or before.commit,
-          to = after.short_commit or after.commit,
-          branch = after.branch,
-          tag = after.tag,
-          subject = after.subject,
-          discarded = (force and before.dirty) or nil,
-        }
-        summary.updated[#summary.updated + 1] = item
-        if plugin.build then
-          local bok, berr = run_build(plugin, after.commit)
-          if bok then
-            summary.built[#summary.built + 1] = plugin.name
-          else
-            item.build_failed = true
-            summary.failed[#summary.failed + 1] = {
-              name = plugin.name,
-              error = berr,
-            }
-          end
-        end
-      end
+      item.build_failed = true
+      fail(berr)
     end
   end
 end
@@ -738,7 +772,7 @@ end
 
 --- Put one installed plugin at its locked commit. Nothing changes before the commit is found
 --- and, when required, its signature verified, also when only a forced reset at the locked
---- commit is needed.
+--- commit (or finishing its submodules) is needed.
 ---@param plugin table
 ---@param entry {commit: string}
 ---@param summary table
@@ -749,7 +783,9 @@ local function restore_plugin(plugin, entry, summary, force)
   end
   local info = Git.info(plugin.dir) or {}
   local same = info.commit == entry.commit
-  if same and not (force and info.dirty) then
+  local discard = force and info.dirty
+  local incomplete = Git.submodules_incomplete(plugin)
+  if same and not discard and not incomplete then
     summary.unchanged[#summary.unchanged + 1] = plugin.name
     return
   end
@@ -768,36 +804,48 @@ local function restore_plugin(plugin, entry, summary, force)
     end
   end
   if same then
-    local dok, derr = Git.discard_changes(plugin.dir)
-    if not dok then
-      return fail(derr)
+    if discard then
+      local dok, derr = Git.discard_changes(plugin.dir)
+      if not dok then
+        return fail(derr)
+      end
     end
-    summary.restored[#summary.restored + 1] = {
-      name = plugin.name,
-      from = info.short_commit,
-      to = info.short_commit,
-      discarded = true,
-    }
+    local reconciled = finish_submodules(plugin, summary)
+    if discard or reconciled then
+      summary.restored[#summary.restored + 1] = {
+        name = plugin.name,
+        from = info.short_commit,
+        to = info.short_commit,
+        discarded = discard or nil,
+        submodules = reconciled or nil,
+      }
+    end
     return
   end
-  local cok, cerr = Git.checkout(plugin, { kind = "commit", ref = sha, commit = sha }, { force = force })
-  if not cok then
+  local cok, cerr, moved = Git.checkout(plugin, { kind = "commit", ref = sha, commit = sha }, { force = force })
+  if not cok and not moved then
     return fail(cerr or "Restore checkout failed")
+  end
+  local item = {
+    name = plugin.name,
+    from = info.short_commit,
+    to = sha:sub(1, 7),
+    discarded = discard or nil,
+  }
+  summary.restored[#summary.restored + 1] = item
+  if not cok then
+    item.submodules_failed = true
+    return fail(cerr or "git submodule update failed")
   end
   if plugin.build then
     local bok, berr = run_build(plugin, sha)
     if bok then
       summary.built[#summary.built + 1] = plugin.name
     else
+      item.build_failed = true
       fail(berr)
     end
   end
-  summary.restored[#summary.restored + 1] = {
-    name = plugin.name,
-    from = info.short_commit,
-    to = sha:sub(1, 7),
-    discarded = (force and info.dirty) or nil,
-  }
 end
 
 --- Restore plugins to exact commits recorded in `clutch-lock.json`.

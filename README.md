@@ -136,7 +136,7 @@ return {
 | `branch` / `tag` / `commit` | string | Track a branch, or check out a tag or commit |
 | `version` | string | Semver range over the repo's tags, e.g. `"^1.0"` or `"*"` |
 | `pin` | boolean | Never update |
-| `submodules` | boolean | Clone submodules (default true) |
+| `submodules` | boolean | Clone submodules and set them up after every update or restore (default true). If that fails after the checkout moved, the run reports the plugin as both changed and failed, and the next update or restore finishes the submodules |
 | `build` | string, list, or function | Runs after install and update: a shell command, an argv list, or a Lua function. The plugin doesn't load until its build has succeeded for the commit it's on (see [Build steps](#build-steps)) |
 | `actions` | list or function | Rex actions to register (Command Palette and `rex do`) |
 | `keys` | list or function | Key bindings: `{ "cmd+shift+t", "action_name", args = {...} }` |

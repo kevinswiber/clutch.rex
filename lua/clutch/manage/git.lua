@@ -730,9 +730,14 @@ end
 --- with nothing to lose (a staging directory) and skips the checks.
 ---@param plugin table
 ---@param target {kind: string, ref: string, commit?: string, branch?: string, tag?: string}
+---
+--- When the checkout itself succeeds but setting up submodules fails, this returns false with
+--- `moved` true: HEAD is at the target and the caller must report a change as well as the
+--- failure. `submodules_incomplete` tells a later run to finish the submodules.
 ---@param opts? {force?: boolean, fresh?: boolean}
 ---@return boolean ok
 ---@return string? err
+---@return boolean? moved
 function M.checkout(plugin, target, opts)
   opts = opts or {}
   local dir = plugin.dir
@@ -764,13 +769,61 @@ function M.checkout(plugin, target, opts)
     return false, err or (res and Util.trim(res.stderr)) or ("git checkout failed for " .. plugin.name)
   end
 
-  if plugin.submodules ~= false and Fs.fast_file_exists(Util.join(dir, ".gitmodules")) then
-    local sub = M.exec({ "submodule", "update", "--init", "--recursive" }, { cwd = dir })
-    if not sub or not sub.ok then
-      return false, (sub and Util.trim(sub.stderr)) or "git submodule update failed"
-    end
+  -- HEAD has moved: from here on a failure is reported with `moved`.
+  local sok, serr = M.update_submodules(plugin)
+  if not sok then
+    return false, serr, true
   end
+  return true, nil
+end
 
+--- Name of the file in `.git` that marks a checkout whose submodules aren't set up for HEAD.
+M.SUBMODULE_MARK = "clutch-submodules-incomplete"
+
+---@param dir string
+---@return string? path nil when `.git` isn't a directory
+local function submodule_mark(dir)
+  local gitdir = Util.join(dir, ".git")
+  if Fs.fast_file_exists(Util.join(gitdir, "HEAD")) then
+    return Util.join(gitdir, M.SUBMODULE_MARK)
+  end
+  return nil
+end
+
+--- Whether a checkout moved HEAD and then failed to set up the plugin's submodules, and no
+--- later `update_submodules` has finished the job. Reads one file.
+---@param plugin table
+---@return boolean
+function M.submodules_incomplete(plugin)
+  local mark = plugin.dir and submodule_mark(plugin.dir)
+  return mark ~= nil and Fs.fast_file_exists(mark)
+end
+
+--- Set up the submodules HEAD records (`submodule update --init --recursive`), when the plugin
+--- has any and `submodules` isn't false. A mark in `.git` (`M.SUBMODULE_MARK`) stays until this
+--- succeeds, so an update or restore that finds HEAD already at its target still finishes it.
+---@param plugin table
+---@return boolean ok
+---@return string? err
+function M.update_submodules(plugin)
+  local dir = plugin.dir
+  local mark = submodule_mark(dir)
+  if plugin.submodules == false or not Fs.fast_file_exists(Util.join(dir, ".gitmodules")) then
+    if mark then
+      os.remove(mark)
+    end
+    return true, nil
+  end
+  if mark and not Fs.fast_file_exists(mark) then
+    Fs.write_file(mark, "HEAD moved; submodules not set up yet\n")
+  end
+  local res, err = M.exec({ "submodule", "update", "--init", "--recursive" }, { cwd = dir })
+  if not res or not res.ok then
+    return false, err or (res and Util.trim(res.stderr)) or "git submodule update failed"
+  end
+  if mark then
+    os.remove(mark)
+  end
   return true, nil
 end
 

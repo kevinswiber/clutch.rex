@@ -590,3 +590,37 @@ only in its own output and log.
 
 **Revisit if:** Rex gives scripts a way to tell plugin-caused diagnostics from others, or a
 notification call to report reload failures directly.
+
+## 21. A checkout whose submodules failed stays marked until they are set up
+
+**Status:** Active (2026-12-10)
+
+**Goal:** An update or restore that moved HEAD and then failed to set up submodules is reported as
+a change, so the run reloads, and a retry finishes the job.
+
+**What we found:** `Git.checkout` moved HEAD, then returned only an error when `git submodule
+update` failed. Update and restore reported the failure alone, so a run with no other changes
+skipped the reload, and a retry saw HEAD at the target and never ran the submodule step again.
+
+**Options considered:**
+- Roll HEAD back when submodules fail. Rejected: the rollback is another checkout that can fail
+  the same way, and a network failure would block every update of a plugin with submodules.
+- Run `submodule update` on every retry when the plugin has `.gitmodules`. Rejected: it moves
+  submodules a user changed on purpose, and it can't tell whether anything changed, so every
+  run would report a change.
+- **A mark file in `.git` (`clutch-submodules-incomplete`), written before `submodule update`
+  and removed when it succeeds.**
+
+**Decision:** As in the last option. `Git.checkout` returns `ok = false, moved = true` when HEAD
+moved but submodules failed; update and restore then report the plugin as updated/restored
+("submodules failed") and failed, and skip its build. An update or restore that finds HEAD
+already at the target but the mark present runs `submodule update` (after the signature check,
+when required) and, on success, reports "submodules set up" and builds the plugin if it needs
+it. The mark is read with a file open, no process.
+
+**Trade-offs:** A plugin whose `.git` is a file (a linked worktree) gets no mark, so a retry
+there doesn't finish its submodules. Until a retry succeeds the plugin loads with missing
+submodules unless its build is held back.
+
+**Revisit if:** Plugins with submodules become common enough that a failed submodule step
+should hold the plugin back like a failed build.
