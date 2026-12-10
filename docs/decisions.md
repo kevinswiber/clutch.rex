@@ -1059,7 +1059,15 @@ LuaJIT, and Lua 5.4.
 - `Oplock.acquire` starts the helper through `Process.hold`: inside Rex, `rex.exec.start` with
   `stdin = true` (the first output line arrives through the `stdout` callback while `h:wait(0.01)`
   polls); under LuaJIT and Lua 5.4, `io.popen(..., "w")` with the helper's output sent through a
-  FIFO, so the first line is read with a blocking read. The helper retries a non-blocking lock
+  FIFO, so the first line is read with a blocking read. Plain Lua can't mark the pipe
+  close-on-exec, so a child the owner starts later (`os.execute`) inherits its write end and
+  kept the helper, and the lock, after the owner exited (fourth review); and the FIFO open and
+  read ignored the timeout. Now the wrapper that runs the helper also starts a watchdog that
+  kills the helper and its descendants once the owner (the wrapper's parent) is gone, checked
+  every second, and a timer independent of the wrapper writes `timeout` into the FIFO (kept in a
+  private directory until the handshake is over) after the timeout, so a lost wrapper or a
+  helper that never answers can't block the caller; such a helper is killed. The acquisition is
+  acknowledged only after both the helper's `ok` and the wrapper's report that the watchdog runs. The helper retries a non-blocking lock
   for 50 ms (to ride over a `held()` probe), prints `busy` and exits 75 if it can't, or writes
   `<id> <pid>` into `.oplock` and prints `ok <pid>`.
 - The helper is found once per process by opening `flock`, `lockf`, and `perl` in the usual
@@ -1126,6 +1134,11 @@ LuaJIT, and Lua 5.4.
 - Between an `ensure()` and the change it guards there is still a gap of one call. It matters only
   if the helper is killed from outside in that gap and another operation starts and acts in it.
 - On a network filesystem the lock is only as good as that filesystem's `flock`.
+- Under plain Lua (tests, and `bin/` scripts run outside Rex), the lock can outlive an owner
+  that exited while a child holds the helper's input by up to the watchdog's one-second poll,
+  plus the time `kill -0` takes to notice; owner PID reuse within that second would keep it until
+  the reused process exits. Each acquisition starts a few more short processes there (the FIFO
+  setup, the timer, the watchdog), and the timer's `sleep` lingers up to the timeout.
 
 **Revisit if:** a supported platform has none of `flock`, `lockf`, and `perl`, or Rex's Lua gains
 a file-locking call.
