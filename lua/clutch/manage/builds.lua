@@ -175,6 +175,7 @@ end
 function M.record(plugin, commit, ok, err)
   M.load()
   M._attempted[plugin.name] = true
+  local before = M.records[plugin.name]
   M.records[plugin.name] = {
     commit = commit,
     build = M.fingerprint(plugin.build),
@@ -184,6 +185,8 @@ function M.record(plugin, commit, ok, err)
   }
   local sok, serr = M.save()
   if not sok then
+    -- Keep memory in step with the file, or a later save in this run would write this record.
+    M.records[plugin.name] = before
     return false, "Could not save the build record to " .. M.path() .. ": " .. tostring(serr)
   end
   return true, nil

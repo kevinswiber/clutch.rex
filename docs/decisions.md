@@ -350,6 +350,12 @@ still on disk and held the plugin back. `Builds.record` now returns whether it s
 `run_build` reports a failed save as a failed build ("The build succeeded, but could not save
 the build record ..."), so the run's result matches what the next load will do.
 
+Revisited a fourth time 2026-12-10 (external review): `Builds.record` changed the record in
+memory before saving, so after a failed save any later save in the same run (another plugin's
+build, `forget`, `adopt`) wrote the unsaved success after all. A failed save now puts the
+previous record (the pending one) back in memory. A pending record written by
+`finish_submodules` before it removes the submodule mark is covered by the same rule (see 21).
+
 **Trade-offs:**
 - A plugin that depends on a held-back plugin still loads without it (as with `cond = false`).
 - A `build` function fingerprints as `"function"`, so editing its body doesn't trigger a rebuild.
