@@ -125,8 +125,8 @@ queued operations instead of refusals.
 
 **Revisited (2026-12-10):** a lock whose owner died before writing `started` never expired, and
 two processes taking over the same stale lock could delete each other's fresh one. Takeover and
-release are now ownership-aware; see 14 and 24. A live owner writes a heartbeat, so an operation
-that runs longer than the stale threshold is no longer taken over (24).
+release are now ownership-aware; see 14 and 22. A live owner writes a heartbeat, so an operation
+that runs longer than the stale threshold is no longer taken over (22).
 
 ## 5. The lockfile records each plugin's URL
 
@@ -365,7 +365,7 @@ subprocess under Rex). **A hand-kept list, `Me.MODULES`, enforced by a test.**
 
 ## 14. The operation lock knows its owner
 
-**Status:** Revisited (2026-12-10), see 24
+**Status:** Revisited (2026-12-10), see 22
 
 **Goal:** A lock left by a process that died always expires, and no process ever deletes a lock
 that another live process holds.
@@ -383,7 +383,7 @@ one.
 - A `flock`-held file through a helper process. Rejected: the helper would have to outlive each
   `rex.exec` call, and `rex config check`/actions kill what they start.
 - A single second-level "takeover" lock (`mkdir .lock/takeover`). Rejected: it needs its own
-  staleness rule, and a contender dying mid-takeover blocks the lock for good. (24 uses a claim per
+  staleness rule, and a contender dying mid-takeover blocks the lock for good. (22 uses a claim per
   lock generation and per level instead, which avoids both.)
 - **A random token in `started`, and takeover by renaming the stale lock aside.**
 
@@ -435,7 +435,7 @@ Revisited 2026-12-10 (external review): approve and revoke ran outside the opera
 update and an approve or revoke could regenerate the loaders at once. One writer could prune the
 snapshot the other had just published, or publish loaders from an approval read before a revoke
 that had already returned. Loader write errors were ignored, and snapshots were pruned anyway.
-Now every writer holds the operation lock (24): `Shell.sync_loaders`, `approve`, and `revoke`
+Now every writer holds the operation lock (22): `Shell.sync_loaders`, `approve`, and `revoke`
 take it (re-entrantly, so install, update, clean, and restore, which already hold it, call
 them as before), and each does its trust change and its loader regeneration under one hold.
 Snapshots are pruned only after all three loaders were written; a failed write is reported
@@ -595,7 +595,7 @@ files but not their ignored ones.
 
 ## 20. A config reload with errors fails the run
 
-**Status:** Revisited (2026-12-10), see 25 · 3705a45
+**Status:** Revisited (2026-12-10), see 23 · 3705a45
 
 **Goal:** A background run reports whether its config reload worked, not only that it asked.
 
@@ -612,7 +612,7 @@ Revisited 2026-12-10 (external review): the status file was rewritten after the 
 its `id` is still this run's", but the check and the write were separate steps, and a newer run
 started by the reload could publish between them and then be overwritten by the older outcome.
 An interrupted reload also left a record that said the run had finished successfully. Each run
-now has its own status file, and a reload in flight is recorded as pending; see 25. A reply to
+now has its own status file, and a reload in flight is recorded as pending; see 23. A reply to
 `server.config_reload` without `generation` (the server always sends it, with `diagnostics`) no
 longer counts as a successful reload: it doesn't say whether the config loaded. Before, a missing
 reply body was treated as success.
@@ -658,7 +658,7 @@ submodules unless its build is held back.
 **Revisit if:** Plugins with submodules become common enough that a failed submodule step
 should hold the plugin back like a failed build.
 
-## 24. Lock removal claims the lock's generation first
+## 22. Lock removal claims the lock's generation first
 
 **Status:** Active (2026-12-10)
 
@@ -735,7 +735,7 @@ checked (an ABA problem), and putting a wrongly moved lock back can't be made at
 legitimately runs longer than the stale threshold without a heartbeat (a long build: add a
 heartbeat around it or a build timeout).
 
-## 25. Each background run has its own status file
+## 23. Each background run has its own status file
 
 **Status:** Active (2026-12-10)
 
@@ -779,7 +779,7 @@ during the reload call left a record saying it finished successfully.
 **Revisit if:** Users want a history view of past runs, or Rex adds a notification call for
 scripts.
 
-## 27. `strict_lockfile` rechecks a plugin's checkout before reading new modules
+## 24. `strict_lockfile` rechecks a plugin's checkout before reading new modules
 
 **Status:** Active (2026-12-10)
 

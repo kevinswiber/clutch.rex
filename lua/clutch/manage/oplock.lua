@@ -18,7 +18,7 @@
 -- Only the claim's holder renames `.lock` aside and deletes it, so nothing ever moves or
 -- deletes a lock it hasn't checked is the one it meant. A claim left by a process that died
 -- holding it is superseded by the next level `<n+1>` after `CLAIM_GRACE` seconds. See
--- docs/decisions.md (4, 14 and 24).
+-- docs/decisions.md (4, 14 and 22).
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Process = require("clutch.core.process")
