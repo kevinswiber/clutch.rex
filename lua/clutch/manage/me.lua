@@ -8,6 +8,7 @@
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
+local Oplock = require("clutch.manage.oplock")
 local Util = require("clutch.core.util")
 
 ---@class ClutchManageMe
@@ -177,6 +178,7 @@ function M.recover(entries)
   local recovered
   local live = M.live_dir()
   if not (Fs.exists(live) or Fs.is_symlink(live)) then
+    Oplock.ensure()
     local ok, err = os.rename(olds[1].path, live)
     if ok then
       recovered = live
@@ -188,6 +190,7 @@ function M.recover(entries)
     end
   end
   for _, old in ipairs(olds) do
+    Oplock.ensure()
     Fs.rm_rf(old.path)
   end
   return recovered

@@ -423,10 +423,14 @@ end
 ---@param keep table<string, boolean>
 local function prune_snapshots(keep)
   for _, entry in ipairs(Fs.list_dir(M.hooks_dir())) do
+    -- Fence each removal: if we lost the lock since the loaders were written, a new owner may
+    -- have published loaders that source snapshots outside our `keep` set.
     if entry.type == "file" and not keep[Util.norm(entry.path)] then
+      Oplock.ensure()
       os.remove(entry.path)
     elseif entry.type == "directory" and entry.name:sub(1, 5) == ".tmp-" then
       -- A temp directory left by a writer that died; writers hold the operation lock, as we do.
+      Oplock.ensure()
       Fs.rm_rf(entry.path)
     end
   end

@@ -19,6 +19,7 @@ package.path = root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;" .. pa
 package.path = root_dir .. "/tests/?.lua;" .. package.path
 
 local Fs = require("clutch.core.fs")
+local Process = require("clutch.core.process")
 local Shell = require("clutch.manage.shell")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
@@ -315,5 +316,49 @@ for _, step in ipairs({ "reserve", "write", "rename" }) do
     assert_eq(#st.changed, 0, "a failed write is not reported as a changed hook")
   end)
 end
+
+--- Kill the helper that holds the operation lock now, as if it were killed from outside.
+local function kill_holder()
+  local Oplock = require("clutch.manage.oplock")
+  local pid = (Fs.read_file(Oplock.path()) or ""):match("^%S+ (%d+)")
+  assert_true(pid, "the lock file names its holder")
+  local res = Process.exec({ "/bin/kill", "-KILL", pid }, { timeout = 5 })
+  assert_true(res and res.ok, Util.inspect(res))
+end
+
+T.test("an owner that lost the lock after publishing loaders doesn't prune the new owner's snapshots", function()
+  -- Review 4: A writes its loaders, then loses its helper and pauses. B takes the lock and
+  -- publishes loaders sourcing new snapshots. A resumes pruning with its obsolete keep set and
+  -- must stop before deleting anything B's loaders source.
+  local hooks = fixture("prune_after_loss")
+  assert_true(Shell.approve("shplug"))
+  for sh, path in pairs(hooks) do
+    Fs.write_file(path, "echo v2-" .. sh .. "\n")
+  end
+  local S2 = other_process()
+  local fired, b_ok, b_err = false, nil, nil
+  local unpatch = patch(Fs, "write_file", function(orig, path, content)
+    local ok, err = orig(path, content)
+    if not fired and path == Shell.loader_path("fish") then
+      fired = true
+      kill_holder()
+      for sh, hook in pairs(hooks) do
+        orig(hook, "echo v3-" .. sh .. "\n")
+      end
+      b_ok, b_err = S2.approve("shplug")
+    end
+    return ok, err
+  end)
+  local pok, perr = pcall(Shell.approve, "shplug")
+  unpatch()
+  assert_true(fired, "the race was staged")
+  assert_true(b_ok, "B approves while A is paused: " .. tostring(b_err))
+  assert_true(not pok and tostring(perr):find("lost the operation lock", 1, true), "A stops: " .. tostring(perr))
+  assert_eq(#sourced(), 3, "B's loaders source the v3 hooks")
+  assert_sourced_exist("after A resumed")
+  for _, path in ipairs(sourced()) do
+    assert_true((Fs.read_file(path) or ""):find("v3-", 1, true), "B's snapshot " .. path)
+  end
+end)
 
 T.finish()

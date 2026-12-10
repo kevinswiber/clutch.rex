@@ -190,6 +190,7 @@ local function sweep_staging()
   local entries = Fs.list_dir(Config.options.root)
   for _, entry in ipairs(entries) do
     if entry.type == "directory" and entry.name:sub(1, 9) == ".staging-" then
+      Oplock.ensure()
       Fs.rm_rf(entry.path)
     elseif
       entry.type == "directory"
@@ -197,6 +198,7 @@ local function sweep_staging()
     then
       -- The directory lock of earlier versions (`.lock`) and what its takeovers left behind
       -- (`.lock-new-*`, `.lock-dead-*`, `.lock-stale-*`). The lock is `.oplock` now.
+      Oplock.ensure()
       Fs.rm_rf(entry.path)
     end
   end
@@ -216,6 +218,7 @@ local function promote(from, to)
     Fs.rm_rf(from)
     return false, err
   end
+  Oplock.ensure()
   os.remove(to .. ".cloning")
   return true, nil
 end
@@ -1531,6 +1534,9 @@ function M.health()
       item.name,
       "shell hooks pending approval (" .. table.concat(item.shells, ", ") .. "); run Plugins: Shell Hooks"
     )
+  end
+  for _, item in ipairs(shell_st.errors or {}) do
+    record("error", item.name, "shell hook " .. item.rel .. " (" .. item.shell .. "): " .. item.error)
   end
 
   return {

@@ -1057,6 +1057,11 @@ LuaJIT, and Lua 5.4.
   records, the shell trust store, snapshots, and loaders, and when an operation re-enters a lock
   it holds. A new holder writes `.oplock` before it does anything else, so once another process
   can change anything, the old owner's next `ensure()` fails.
+  A step that changes several paths fences each one at its mutation site, not once before it
+  enumerates them (fourth review): pruning shell snapshots, the staging sweep, self-update
+  recovery (each removal and the rename back), clean, and promote's removal of an old install
+  marker. A former owner that paused between publishing loaders and pruning would otherwise
+  delete snapshots a new owner's loaders source.
 - Re-entrancy within one Lua state is kept (`sync` holds the lock across install, clean, update).
 - The staging sweep removes the directory lock of earlier versions (`.lock`, `.lock-new-*`,
   `.lock-dead-*`, `.lock-stale-*`), which nothing uses any more.
