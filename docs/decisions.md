@@ -916,6 +916,15 @@ recording its result. A run that is still "started" after `Job.CONFIRM_SECONDS` 
 record (the shell itself died) is shown as "not confirmed". This also narrows the "reload
 pending" trade-off above: a run killed during its reload now shows its exit code.
 
+**Revisited (2026-12-10, fourth review):** pruning counted every run directory against the 20,
+protecting only the latest run and the caller's, so 20 newer starts removed the log and exit
+record of an older run that was still going (a long `check`). The retention count now applies
+only to final runs: finished, with an exit record from the launcher, or an earlier version's
+status file. A run that isn't final is never counted and is removed only once abandoned: a
+reservation with no status after `CONFIRM_SECONDS` (60), or a run that hasn't finished after
+`ABANDON_SECONDS` (one day; its process died without its launcher recording an exit). Trade-off:
+up to 20 finished runs plus any number of unfinished ones younger than a day are kept.
+
 ## 24. `strict_lockfile` rechecks a plugin's checkout before reading new modules
 
 **Status:** Active (2026-12-10)

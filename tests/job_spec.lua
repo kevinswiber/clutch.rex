@@ -151,4 +151,57 @@ T.test("a run recorded by an earlier version is still read", function()
   assert_eq(Job.last().cmd, "sync")
 end)
 
+--- A run record `age` seconds old in state `state` (nil: a bare reservation), with an exit
+--- record when `exit` is set.
+local function fake_run(age, state, exit)
+  Fs.mkdir_p(Job.runs_dir())
+  local id = ("%d-%d-1"):format(os.time() - age, math.random(100000, 999999))
+  Fs.mkdir_p(Job.run_dir(id))
+  if state then
+    Job.write_run(id, { cmd = "check", state = state, started_at = os.time() - age })
+  end
+  if exit then
+    Fs.write_file(Job.exit_path(id), "0\n")
+  end
+  return id
+end
+
+T.test("pruning never removes a run that is still going, however many newer runs finish (review 4)", function()
+  setup("prune_running")
+  local running = fake_run(600, "running")
+  local started = fake_run(590, "started")
+  local finished = {}
+  for i = 1, Job.KEEP_RUNS + 5 do
+    finished[i] = fake_run(500 - i, "finished")
+  end
+  local latest = fake_run(0, "running")
+  Job.publish(latest)
+  Job.prune_runs(latest)
+  assert_true(Fs.is_dir(Job.run_dir(running)), "the older running check keeps its directory")
+  assert_true(Fs.is_dir(Job.run_dir(started)), "so does a run that hasn't reported in yet")
+  assert_true(Fs.is_dir(Job.run_dir(latest)))
+  local left = 0
+  for _, id in ipairs(finished) do
+    if Fs.is_dir(Job.run_dir(id)) then
+      left = left + 1
+    end
+  end
+  assert_eq(left, Job.KEEP_RUNS, "the retention count applies to finished runs")
+  assert_true(Fs.is_dir(Job.run_dir(finished[#finished])), "the newest finished runs are the ones kept")
+  assert_true(not Fs.is_dir(Job.run_dir(finished[1])), "the oldest finished run is removed")
+end)
+
+T.test("abandoned reservations and runs are pruned separately (review 4)", function()
+  setup("prune_abandoned")
+  local fresh_reservation = fake_run(5, nil)
+  local old_reservation = fake_run(Job.CONFIRM_SECONDS + 10, nil)
+  local dead = fake_run(Job.ABANDON_SECONDS + 10, "running")
+  local exited = fake_run(Job.ABANDON_SECONDS + 10, "running", true)
+  Job.prune_runs()
+  assert_true(Fs.is_dir(Job.run_dir(fresh_reservation)), "a reservation about to record its status is kept")
+  assert_true(not Fs.is_dir(Job.run_dir(old_reservation)), "a reservation that never recorded a status goes")
+  assert_true(not Fs.is_dir(Job.run_dir(dead)), "a run that never finished in a day is abandoned")
+  assert_true(Fs.is_dir(Job.run_dir(exited)), "a run with an exit record is final and within the limit")
+end)
+
 T.finish()

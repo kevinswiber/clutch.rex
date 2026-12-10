@@ -210,47 +210,71 @@ function M.last()
   return M.run(data.id)
 end
 
---- Remove all but the newest `KEEP_RUNS` runs (their directories, or the status files of runs
---- of earlier versions), never the latest run's or `keep`'s. Ids start with the time the run
---- started, so they sort by age.
+--- Seconds after which a run that never finished is abandoned and may be pruned: its process
+--- died without the launcher recording an exit (no background run takes this long).
+M.ABANDON_SECONDS = 24 * 3600
+
+--- Whether run `id`'s record is final: it finished, its launcher recorded an exit, or it is an
+--- earlier version's status file. Only final runs count against `KEEP_RUNS`.
+---@param id string
+---@param legacy boolean
+---@return boolean final
+---@return boolean recorded whether the run has a status file at all
+local function run_final(id, legacy)
+  if legacy then
+    return true, true
+  end
+  local data = read_json(M.run_path(id))
+  if data and data.state == "finished" then
+    return true, true
+  end
+  return Fs.fast_file_exists(M.exit_path(id)), data ~= nil
+end
+
+--- Prune run records. The newest `KEEP_RUNS` finished runs are kept (the latest run's and
+--- `keep`'s always), older finished runs are removed. A run that hasn't finished (it may still
+--- be running, e.g. a long `check`) is never counted or removed, unless it is abandoned: a
+--- reservation that never recorded a status after `CONFIRM_SECONDS`, or a run that hasn't
+--- finished after `ABANDON_SECONDS`. Ids start with the time the run was reserved, so they sort
+--- by age.
 ---@param keep? string
 function M.prune_runs(keep)
-  local runs = {}
+  local now = os.time()
+  local pointer = read_json(M.status_path())
+  local protect = { [tostring(keep)] = true, [tostring(pointer and pointer.id)] = true }
+  local final = {}
+  local kept = 0
   for _, entry in ipairs(Fs.list_dir(M.runs_dir())) do
-    local id
+    local id, legacy
     if entry.type == "directory" then
       id = entry.name
     elseif entry.type == "file" and entry.name:sub(-5) == ".json" then
-      id = entry.name:sub(1, -6)
+      id, legacy = entry.name:sub(1, -6), true
     end
     if id then
-      runs[#runs + 1] = { path = entry.path, id = id, time = tonumber(id:match("^(%d+)")) or 0 }
+      local time = tonumber(id:match("^(%d+)")) or 0
+      local done, recorded = run_final(id, legacy == true)
+      if protect[id] then
+        -- Kept; a finished one counts against the limit.
+        kept = kept + (done and 1 or 0)
+      elseif done then
+        final[#final + 1] = { path = entry.path, id = id, time = time }
+      elseif now - time > (recorded and M.ABANDON_SECONDS or M.CONFIRM_SECONDS) then
+        Fs.rm_rf(entry.path)
+      end
     end
   end
-  if #runs <= M.KEEP_RUNS then
-    return
-  end
-  local pointer = read_json(M.status_path())
-  local protect = { [tostring(keep)] = true, [tostring(pointer and pointer.id)] = true }
-  table.sort(runs, function(a, b)
+  table.sort(final, function(a, b)
     if a.time ~= b.time then
       return a.time > b.time
     end
     return a.id > b.id
   end)
-  local kept = 0
-  for _, r in ipairs(runs) do
-    if protect[r.id] then
+  for _, r in ipairs(final) do
+    if kept < M.KEEP_RUNS then
       kept = kept + 1
-    end
-  end
-  for _, r in ipairs(runs) do
-    if not protect[r.id] then
-      if kept < M.KEEP_RUNS then
-        kept = kept + 1
-      else
-        Fs.rm_rf(r.path)
-      end
+    else
+      Fs.rm_rf(r.path)
     end
   end
 end

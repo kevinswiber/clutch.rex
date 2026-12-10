@@ -281,17 +281,27 @@ T.test("a reload in flight shows as pending, not as a finished success", functio
   T.assert_eq(UI.job_lines(last)[#UI.job_lines(last)].title, "Reloaded the Rex config")
 end)
 
-T.test("old run records are pruned, and the latest is kept", function()
+T.test("old finished run records are pruned, and the latest is kept", function()
   local dir = Util.join(T.tmp, "prune_state")
   local Config = require("clutch.core.config")
   local saved = Config.options.state_dir
   Config.options.state_dir = dir
   local ok, err = pcall(function()
+    local ids = {}
     with_fake_start(function()
       for _ = 1, Job.KEEP_RUNS + 5 do
-        T.assert_true(Job.start("check").started)
+        local res = Job.start("check")
+        T.assert_true(res.started)
+        ids[#ids + 1] = res.id
       end
     end)
+    -- Faked starts never run, so they never finish: none of them may be pruned (review 4).
+    T.assert_eq(#Fs.list_dir(Job.runs_dir()), Job.KEEP_RUNS + 5, "unfinished runs are kept")
+    -- Once their launchers record exits they are final, and only the newest are kept.
+    for _, id in ipairs(ids) do
+      Fs.write_file(Job.exit_path(id), "0\n")
+    end
+    Job.prune_runs()
     T.assert_eq(#Fs.list_dir(Job.runs_dir()), Job.KEEP_RUNS, "only the newest runs are kept")
     T.assert_eq(Job.last().cmd, "check", "the latest run is still there")
   end)
