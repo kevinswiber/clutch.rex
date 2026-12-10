@@ -162,6 +162,87 @@ test("strict_lockfile refuses a drifted lazy plugin loaded through require()", f
   _G.__strict_mod_ran = nil
 end)
 
+--- An installed, locked plugin `name` with modules `<name>_main` and `<name>_main.extra`.
+local function strict_fixture(name, lazy)
+  local base = Util.join(tmp_root, name)
+  local work = Util.join(base, "remote")
+  local main = name .. "_main"
+  Fs.mkdir_p(Util.join(work, "lua", main))
+  Fs.write_file(Util.join(work, "lua", main, "init.lua"), "return { setup = function() end }\n")
+  Fs.write_file(Util.join(work, "lua", main, "extra.lua"), "return { v = 1 }\n")
+  TestGit.run(work, { "init", "-q", "-b", "main" })
+  TestGit.run(work, { "add", "-A" })
+  TestGit.run(work, { "commit", "-q", "-m", "init" })
+  local spec = { { url = "file://" .. work, name = name, main = main, lazy = lazy == true } }
+  clutch.setup(spec, options(base))
+  local inst = clutch.install()
+  assert_eq(#inst.installed, 1, Util.inspect(inst.failed))
+  local dir = Config.plugins[name].dir
+  local strict = options(base, { security = { strict_lockfile = true } })
+  local function load()
+    for k in pairs(package.loaded) do
+      if k == main or k:sub(1, #main + 1) == main .. "." then
+        package.loaded[k] = nil
+      end
+    end
+    clutch.setup(spec, strict)
+  end
+  return dir, load, main
+end
+
+test("strict_lockfile rechecks the checkout before reading new modules from an active plugin", function()
+  local dir, load, main = strict_fixture("active")
+  local extra = Util.join(dir, "lua", main, "extra.lua")
+
+  -- Clean: the plugin loads, and a module read later still works.
+  load()
+  assert_true(Config.plugins.active._.loaded ~= nil, "clean plugin loads")
+  assert_eq(require(main .. ".extra").v, 1)
+
+  -- A tracked module edited after the plugin loaded.
+  load()
+  assert_true(Config.plugins.active._.loaded ~= nil)
+  Fs.write_file(extra, "_G.__active_extra_ran = true\nreturn { v = 2 }\n")
+  local ok, err = pcall(require, main .. ".extra")
+  assert_true(not ok, "an edited module must not load")
+  assert_true(tostring(err):find("strict_lockfile", 1, true), tostring(err))
+  assert_eq(_G.__active_extra_ran, nil, "the edited module must not run")
+  assert_true(Config.plugins.active._.error ~= nil, "the plugin records the error")
+  TestGit.run(dir, { "checkout", "-q", "--", "." })
+
+  -- A module that isn't in the locked commit.
+  load()
+  Fs.write_file(Util.join(dir, "lua", main, "planted.lua"), "_G.__planted_ran = true\nreturn {}\n")
+  ok, err = pcall(require, main .. ".planted")
+  assert_true(not ok, "an untracked module must not load")
+  assert_eq(_G.__planted_ran, nil)
+  os.remove(Util.join(dir, "lua", main, "planted.lua"))
+
+  -- HEAD moved to another commit after the plugin loaded.
+  load()
+  Fs.write_file(extra, "_G.__active_extra_ran = true\nreturn { v = 3 }\n")
+  TestGit.run(dir, { "commit", "-q", "-am", "drift" })
+  ok, err = pcall(require, main .. ".extra")
+  assert_true(not ok, "a module from a moved HEAD must not load")
+  assert_true(tostring(err):find("strict_lockfile", 1, true), tostring(err))
+  assert_eq(_G.__active_extra_ran, nil)
+  TestGit.run(dir, { "reset", "-q", "--hard", "HEAD~1" })
+  load()
+  assert_eq(require(main .. ".extra").v, 1, "back on the locked commit")
+end)
+
+test("strict_lockfile treats a failed git status as unknown, not clean", function()
+  local dir, load = strict_fixture("nostatus", true)
+  Fs.write_file(Util.join(dir, ".git", "index"), "not an index")
+  load()
+  local ok, err = pcall(require, "nostatus_main")
+  assert_true(not ok, "require() must fail when the working tree can't be checked")
+  assert_true(tostring(err):find("strict_lockfile", 1, true), tostring(err))
+  assert_true(Config.plugins.nostatus._.loaded == nil)
+  clutch.load("nostatus")
+  assert_true(Config.plugins.nostatus._.loaded == nil, "clutch.load refuses it too")
+end)
+
 -- Shell loaders ----------------------------------------------------------------------
 
 local function shell_fixture(name, pkg_rel)

@@ -167,7 +167,7 @@ function M.sync_origin(plugin)
 end
 
 ---@param dir string
----@return {commit?: string, short_commit?: string, branch?: string, tag?: string, dirty: boolean, subject?: string, date?: string}?
+---@return {commit?: string, short_commit?: string, branch?: string, tag?: string, dirty?: boolean, subject?: string, date?: string}? `dirty` is nil when `git status` failed
 function M.info(dir)
   if not M.is_repo(dir) then
     return nil
@@ -197,6 +197,9 @@ function M.info(dir)
   local status = M.exec({ "status", "--porcelain", "--untracked-files=no" }, { cwd = dir, timeout = 5 })
   if status and status.ok then
     info.dirty = Util.trim(status.stdout) ~= ""
+  else
+    -- Unknown, not clean: callers that must fail closed check for nil.
+    info.dirty = nil
   end
 
   return info

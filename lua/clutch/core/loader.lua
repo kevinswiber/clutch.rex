@@ -60,12 +60,21 @@ function M.find_mod_file(dir, modname)
   return nil
 end
 
---- Verify lockfile integrity before loading when `security.strict_lockfile = true`.
+---@type boolean set once `M.startup` has run, i.e. the config load that verified plugins is over
+M._started = false
+
+---@return boolean
+local function strict_enabled()
+  return Config.options.security ~= nil and Config.options.security.strict_lockfile == true
+end
+
+--- Verify lockfile integrity before loading when `security.strict_lockfile = true`. On success,
+--- records the verified commit in `plugin._.lock_verified` for `check_module_read`.
 ---@param plugin table
 ---@return boolean ok
 ---@return string? err
 local function check_strict_lockfile_uncached(plugin)
-  if not (Config.options.security and Config.options.security.strict_lockfile) then
+  if not strict_enabled() then
     return true, nil
   end
   if plugin._.is_local or plugin.virtual or not plugin.dir then
@@ -85,10 +94,28 @@ local function check_strict_lockfile_uncached(plugin)
     return false,
       "strict_lockfile: plugin `" .. plugin.name .. "` HEAD (" .. info.commit:sub(1, 7) .. ") does not match lockfile (" .. locked.commit:sub(1, 7) .. ")"
   end
+  -- `git status` failing says nothing about the working tree: refuse rather than call it clean.
+  if info.dirty == nil then
+    return false, "strict_lockfile: could not check the working tree of plugin `" .. plugin.name .. "`"
+  end
   if info.dirty then
     return false, "strict_lockfile: plugin `" .. plugin.name .. "` has uncommitted modifications"
   end
+  plugin._.lock_verified = info.commit
   return true, nil
+end
+
+--- Remember a strict_lockfile rejection for the rest of this config load.
+---@param plugin table
+---@param err string
+---@return boolean ok always false
+---@return string err
+local function reject(plugin, err)
+  plugin._.lock_rejected = err
+  plugin._.lock_verified = nil
+  plugin._.error = err
+  Util.log("error", err)
+  return false, err
 end
 
 --- `check_strict_lockfile_uncached`, remembering a rejection (with the plugin's error) for the
@@ -102,11 +129,70 @@ local function check_strict_lockfile(plugin)
   end
   local ok, err = check_strict_lockfile_uncached(plugin)
   if not ok then
-    plugin._.lock_rejected = err
-    plugin._.error = err
-    Util.log("error", err)
+    return reject(plugin, err)
   end
   return ok, err
+end
+
+--- Under `strict_lockfile`, check a module file that an active (loaded or loading) plugin is about
+--- to read for the first time: its checkout may have changed since `check_strict_lockfile`.
+--- HEAD is compared with the verified commit on every such read (read from `.git`, no process).
+--- Once the config load is over, git also checks that one file: it must be tracked and match
+--- HEAD (not modified, untracked, or ignored). Reads during the config load that verified the
+--- plugin skip that git call. See docs/decisions.md.
+---@param plugin table
+---@param file string
+---@return boolean ok
+---@return string? err
+local function check_module_read(plugin, file)
+  if not strict_enabled() or plugin._.is_local or plugin.virtual or not plugin.dir then
+    return true, nil
+  end
+  if plugin._.lock_rejected then
+    return false, plugin._.lock_rejected
+  end
+  if not plugin._.lock_verified then
+    local ok, err = check_strict_lockfile(plugin)
+    if not ok then
+      return false, err
+    end
+  end
+  local verified = plugin._.lock_verified
+  local Git = require("clutch.manage.git")
+  local head = Git.head_commit(plugin.dir)
+  if head == nil then
+    -- A ref layout `head_commit` doesn't read: ask git.
+    local res = Git.exec({ "rev-parse", "--verify", "-q", "HEAD" }, { cwd = plugin.dir, timeout = 5 })
+    head = res and res.ok and Util.trim(res.stdout) or nil
+  end
+  if head ~= verified then
+    return reject(
+      plugin,
+      ("strict_lockfile: plugin `%s` moved from %s to %s after it was verified"):format(
+        plugin.name,
+        tostring(verified):sub(1, 7),
+        tostring(head):sub(1, 7)
+      )
+    )
+  end
+  if M._started and not M._loading[plugin.name] then
+    local prefix = plugin.dir .. "/"
+    if file:sub(1, #prefix) ~= prefix then
+      return reject(plugin, "strict_lockfile: " .. file .. " is outside plugin `" .. plugin.name .. "`")
+    end
+    local rel = file:sub(#prefix + 1)
+    local res = Git.exec(
+      { "status", "--porcelain", "--untracked-files=all", "--ignored", "--", ":(literal)" .. rel },
+      { cwd = plugin.dir, timeout = 5 }
+    )
+    if not res or not res.ok then
+      return reject(plugin, "strict_lockfile: could not check " .. rel .. " in plugin `" .. plugin.name .. "`")
+    end
+    if Util.trim(res.stdout) ~= "" then
+      return reject(plugin, "strict_lockfile: " .. rel .. " in plugin `" .. plugin.name .. "` differs from the locked commit")
+    end
+  end
+  return true, nil
 end
 
 --- Custom Lua 5.1 package.loaders entry.
@@ -123,6 +209,10 @@ function M.package_loader(modname)
     if plugin.dir and not plugin.virtual and (plugin._.loaded or M._loading[plugin.name]) then
       local file = M.find_mod_file(plugin.dir, modname)
       if file then
+        local ok_lock, lock_err = check_module_read(plugin, file)
+        if not ok_lock then
+          return "\n\t[clutch] " .. lock_err
+        end
         M._mod_owners[modname] = plugin.name
         local chunk, err = loadfile(file)
         if not chunk then
@@ -510,6 +600,8 @@ function M.startup()
       M.load(plugin, { start = "start" })
     end
   end
+
+  M._started = true
 end
 
 --- Deactivate a plugin and clear its loaded Lua modules from `package.loaded`.
@@ -567,6 +659,7 @@ function M.reload(plugin)
 end
 
 function M.reset()
+  M._started = false
   M._loading = {}
   M._mod_owners = {}
   M._roots = {}

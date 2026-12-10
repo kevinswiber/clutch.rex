@@ -550,3 +550,42 @@ only in its own output and log.
 
 **Revisit if:** Rex gives scripts a way to tell plugin-caused diagnostics from others, or a
 notification call to report reload failures directly.
+
+## 27. `strict_lockfile` rechecks a plugin's checkout before reading new modules
+
+**Status:** Active (2026-12-10)
+
+**Goal:** Under `security.strict_lockfile`, no module is read from a checkout that differs from
+the locked commit, including modules an already-loaded plugin first requires later.
+
+**What we found:** Loading a plugin (startup, `clutch.load`, or a lazy `require()`) ran the full
+check once. After that, `package_loader` read any further module of an active plugin without
+looking at the checkout, so a checkout that drifted after the plugin loaded was trusted. And
+`Git.info` reported a failed `git status` as `dirty = false`, so a tree git couldn't read passed
+as clean.
+
+**Options considered:**
+- The full check (`Git.info`: two git processes, about 24 ms inside Rex) on every fresh module
+  read. Rejected: a plugin requiring ten modules during startup would add a quarter second to a
+  config load capped at five.
+- Cache the full check per plugin until "the checkout changes". Only HEAD can be read without a
+  process; edits to the working tree can't be detected without asking git.
+- **HEAD on every fresh read, plus git for that one file once the config load is over.**
+
+**Decision:** The full check records the commit it verified. Every fresh module read from an
+active plugin compares HEAD, read from `.git` without a process (about 0.08 ms in Rex), with that
+commit; a mismatch rejects the plugin for the rest of the load. After `startup` has finished, a
+fresh read also runs `git status --porcelain --untracked-files=all --ignored -- <file>` (about
+11 ms in Rex): the file must be tracked and unmodified, so an untracked or ignored module planted
+in the checkout is refused too. Reads while the config load is still running skip that call. A
+failed `git status`, in the full check or the per-file one, rejects the plugin: `Git.info` now
+returns `dirty = nil` when it can't tell.
+
+**Trade-offs:** During the config load that verified a plugin (at most five seconds), an edit to a
+tracked file that leaves HEAD alone, or a new untracked module, is not caught for modules first read
+in that window. The full check still ignores untracked files (`--untracked-files=no`), so one
+planted before the plugin loads can be read during the config load. Each module read for the
+first time after the config load costs one git process.
+
+**Revisit if:** Rex exposes file metadata (mtime) to Lua, which would let the working tree check be
+cached until something changes, or users report the per-module cost after startup.
