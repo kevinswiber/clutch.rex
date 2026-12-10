@@ -286,6 +286,9 @@ local function notes(item)
   if item.discarded then
     list[#list + 1] = "discarded local changes"
   end
+  if item.discard_incomplete then
+    list[#list + 1] = "files partly changed, held back until a run with force=true finishes"
+  end
   if item.submodules then
     list[#list + 1] = "submodules set up"
   end

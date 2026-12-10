@@ -19,18 +19,10 @@ local TestGit = require("helpers.git")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
 local T = require("helpers.build").new("force")
+local F = require("helpers.force").new(T)
+local installed, patched, private_index, assert_recovers = F.installed, F.patched, F.private_index, F.assert_recovers
 
 io.stderr:write("Running clutch.rex force tests in " .. _VERSION .. "...\n")
-
---- Install a fresh plugin `name` and return its repo, dir, and main file.
-local function installed(name)
-  local repo = T.make_repo(name, name)
-  local opts = T.options(Util.join(T.tmp, name))
-  T.load({ { url = repo.url, name = name, opts = {} } }, opts, { name })
-  T.assert_eq(#clutch.install().failed, 0)
-  local dir = Config.plugins[name].dir
-  return repo, dir, Util.join(dir, "lua", name, "init.lua")
-end
 
 T.test("a same-commit forced restore keeps a local copy left untracked by a staged deletion", function()
   local _, dir, file = installed("sd")
@@ -87,17 +79,6 @@ T.test("an update never overwrites an ignored file the target starts tracking", 
   T.assert_eq(Fs.read_file(Util.join(dir, "x.log")), "upstream\n")
 end)
 
---- Run `body` with `tbl[key]` replaced by `fn(original)`, restoring it whatever happens.
-local function patched(tbl, key, fn, body)
-  local original = tbl[key]
-  tbl[key] = fn(original)
-  local ok, err = pcall(body)
-  tbl[key] = original
-  if not ok then
-    error(err, 0)
-  end
-end
-
 --- A plugin with a local edit to its main file and an upstream commit that changes another file
 --- and adds a new one.
 local function edited_behind(name)
@@ -107,29 +88,6 @@ local function edited_behind(name)
   local target = repo.commit("lua/" .. name .. "/new.lua", "return 'new'\n")
   Fs.write_file(file, "return 'edit'\n")
   return dir, file, before, target
-end
-
---- After an interrupted forced update: held back, then a second forced update finishes the job.
-local function assert_recovers(dir, before, target, name)
-  local plugin = Config.plugins[name]
-  T.assert_eq(Git.head_commit(dir), before, "HEAD didn't move")
-  T.assert_eq(Git.incomplete_reason(plugin), Git.DISCARD_INCOMPLETE, "held back")
-  local res = clutch.update()
-  T.assert_eq(#res.failed, 1, "an update without force doesn't finish it: " .. Util.inspect(res))
-  T.assert_eq(Git.incomplete_reason(plugin), Git.DISCARD_INCOMPLETE, "still held back")
-  res = clutch.update({ force = true })
-  T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
-  T.assert_eq(Git.head_commit(dir), target)
-  T.assert_eq(Util.trim(TestGit.run(dir, { "status", "--porcelain", "--untracked-files=all" })), "")
-  T.assert_eq(Git.incomplete_reason(plugin), nil, "no longer held back")
-  T.assert_true(not Fs.exists(Util.join(dir, ".git", Git.DISCARD_RECORD)), "record removed")
-  -- The edit is still in the discard ref's history.
-  local kept = false
-  for sha in TestGit.run(dir, { "log", "-g", "--format=%H", Git.DISCARDED_REF }):gmatch("%x+") do
-    local ok, content = pcall(TestGit.run, dir, { "show", sha .. ":lua/" .. name .. "/init.lua" })
-    kept = kept or (ok and content == "return 'edit'")
-  end
-  T.assert_true(kept, "edit kept in " .. Git.DISCARDED_REF)
 end
 
 T.test("a forced update changes nothing while the repo's index is locked", function()
@@ -153,10 +111,9 @@ end)
 
 T.test("a forced update that can't publish its index is held back and finished by the next one", function()
   local dir, _, before, target = edited_behind("ip")
-  local private_index = Util.join(dir, ".git", Git.DISCARD_DIR, "index")
   patched(os, "rename", function(rename)
     return function(from, to)
-      if from == private_index then
+      if private_index(dir, from) then
         return nil, "injected failure"
       end
       return rename(from, to)
@@ -174,7 +131,6 @@ end)
 T.test("a forced update that loses the operation lock before publishing its index stops there", function()
   local Oplock = require("clutch.manage.oplock")
   local dir, _, before, target = edited_behind("io")
-  local private_index = Util.join(dir, ".git", Git.DISCARD_DIR, "index")
   local lost, published = false, false
   patched(Git, "exec", function(exec)
     return function(args, opts)
@@ -196,7 +152,7 @@ T.test("a forced update that loses the operation lock before publishing its inde
     end, function()
       patched(os, "rename", function(rename)
         return function(from, to)
-          published = published or from == private_index
+          published = published or private_index(dir, from)
           return rename(from, to)
         end
       end, function()

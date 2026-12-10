@@ -712,11 +712,11 @@ recovery ref also lost what was staged when it differed from the working tree. N
   the files agree: after the caller's checkout moves HEAD, or at the end of a same-commit
   discard. A checkout git refuses writes nothing, so after a refusal the record is removed
   again, unless `git diff` or the files at the target's new paths show the checkout got
-  partway.
+  partway (that test was wrong; see the fourth revisit).
 - The next forced run takes back what the interrupted one wrote: a file at a path a recorded
   target adds that has exactly that target's content (`hash-object`) is tracked again before
   the snapshot, so the checkout may replace it. A file with any other content is still
-  untracked, and git still protects it.
+  untracked, and git still protects it. (Too broad: see the fourth revisit.)
 - The saved commit has what was staged (a `write-tree` of the index before anything is
   unstaged) as its second parent, as `git stash` does.
 
@@ -728,17 +728,111 @@ edits and refuses for untracked and ignored ones. We also considered rolling bac
 instead of rolling forward on failure, but a rollback is one more checkout that can fail the
 same way; the record lets any later forced run finish from wherever the last one stopped.
 
-**Trade-offs:** A forced discard runs about ten git commands (plus `ln`) per plugin with local
-changes; a failed checkout runs three more to see whether anything changed. Submodule working
-trees aren't checked; `submodule update` protects their untracked files but not their ignored
-ones. A plugin whose `.git` is a file (a linked worktree) can't be forced. A run killed while
-holding the index lock leaves `.git/index.lock` behind, as a killed git command does; git and
-clutch.rex then refuse until it is removed. After an interrupted run, `refs/clutch/discarded`
-points at the second run's snapshot, which may hold half-updated files; the user's edits are
-in its reflog. Recovery adopts a file the user created after the crash only when it is
-identical to the target's, so nothing is lost, but a tracked file edited after the crash is
-discarded with the rest (it is in the snapshot). A plugin held back by an unfinished discard
-stays held back until a run with `force=true`.
+Revisited a fourth time 2026-12-10 (external review): five more holes, each reproduced.
+A checkout git refused was taken for a partial one when an untracked file at a new path
+happened to match the target, so the record stayed, and after upstream dropped the path the
+next forced run took the user's file back and deleted it. A non-forced update ran over an
+unfinished discard (the tree looked clean) and removed the record, leaving the interrupted
+run's file untracked; and `Git.checkout` dropped the discard's "files changed", so the run
+skipped the reload that holds the plugin back. A failed snapshot of what was staged (or a
+failed `write-tree`) was ignored, so the staged version was missing from the recovery ref.
+An error raised by `Oplock.ensure` (the operation lock lost) inside the locked section left
+`.git/index.lock` and the private directory behind, and a competing run removed the fixed
+private directory before taking the lock. Recovery recognized only regular files, so an
+interrupted checkout that added a symlink could never be finished.
+
+Before patching we wrote down what the transaction must hold at every step and checked the
+code against it.
+
+*What is at stake:* the user's tracked edits (working tree and index, including what was
+staged), their untracked and ignored files (including files staged as new, which become
+untracked), and a merge in progress.
+
+*Invariants:*
+1. **Snapshot first.** No file and not the index changes until both the working-tree
+   snapshot and the staged snapshot (its second parent) are commits and
+   `refs/clutch/discarded` points at them, with a reflog entry. If either fails, nothing
+   changes. An index with unmerged entries has no staged tree, so a forced discard refuses
+   it ("unresolved conflicts", nothing changed) rather than throw the merge away.
+2. **Untracked files are never touched.** No forced run, and no later recovery, removes or
+   overwrites a file that was untracked or ignored before the run. Git refuses a checkout
+   with one in the way. Recovery may track a file again only at a path the record lists as
+   one an earlier checkout could create from nothing (nothing untracked or ignored at or
+   below it just before that checkout), and only while it holds exactly the recorded blob
+   of the recorded kind (a symlink's blob is its target). Whatever it takes back goes into
+   the new snapshot before anything changes.
+3. **Journal before change.** The record (`.git/clutch-discard-record`, written by rename)
+   lists every target, every snapshot, and each path a checkout could create from nothing
+   (`new <mode> <blob> <hex path>`), and is on disk before the private checkout starts. It
+   accumulates across interrupted runs. It goes away only when HEAD, index, and files agree
+   (after the real checkout moves HEAD, or at the end of a same-commit discard), or when
+   git refused the checkout and nothing changed; then the previous record, if any, is put
+   back byte for byte. "Nothing changed" means: the files match the private index, the
+   private index still matches the snapshot (a checkout stopped after writing its index
+   fails this), and none of the paths it could create from nothing exists.
+4. **Held back while unfinished.** While the record exists the plugin isn't loaded or built,
+   and only a forced update or restore touches the checkout: without `force`, update and
+   restore (and `Git.checkout`) fail with "run it again with force=true" before the
+   clean-tree and same-commit checks. A forced run that fails after files may have changed
+   returns `changed` (`Git.checkout`'s fourth result), and update and restore report the
+   plugin as changed ("files partly changed") as well as failed, so the background run
+   reloads and the hold-back takes effect.
+5. **The index lock is ours alone.** `.git/index.lock` is created exclusively (`ln` of a file
+   holding a per-run token) before the index is copied, and held until the new index is
+   renamed in through it. Each run works in its own private directory
+   (`.git/clutch-discard-<token>`). The whole locked section runs under `pcall`: on any
+   return or error the lock is removed only while it still holds this run's token (or this
+   run's new index), the run's own directory is removed, and the error is raised again.
+   Only a run that holds the lock sweeps directories other runs left behind.
+
+*Crash points (what the next run sees and may do):*
+- Before the lock: nothing changed.
+- Lock taken, before the record: only a stale `index.lock` if the process was killed (git
+  and clutch.rex refuse until it is removed); after an error, nothing.
+- Record written, checkout not started or refused by git: a refusal restores the record; a
+  kill leaves it, and the next forced run finds none of the recorded paths (or only files
+  it may take back by 2) and proceeds.
+- Checkout partway or finished, index not published: HEAD and the real index are old, the
+  files a mix. The next forced run stages every tracked change (the partial writes; the
+  user's own versions are in the previous snapshot, in the reflog), takes back recorded
+  paths that still hold what was written, snapshots, and checks out its target, which may
+  be a newer one: everything the earlier run wrote is now tracked, so git replaces or
+  removes it as the new target says, and paths the new target adds are recorded afresh.
+  Modified, deleted, and file-to-directory (or back) paths need nothing more: they were
+  tracked in the snapshot, and git's own rules apply to them on retry.
+- Index published, HEAD not moved: the tree is dirty against HEAD, so the next forced run
+  discards again (the snapshot is the target's state) and moves HEAD.
+- HEAD moved, record not removed: held back until a forced run's same-commit discard
+  removes it.
+
+Each step of `Git.discard_changes` was checked against these, and tests cover the review's
+cases (a refused checkout with a matching untracked file or symlink, then upstream dropping
+the path; a non-forced update and restore over an unfinished discard; a failed staged
+snapshot, a failed first `write-tree`, and a real merge conflict; a lost operation lock with
+our lock and with someone else's; another run's private directory) and a crash before the
+index is published for an added file, an added symlink, a modified and a deleted file, file
+to directory and back, a checkout killed after writing its index, and retries after
+upstream moved on (`tests/force_txn_spec.lua`, `tests/force_recovery_spec.lua`,
+`tests/force_recovery_paths_spec.lua`).
+
+**Trade-offs:** A forced discard runs about a dozen git commands (plus `ln` and a `find` to
+sweep) per plugin with local changes; a failed checkout runs three more to see whether
+anything changed, and a recovery up to four more. Submodule working trees aren't checked;
+`submodule update` protects their untracked files but not their ignored ones. A plugin whose
+`.git` is a file (a linked worktree) can't be forced. A run killed while holding the index
+lock leaves `.git/index.lock` behind, as a killed git command does; git and clutch.rex then
+refuse until it is removed. An operation that loses the operation lock mid-discard raises,
+as every other step does; the plugin stays held back if files may have changed. After an
+interrupted run, `refs/clutch/discarded` points at the later run's snapshot, which may hold
+half-updated files; the user's edits are in its reflog. Recovery takes back a file the user
+put at a recorded path after the crash only when it is identical to what the checkout would
+have written; it is then in the snapshot (and so recoverable) but may be removed if the new
+target drops the path. A tracked file edited after the crash is discarded with the rest (it
+is in the snapshot). With `core.symlinks=false` a symlink is checked out as a plain file,
+which recovery doesn't take back (the kind differs), so that plugin stays held back until
+the file is removed. A record written before this change has no `new` lines, so its
+recovery takes nothing back and reports the files in the way. A plugin held back by an
+unfinished discard stays held back until a run with `force=true`.
 
 **Revisit if:** Users lose work to this, e.g. want edits stashed instead of discarded, or git
 grows a way to discard tracked changes that refuses to touch untracked files.
@@ -834,6 +928,15 @@ load admitted the plugin. Now:
   record; when that fails, the mark stays and the plugin fails.
 - Removing the mark is part of success: when `os.remove` fails and the mark is still there,
   `update_submodules` fails instead of reporting the plugin set up.
+
+Revisited a third time 2026-12-10 (external review of the forced discard, see 19): a forced
+checkout whose discard failed after it started changing files returned only the error, so the
+run reported no change and skipped the reload. `Git.checkout` now returns a fourth result,
+`changed`, independent of `moved` (HEAD moved): update and restore report such a plugin as
+updated or restored ("files partly changed") as well as failed. The mark the checkout wrote
+stays then (it is removed only when nothing changed), as does the discard record, which is
+what holds the plugin back. When the discard raises (the operation lock was lost), the mark is
+removed only if no discard record is on disk, that is, when no file can have changed.
 
 **Trade-offs:** A plugin whose `.git` is a file (a linked worktree) gets no mark, so a retry
 there doesn't finish its submodules and the plugin isn't held back. A run that dies after
