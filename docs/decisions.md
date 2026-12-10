@@ -789,6 +789,20 @@ that step left no mark, and a mark that couldn't be written was ignored. Now:
   there are no submodules, or when git refuses the checkout and the mark is the one it wrote.
   When the mark can't be written, the checkout doesn't happen and the plugin fails.
 
+Revisited again 2026-12-10 (external review): two gaps let a plugin load while marked. The
+loader read `plugin._.held_back` from the config load only, so a lazy plugin whose checkout a
+run started changing afterwards still loaded on `require()` or a trigger. And when a retry at
+the same commit set up the submodules, the mark was removed before the build was recorded as
+pending, so a failed pending write left the old success record in charge and the next config
+load admitted the plugin. Now:
+- Every activation (`Loader.load` and the `require` hook, once it finds a module in the plugin)
+  also reads the mark and the forced-discard record (`Loader.held_back_now`, at most a few file
+  opens, no process) and holds the plugin back from then on when either is there.
+- Before a retry removes the mark of a plugin with a `build`, it writes the pending build
+  record; when that fails, the mark stays and the plugin fails.
+- Removing the mark is part of success: when `os.remove` fails and the mark is still there,
+  `update_submodules` fails instead of reporting the plugin set up.
+
 **Trade-offs:** A plugin whose `.git` is a file (a linked worktree) gets no mark, so a retry
 there doesn't finish its submodules and the plugin isn't held back. A run that dies after
 writing the mark holds the plugin back even if HEAD never moved, until an update or restore

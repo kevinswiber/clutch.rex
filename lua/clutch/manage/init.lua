@@ -412,7 +412,15 @@ local function finish_submodules(plugin, summary)
   if not Git.submodules_incomplete(plugin) then
     return nil
   end
-  local ok, err = Git.update_submodules(plugin)
+  local ok, err = true, nil
+  if plugin.build and not Builds.exempt(plugin) then
+    -- The build must run once the mark is gone: record that first, so an older success record
+    -- for this commit can't let the plugin load if this run stops in between.
+    ok, err = Builds.pending(plugin, Git.head_commit(plugin.dir))
+  end
+  if ok then
+    ok, err = Git.update_submodules(plugin)
+  end
   if not ok then
     summary.failed[#summary.failed + 1] = { name = plugin.name, error = err or "git submodule update failed" }
     return false

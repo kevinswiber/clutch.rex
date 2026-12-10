@@ -1128,7 +1128,7 @@ end
 --- has any and `submodules` isn't false. The mark in `.git` (`M.SUBMODULE_MARK`) is written
 --- first, if it isn't there yet, and removed only when this succeeds, so an update or restore
 --- that finds HEAD already at its target still finishes the job. A mark that can't be written
---- fails this before anything runs.
+--- fails this before anything runs, and one that can't be removed fails it after.
 ---@param plugin table
 ---@return boolean ok
 ---@return string? err
@@ -1140,7 +1140,7 @@ function M.update_submodules(plugin)
   local mark = submodule_mark(dir)
   if plugin.submodules == false or not Fs.fast_file_exists(Util.join(dir, ".gitmodules")) then
     if mark then
-      os.remove(mark)
+      return remove_file(mark)
     end
     return true, nil
   end
@@ -1155,7 +1155,8 @@ function M.update_submodules(plugin)
     return false, err or (res and Util.trim(res.stderr)) or "git submodule update failed"
   end
   if mark then
-    os.remove(mark)
+    -- A mark that stays holds the plugin back, so this hasn't finished until it is gone.
+    return remove_file(mark)
   end
   return true, nil
 end
