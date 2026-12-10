@@ -311,6 +311,8 @@ Approve hooks in **Plugins: Shell Hooks** after an install or update brings them
 
 An approved hook isn't sourced from the plugin's checkout. When clutch.rex writes the loaders, it copies each approved hook to `~/.local/share/rex/clutch/shell/hooks/<sha256>.<shell>`, checks the copy's SHA-256 against your approval, and sources the copy, so the loader runs exactly the bytes you approved even if the hook file is edited afterwards. A hook that changed since approval is left out until you approve it again. Hooks enabled with `shell = true` aren't pinned to a hash and are sourced from the plugin directly.
 
+Approving, revoking, and regenerating the loaders hold the same lock as install and update (see "One operation at a time" under [Security](#security)), so they never interleave with an operation that is writing the loaders. While an operation runs, they fail with "another clutch.rex operation is running"; try again when it finishes. If a loader can't be written, the approval or revocation is reported as failed and the previous snapshots are kept for the loaders that still use them.
+
 ## Security
 
 - **`clutch.lua` sandboxing:** Plugin self-metadata runs in an empty Lua sandbox (no globals, no bytecode) with an explicit allowlist (`name`, `main`, `dependencies`, `opts`, `shell`). Plugins cannot inject `build`, `init`, `config`, `settings`, `keys`, or `actions`. The same rules apply to every dependency it declares, at any depth: those specs are filtered by the same allowlist, never override your own spec for the same plugin, and can't configure clutch.rex itself.

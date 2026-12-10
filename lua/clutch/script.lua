@@ -249,6 +249,9 @@ local function add_shell(lines, res)
   if #names > 0 then
     add(lines, "shell", "hooks need approval: " .. table.concat(names, ", ") .. " (Plugins: Shell Hooks)")
   end
+  if res.shell_error then
+    add(lines, "shell", "loaders not updated: " .. tostring(res.shell_error))
+  end
 end
 
 local formatters = {}

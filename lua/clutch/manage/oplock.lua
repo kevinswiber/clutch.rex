@@ -360,7 +360,14 @@ function M.release()
   Util.log("warn", ("Could not release clutch.rex lock %s: another process is removing it"):format(dir))
 end
 
---- Run `fn` while holding the lock. If the lock is busy, returns `on_busy(err)` instead.
+local unpack = table.unpack or unpack
+
+local function pack(...)
+  return { n = select("#", ...), ... }
+end
+
+--- Run `fn` while holding the lock and return everything it returns. If the lock is busy,
+--- returns `on_busy(err)` instead.
 ---@generic T
 ---@param fn fun(): T
 ---@param on_busy fun(err: string): T
@@ -370,12 +377,12 @@ function M.with_lock(fn, on_busy)
   if not ok then
     return on_busy(err or "lock busy")
   end
-  local pok, result = pcall(fn)
+  local res = pack(pcall(fn))
   M.release()
-  if not pok then
-    error(result, 0)
+  if not res[1] then
+    error(res[2], 0)
   end
-  return result
+  return unpack(res, 2, res.n)
 end
 
 return M

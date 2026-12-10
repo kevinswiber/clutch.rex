@@ -354,6 +354,7 @@ local function install_unlocked(opts)
   local shell_st = Shell.sync_loaders()
   summary.shell_pending = shell_st.pending
   summary.shell_changed = shell_st.changed
+  summary.shell_error = shell_st.error
   return summary
 end
 
@@ -628,6 +629,7 @@ local function update_unlocked(opts)
   local shell_st = Shell.sync_loaders()
   summary.shell_pending = shell_st.pending
   summary.shell_changed = shell_st.changed
+  summary.shell_error = shell_st.error
   return summary
 end
 
@@ -833,6 +835,7 @@ local function restore_unlocked(opts)
   local shell_st = Shell.sync_loaders()
   summary.shell_pending = shell_st.pending
   summary.shell_changed = shell_st.changed
+  summary.shell_error = shell_st.error
   return summary
 end
 

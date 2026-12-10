@@ -395,7 +395,7 @@ stuck locks.
 
 ## 15. Shell loaders source snapshots of approved hooks
 
-**Status:** Active (2026-12-10)
+**Status:** Revisited (2026-12-10)
 
 **Goal:** An approved shell hook runs with exactly the bytes the user approved.
 
@@ -417,6 +417,18 @@ Snapshots no loader uses are deleted. `shell` is a reserved plugin name, so no p
 reach that directory. Hook paths with control characters are refused, and loader comment labels
 are percent-encoded so nothing from plugin metadata can start a new line in a loader.
 
+Revisited 2026-12-10 (external review): approve and revoke ran outside the operation lock, so an
+update and an approve or revoke could regenerate the loaders at once. One writer could prune the
+snapshot the other had just published, or publish loaders from an approval read before a revoke
+that had already returned. Loader write errors were ignored, and snapshots were pruned anyway.
+Now every writer holds the operation lock (24): `Shell.sync_loaders`, `approve`, and `revoke`
+take it (re-entrantly, so install, update, clean, and restore, which already hold it, call
+them as before), and each does its trust change and its loader regeneration under one hold.
+Snapshots are pruned only after all three loaders were written; a failed write is reported
+(`approve`/`revoke` return an error, operations show "loaders not updated") and the earlier
+snapshots stay. A snapshot's temp copy is written inside a directory reserved with `mkdir`, so a
+writer never writes into a temp path it didn't create; leftovers are removed by the next prune.
+
 **Trade-offs:**
 - Inside a hook, `$0`, `${BASH_SOURCE[0]}`, and `status filename` name the copy, so a hook can't
   find sibling files next to itself (documented for plugin authors).
@@ -424,6 +436,9 @@ are percent-encoded so nothing from plugin metadata can start a new line in a lo
   directory; the user opted into whatever the plugin ships.
 - Anyone who can write to `<root>/shell/` can still change what runs, as they could edit the
   loaders before.
+- Approve and revoke fail while any operation (a background sync, say) runs, instead of waiting.
+  A revoke must not return before the loaders stop sourcing the hook, and only the lock holder
+  can guarantee that.
 
 **Revisit if:** Plugin authors need hooks that locate their own files (then export the plugin
 directory to the hook), or users want `shell = true` hooks pinned too.

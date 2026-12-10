@@ -439,9 +439,13 @@ function M.show_shell()
           },
         }, false)
       elseif act == "revoke" then
-        Manage.shell_revoke(name)
+        local ok, err = Manage.shell_revoke(name)
         M.show_report("Shell Hooks: " .. name, {
-          { title = "Revoked shell hook approval", subtitle = "Updated " .. st.loader_dir .. "/init.*", icon = "checkmark.circle" },
+          {
+            title = ok and "Revoked shell hook approval" or "Failed to revoke",
+            subtitle = ok and ("Updated " .. st.loader_dir .. "/init.*") or err,
+            icon = ok and "checkmark.circle" or "exclamationmark.triangle",
+          },
         }, false)
       end
     end
