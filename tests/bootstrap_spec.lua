@@ -219,6 +219,17 @@ do
   put("clutch_me", Config.me)
   put("readme_installed", state().installed == true)
   put("readme_loaded", state().loaded ~= nil)
+  -- The README snippet doesn't install at config load; do what the quick start says next
+  -- (`rex do clutch_sync reload=true`): install, then run setup again.
+  if not state().installed then
+    local clutch = require("clutch")
+    local res = clutch.install()
+    put("install_installed", #(res.installed or {}))
+    for _, f in ipairs(res.failed or {}) do
+      put("install_failed", tostring(f.name) .. ": " .. tostring(f.error))
+    end
+    clutch.setup({ { import = "plugins" } })
+  end
   put("installed", state().installed == true)
   put("loaded", state().loaded ~= nil)
   put("load_error", state().error or "")
@@ -362,8 +373,8 @@ local function scenario_local(mode)
   )
   assert_eq(Util.norm(r1.clutch_me), Util.norm(sb.clutchpath), "clutch must be loaded from the cloned copy")
 
-  assert_eq(r1.readme_installed, "true", "the README snippet alone should install the plugin on first start")
-  assert_eq(r1.readme_loaded, "true", "the README snippet alone should load the plugin on first start")
+  assert_eq(r1.readme_installed, "false", "config load must not install plugins")
+  assert_eq(r1.install_failed, nil, "install failures")
   assert_eq(r1.installed, "true", "fixture plugin installed")
   assert_eq(r1.loaded, "true", "fixture plugin loaded (load_error=" .. tostring(r1.load_error) .. ")")
   assert_eq(r1.greeting, "hi", "fixture plugin setup(opts) received spec opts")

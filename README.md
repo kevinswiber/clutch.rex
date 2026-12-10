@@ -51,9 +51,13 @@ return {
 }
 ```
 
-**3. Reload your config.** Run `rex config reload` (or restart Rex). clutch.rex clones any plugin that isn't installed yet, writes `~/.config/rex/clutch-lock.json`, and loads it. Later changes to your specs are picked up the same way.
+**3. Install it.** Run **Plugins: Sync** from the Command Palette, or:
 
-Installing happens while Rex loads its config, so the first load after adding a plugin waits on git. To keep config loads and `rex config check` off the network, pass `install = { missing = false }` to `setup` (see [Options](#options)) and install with **Plugins: Sync** (`rex do clutch_sync reload=true`) instead.
+```sh
+rex do clutch_sync reload=true
+```
+
+This clones missing plugins, writes `~/.config/rex/clutch-lock.json`, and reloads your config so they load. Plugins are never installed while Rex loads its config: Rex stops a config load after 5 seconds, and cloning can take longer.
 
 **4. Check it worked.** **Plugins: Status** (`rex do clutch_status --json`) lists each plugin and whether it is installed and loaded. **Plugins: Health Check** reports spec mistakes, git problems, and lockfile drift.
 
@@ -150,7 +154,7 @@ Pass options as the second argument to `setup`, or put the spec under `spec` in 
 
 ```lua
 require("clutch").setup({ { import = "plugins" } }, {
-  install = { missing = false },
+  defaults = { lazy = true },
   security = { strict_lockfile = true },
 })
 ```
@@ -159,7 +163,7 @@ require("clutch").setup({ { import = "plugins" } }, {
 | --- | --- | --- |
 | `root` | `~/.local/share/rex/clutch` | Where plugins are cloned |
 | `lockfile` | `~/.config/rex/clutch-lock.json` | Lockfile path |
-| `install.missing` | `true` | Install missing plugins while Rex loads its config. Set `REX_CLUTCH_NO_INSTALL=1` to skip it for one run |
+| `install.missing` | `false` | Install missing plugins while Rex loads its config. Rex stops a config load after 5 seconds, so leave this off unless installs are fast. `REX_CLUTCH_NO_INSTALL=1` skips it for one run |
 | `defaults.lazy` | `false` | Make every plugin lazy unless its spec says otherwise |
 | `defaults.version` | none | Default `version` for every plugin, e.g. `"*"` for the latest release tag |
 | `concurrency` | `8` | Parallel git and build processes |
