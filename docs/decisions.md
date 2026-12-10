@@ -140,9 +140,11 @@ old commit there). **Commit plus URL.**
 **Decision:** Entries record `url`. Install ignores a locked commit whose URL differs from the
 spec, and verify reports the mismatch.
 
-Revisited 2026-12-10: rewriting the lockfile keeps the entry of a configured remote plugin that
-isn't installed (its clone failed, or its directory was removed), so a retry still installs the
-locked commit instead of whatever the remote has now. Only plugins removed from the spec (and not
+Revisited 2026-12-10: rewriting the lockfile keeps the entry of a configured remote plugin until
+it reads a replacement commit from the plugin's checkout: when the plugin isn't installed (its
+clone failed, or its directory was removed) or its directory isn't a readable repository (an
+empty directory counts as installed), so a retry still installs the locked commit instead of
+whatever the remote has now. Only plugins removed from the spec (and not
 disabled or ignored) lose their entries.
 
 Revisited again 2026-12-10: Restore from Lockfile installs a missing plugin at its locked commit

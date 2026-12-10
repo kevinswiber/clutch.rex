@@ -51,21 +51,23 @@ function M.update()
 
   -- Preserve disabled and ignored optional plugin entries; drop removed plugins. clutch.rex's
   -- own entry stays too: a development checkout (see below) keeps the one from the bootstrap copy.
-  -- A configured remote plugin that isn't installed (its install failed, or its directory was
-  -- removed) keeps its entry, so the next install still gets the locked commit.
+  -- A configured remote plugin keeps its entry until the loop below reads a replacement commit
+  -- from its checkout: one that isn't installed (its install failed, or its directory was
+  -- removed) or whose directory isn't a readable repository (say, an empty directory) keeps its
+  -- pin, so the next install or restore still gets the locked commit.
   for name in pairs(M.lock) do
     local is_disabled = Config.disabled and Config.disabled[name] ~= nil
     local is_ignored = Config.spec and Config.spec.ignore_installed and Config.spec.ignore_installed[name] ~= nil
     local plugin = Config.plugins[name]
-    local is_missing = plugin ~= nil and not plugin._.is_local and not plugin.virtual and not plugin._.installed
-    if not is_disabled and not is_ignored and not is_missing and name ~= Me.NAME then
+    local is_remote = plugin ~= nil and not plugin._.is_local and not plugin.virtual
+    if not is_disabled and not is_ignored and not is_remote and name ~= Me.NAME then
       M.lock[name] = nil
     end
   end
 
   local has_managed = false
   for _, plugin in pairs(Config.plugins) do
-    if not plugin._.is_local and not plugin.virtual and not plugin._.installed and M.lock[plugin.name] then
+    if not plugin._.is_local and not plugin.virtual and M.lock[plugin.name] then
       has_managed = true
     end
     if not plugin._.is_local and not plugin.virtual and plugin._.installed and Git.is_repo(plugin.dir) then
