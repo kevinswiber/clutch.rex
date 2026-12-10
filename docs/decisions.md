@@ -201,10 +201,12 @@ for installed plugins and clutch.rex alike, except by an explicit repair:
 - an Update that names the plugin and brings it to its latest commit (or finds it there) without
   failing: `clutch.update({ plugins = { name } })`, `cmd=update plugin=NAME`, **Update NAME** in
   the plugin's picker, and for clutch.rex `cmd=self-update` (**Update clutch.rex**), which names
-  `clutch.rex`. Naming the plugin is the user asking for that pin to be rewritten.
+  `clutch.rex`. A Sync that names the plugin (`clutch.sync({ plugins = { name } })`,
+  `cmd=sync plugin=NAME`) counts the same, since its update step is that named update. Naming the
+  plugin is the user asking for that pin to be rewritten.
 
-An Update of everything, and Sync's update step (even with `plugin=` given), don't repair: they
-leave a plugin whose entry is rejected alone (nothing fetched or checked out) and report it as
+An Update of everything, and a Sync of everything, don't repair: they leave a plugin whose entry
+is rejected alone (nothing fetched or checked out) and report it as
 failed, saying the entry is invalid and how to fix it (update it by name, or edit or remove the
 entry). Other plugins in the run update normally. A routine operation must not hide a broken or
 tampered pin by overwriting it, and moving the checkout while keeping the bad pin would leave the
@@ -215,8 +217,8 @@ entry back unchanged; Install and Restore fail on it, as before.
 lockfile didn't name. A malformed entry blocks installing its plugin with `lockfile_install` on
 until it is fixed or removed, rather than falling back to the remote tip. An installed plugin with
 a malformed entry has no usable pin (Restore fails it, `strict_lockfile` refuses it) and is left
-out of every Update of everything and every Sync, which fail until it is fixed by hand or updated
-by name.
+out of every Update and Sync of everything, which fail until it is fixed by hand or updated or
+synced by name.
 
 **Revisit if:** Users move plugins between forks often enough that restore should handle it.
 

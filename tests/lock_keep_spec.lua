@@ -1,7 +1,8 @@
 -- A lockfile entry that `Lock.check_entry` rejects stays as written while its plugin, or
 -- clutch.rex itself, is installed. Clean, Install, Build, an update of other plugins, an update
--- of everything, and Sync leave it byte for byte and don't move the checkout; the updates and
--- Sync report the plugin as failed. Only an update that names the plugin repairs it.
+-- of everything, and a Sync of everything leave it byte for byte and don't move the checkout;
+-- those updates and Syncs report the plugin as failed. Only an update or a Sync that names the
+-- plugin repairs it.
 --
 --   tests/run.sh rex tests/lock_keep_spec.lua
 --   luajit tests/lock_keep_spec.lua
@@ -52,7 +53,7 @@ local function assert_refused(res, name, label)
   T.assert_true(err:find("by name", 1, true) and err:find("edit or remove", 1, true), label .. ": " .. err)
 end
 
-T.test("only an update that names a plugin repairs its rejected entry (review 5)", function()
+T.test("only an update or a sync that names a plugin repairs its rejected entry (review 5)", function()
   local good = T.make_repo("rg", "rg")
   local bad = T.make_repo("ri", "ri")
   local opts = T.options(Util.join(T.tmp, "ri"))
@@ -89,15 +90,24 @@ T.test("only an update that names a plugin repairs its rejected entry (review 5)
       true,
     },
     {
-      "sync naming it",
+      "sync naming another plugin",
       function()
-        return clutch.sync({ plugins = { "ri", "rg" } }).update
+        return clutch.sync({ plugins = { "rg" } }).update
       end,
-      true,
+      "rg only",
     },
   }
+  -- What repairs it: naming the plugin, in an update or in a Sync.
+  local repairs = {
+    function()
+      return clutch.update({ plugins = { "ri" } })
+    end,
+    function()
+      return clutch.sync({ plugins = { "ri" } }).update
+    end,
+  }
   local n = 0
-  for _, case in ipairs(cases) do
+  for i, case in ipairs(cases) do
     local head = Git.head_commit(Config.plugins.ri.dir)
     local json = case:gsub('"HEAD"', '"' .. head .. '"')
     write_lock(opts, "ri", json)
@@ -123,11 +133,11 @@ T.test("only an update that names a plugin repairs its rejected entry (review 5)
     -- Restore still refuses it.
     local res = clutch.restore({ plugins = { "ri" } })
     T.assert_true(error_of(res, "ri"), json .. ": " .. Util.inspect(res))
-    -- An update that names the plugin moves it and pins the commit it lands on.
+    -- An update or a Sync that names the plugin moves it and pins the commit it lands on.
     fresh()
-    res = clutch.update({ plugins = { "ri" } })
+    res = repairs[i]()
     T.assert_eq(#res.failed, 0, Util.inspect(res))
-    T.assert_eq(Git.head_commit(Config.plugins.ri.dir), bad.head(), "the named update moved it")
+    T.assert_eq(Git.head_commit(Config.plugins.ri.dir), bad.head(), "naming it didn't move it")
     local fixed = Util.json_decode(entry_text(opts, "ri"))
     T.assert_eq(fixed.commit, bad.head(), json .. ": not repaired")
     T.assert_true(require("clutch.manage.lock").check_entry("ri", fixed))

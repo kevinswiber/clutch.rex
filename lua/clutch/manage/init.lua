@@ -649,13 +649,13 @@ end
 
 --- The plugins an update names explicitly (`opts.plugins`: the API's `plugins`, `plugin=` of
 --- `bin/clutch.lua`, a plugin's picker, `cmd=self-update` for clutch.rex). Only these may have a
---- rejected lockfile entry replaced. An update of everything, and Sync's update step
---- (`opts.no_repair`), name none.
+--- rejected lockfile entry replaced. An update of everything, and the update step of a Sync
+--- that names no plugin, name none; a Sync that names plugins names them for its update step.
 ---@param opts table
 ---@return table<string, boolean>
 local function named_plugins(opts)
   local named = {}
-  if opts.no_repair or opts.plugins == nil then
+  if opts.plugins == nil then
     return named
   end
   if type(opts.plugins) == "string" then
@@ -766,7 +766,7 @@ local function updated_cleanly(summary)
 end
 
 --- Update installed remote plugins (skipping pinned and local plugins).
----@param opts? {plugins?: string[]|string, lockfile?: boolean, force?: boolean, no_repair?: boolean}
+---@param opts? {plugins?: string[]|string, lockfile?: boolean, force?: boolean}
 ---@return {updated: table[], up_to_date: string[], pinned: string[], skipped: string[], failed: table[], built: string[]}
 local function update_unlocked(opts)
   opts = opts or {}
@@ -1212,8 +1212,9 @@ local function sync_unlocked(opts)
   Builds.begin()
   local inst = M.install({ plugins = opts.plugins, lockfile = false })
   local cln = M.clean({ lockfile = false })
-  -- Sync never names a plugin for the update step: a rejected lockfile entry stops that plugin.
-  local upd = M.update({ plugins = opts.plugins, lockfile = true, force = opts.force, no_repair = true })
+  -- A Sync of everything names no plugin, so a rejected lockfile entry stops that plugin. A Sync
+  -- that names plugins names them for the update step too, like an update that names them.
+  local upd = M.update({ plugins = opts.plugins, lockfile = true, force = opts.force })
   -- A plugin whose submodules are missing isn't built; when install or update already reported
   -- it as failed, the build skips it instead of reporting it again.
   local reported = {}
