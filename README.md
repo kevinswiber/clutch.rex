@@ -290,6 +290,7 @@ luajit tests/clutch_spec.lua && luajit tests/git_spec.lua && luajit tests/bootst
 ## Example plugins
 
 - [kevinswiber/session-names.rex](https://github.com/kevinswiber/session-names.rex): named sessions, automatic directory naming on first `cd`, and a session picker at launch.
+- [kevinswiber/workspaces.rex](https://github.com/kevinswiber/workspaces.rex): open sessions from workspace files (tabs, splits, startup commands), with per-session shell history.
 
 ## License
 
