@@ -925,6 +925,13 @@ reservation with no status after `CONFIRM_SECONDS` (60), or a run that hasn't fi
 `ABANDON_SECONDS` (one day; its process died without its launcher recording an exit). Trade-off:
 up to 20 finished runs plus any number of unfinished ones younger than a day are kept.
 
+The same review found that a run started by hand reserved its id before it loaded the config
+that names `state_dir`, so with an unwritable default directory it ran unrecorded, and with two
+writable ones its reservation and its status could land in different directories (defeating
+the collision protection). A run started by hand now reserves its id after the config load. A
+background run is told the directory its launcher reserved it in (`job_state=`) and records
+itself there for the whole run (`Job.pin`), including a failed config load.
+
 ## 24. `strict_lockfile` rechecks a plugin's checkout before reading new modules
 
 **Status:** Active (2026-12-10)

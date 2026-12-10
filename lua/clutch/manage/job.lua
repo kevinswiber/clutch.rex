@@ -37,9 +37,20 @@ function M.script_path()
   return Util.join(Config.me, "bin", "clutch.lua")
 end
 
+---@type string? the state directory a background run records itself in (see `M.pin`)
+local pinned = nil
+
+--- Record runs under `state_dir` instead of `Config.options.state_dir` until unpinned (nil).
+--- A background run pins the directory its launcher reserved it in, so its status lands next to
+--- the launcher's pointer even when its own config load fails or names another directory.
+---@param state_dir? string
+function M.pin(state_dir)
+  pinned = state_dir
+end
+
 ---@return string
 function M.dir()
-  return Util.join(Config.options.state_dir, "jobs")
+  return Util.join(pinned or Config.options.state_dir, "jobs")
 end
 
 --- Background runs keep their files in their own directory, `jobs/runs/<id>/`: `status.json`,
@@ -409,9 +420,9 @@ function M.start(cmd, args, opts)
   M.write_run(id, { cmd = cmd, state = "started", started_at = started_at, log = log })
   M.publish(id)
   M.prune_runs(id)
-  local script_args = { job = id }
+  local script_args = { job = id, job_state = Config.options.state_dir }
   for k, v in pairs(args or {}) do
-    if k ~= "job" then
+    if k ~= "job" and k ~= "job_state" then
       script_args[k] = v
     end
   end

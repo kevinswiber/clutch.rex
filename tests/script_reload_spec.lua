@@ -311,6 +311,84 @@ T.test("old finished run records are pruned, and the latest is kept", function()
   end
 end)
 
+--- A state directory that can't be created (its parent is a file), whoever runs the tests.
+local function unwritable_state(name)
+  local file = Util.join(T.tmp, name .. "-not-a-dir")
+  Fs.write_file(file, "")
+  return Util.join(file, "state")
+end
+
+T.test("a run started by hand records itself in the configured state directory (review 4)", function()
+  local repo = T.make_repo("hand", "hand")
+  local base = Util.join(T.tmp, "hand")
+  local config, paths = make_config(base, ("{ { url = %q, name = 'hand', opts = {} } }"):format(repo.url))
+  local Config = require("clutch.core.config")
+  -- What the script sees before the config load: the default state directory, unwritable here.
+  local default = unwritable_state("hand")
+  Config.options.state_dir = default
+  local out = {}
+  local code = Script.main({ cmd = "install", config = config }, {
+    print = function(s)
+      out[#out + 1] = s
+    end,
+    reload = function()
+      return { reloaded = true }
+    end,
+  })
+  local text = table.concat(out, "\n")
+  T.assert_eq(code, 0, text)
+  T.assert_true(not text:find("not recording", 1, true), text)
+  T.assert_eq(Config.options.state_dir, Util.join(paths.state))
+  local last = Job.last()
+  T.assert_true(last and last.cmd == "install" and last.state == "finished", Util.inspect(last))
+  T.assert_true(Fs.is_dir(Job.run_dir(last.id)), "its reservation is in the configured directory")
+
+  -- Both writable: the reservation is never made in the default directory.
+  default = Util.join(T.tmp, "hand-default")
+  Config.options.state_dir = default
+  repo.commit("y.txt", "y\n")
+  code = Script.main({ cmd = "update", config = config }, {
+    print = function() end,
+    reload = function()
+      return { reloaded = true }
+    end,
+  })
+  T.assert_eq(code, 0)
+  T.assert_true(not Fs.exists(Util.join(default, "jobs")), "nothing recorded under the default directory")
+  T.assert_eq(Job.last().cmd, "update")
+end)
+
+T.test("a background run whose config fails to load records that where it was reserved (review 4)", function()
+  local Config = require("clutch.core.config")
+  local launcher = Util.join(T.tmp, "announced-launcher")
+  local saved = Config.options.state_dir
+  Config.options.state_dir = launcher
+  local res, started
+  with_fake_start(function(s)
+    res = Job.start("sync")
+    started = s
+  end)
+  T.assert_true(res.started, Util.inspect(res))
+  local line = table.concat(started[1].argv, " ")
+  T.assert_true(line:find(" job_state=" .. launcher, 1, true), "the run is told its state directory: " .. line)
+  -- The run's own process starts with another (here unwritable) default state directory, and
+  -- its config fails before setup() names one.
+  Config.options.state_dir = unwritable_state("announced")
+  local broken = Util.join(T.tmp, "announced-config", "init.lua")
+  Fs.write_file(broken, "error('broken config')\n")
+  local code = Script.main({ cmd = "sync", job = res.id, job_state = launcher, config = broken }, {
+    print = function() end,
+  })
+  T.assert_eq(code, 1)
+  Config.options.state_dir = launcher
+  local last = Job.last()
+  Config.options.state_dir = saved
+  T.assert_eq(last and last.id, res.id, Util.inspect(last))
+  T.assert_eq(last.state, "finished")
+  T.assert_eq(last.ok, false)
+  T.assert_true(tostring(last.summary):find("broken config", 1, true), tostring(last.summary))
+end)
+
 ---------------------------------------------------------------------------
 -- Against a scratch server of its own (standalone interpreters only; the LuaJIT and Lua 5.4
 -- runs cover it).
