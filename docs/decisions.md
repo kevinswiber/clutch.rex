@@ -555,8 +555,8 @@ Revisited 2026-12-10: a review found two ways the reset still lost files. `reset
 overwrites a file left untracked by a staged deletion (and deletes a file staged as new), and
 `checkout` overwrites ignored files by default. Now, before anything changes, `Git.force_conflicts`
 lists untracked and ignored files (`ls-files --others`, no exclude rules) and files staged as new,
-and compares them with the paths HEAD and the target track (same path, a tracked file where a
-parent directory is, or tracked files inside an untracked directory where the user has a file).
+file by file, and compares them with the paths HEAD and the target track (same path, a tracked
+file where a parent directory is, or tracked files below the path).
 Any hit fails the plugin with nothing changed, tracked edits included. Otherwise the index is
 reset first (so staged new files become untracked and survive), then `reset --hard`. Every
 non-staging checkout passes `--no-overwrite-ignore`, with or without `force`.

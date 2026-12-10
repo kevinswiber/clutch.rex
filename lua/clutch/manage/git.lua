@@ -626,12 +626,12 @@ local MAX_LISTED = 5
 --- HEAD or `commit` tracks. Only reads, so a caller can stop before anything changes.
 ---@param dir string
 ---@param commit? string defaults to HEAD
----@return string[]? conflicts sorted; a wholly untracked directory ends in `/`
+---@return string[]? conflicts sorted
 ---@return string? err
 function M.force_conflicts(dir, commit)
-  -- Untracked and ignored files (no exclude rules: an ignored file is still the user's), with
-  -- wholly untracked directories collapsed to `dir/`. A staged deletion's file is listed here.
-  local others, err = list_z(dir, { "ls-files", "-z", "--others", "--directory", "--no-empty-directory" })
+  -- Untracked and ignored files, one by one (no exclude rules: an ignored file is still the
+  -- user's). A staged deletion's file is listed here; a nested repository as `path/`.
+  local others, err = list_z(dir, { "ls-files", "-z", "--others" })
   if not others then
     return nil, err
   end
@@ -647,7 +647,7 @@ function M.force_conflicts(dir, commit)
   end
 
   -- Paths HEAD and `commit` track, and the directories that hold them.
-  local tracked, tracked_list, holds = {}, {}, {}
+  local tracked, holds = {}, {}
   local revs = { "HEAD" }
   if commit and commit ~= "HEAD" then
     revs[2] = commit
@@ -659,42 +659,28 @@ function M.force_conflicts(dir, commit)
       return nil, err
     end
     for _, p in ipairs(paths) do
-      if not tracked[p] then
-        tracked[p] = true
-        tracked_list[#tracked_list + 1] = p
-        local parent = parent_of(p)
-        while parent and not holds[parent] do
-          holds[parent] = true
-          parent = parent_of(parent)
-        end
+      tracked[p] = true
+      local parent = parent_of(p)
+      while parent and not holds[parent] do
+        holds[parent] = true
+        parent = parent_of(parent)
       end
     end
   end
 
   local conflicts = {}
   for _, p in ipairs(others) do
-    local collapsed = p:sub(-1) == "/"
-    local path = collapsed and p:sub(1, -2) or p
-    local hit = tracked[path]
+    local path = p:sub(-1) == "/" and p:sub(1, -2) or p
+    -- The same path, or a tracked directory's worth of files where this one is.
+    local hit = tracked[path] or holds[path]
     -- A tracked file where one of this path's parent directories is.
     local parent = parent_of(path)
     while not hit and parent do
       hit = tracked[parent]
       parent = parent_of(parent)
     end
-    -- Tracked files inside this path. For a collapsed directory, only those the user has a
-    -- file at count; a checkout fills in the rest without touching anything of theirs.
     if hit then
       conflicts[#conflicts + 1] = p
-    elseif holds[path] and not collapsed then
-      conflicts[#conflicts + 1] = p
-    elseif holds[path] then
-      local prefix = path .. "/"
-      for _, t in ipairs(tracked_list) do
-        if t:sub(1, #prefix) == prefix and Fs.exists(Util.join(dir, t)) then
-          conflicts[#conflicts + 1] = t
-        end
-      end
     end
   end
   table.sort(conflicts)
