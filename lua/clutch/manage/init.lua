@@ -194,7 +194,12 @@ local function promote(from, to)
 end
 
 --- Install missing remote plugins (in parallel), checkout locked/configured refs, run build hooks, update lockfile.
----@param opts? {plugins?: string[]|string, lockfile?: boolean, locked?: boolean}
+---
+--- `restore` (used by restore) always installs at the locked commit when the lockfile has one,
+--- whatever `security.lockfile_install` says and even when the lockfile's URL differs from the
+--- spec's; a locked commit the clone doesn't have fails that plugin rather than installing
+--- another revision.
+---@param opts? {plugins?: string[]|string, lockfile?: boolean, locked?: boolean, restore?: boolean}
 ---@return {installed: table[], skipped: string[], failed: table[], built: string[]}
 local function install_unlocked(opts)
   opts = opts or {}
@@ -202,8 +207,11 @@ local function install_unlocked(opts)
   Fs.mkdir_p(Config.options.root)
   sweep_staging()
 
-  local use_lock = (opts.locked ~= false)
-    and (not Config.options.security or Config.options.security.lockfile_install ~= false)
+  local use_lock = opts.restore == true
+    or (
+      (opts.locked ~= false)
+      and (not Config.options.security or Config.options.security.lockfile_install ~= false)
+    )
   local lock = use_lock and Lock.load() or {}
 
   local summary = { installed = {}, skipped = {}, failed = {}, built = {} }
@@ -255,7 +263,7 @@ local function install_unlocked(opts)
       local ref_err = nil
       local target_tag = nil
       local locked_entry = lock[plugin.name]
-      if locked_entry and locked_entry.url and plugin.url and locked_entry.url ~= plugin.url then
+      if not opts.restore and locked_entry and locked_entry.url and plugin.url and locked_entry.url ~= plugin.url then
         Util.log(
           "warn",
           ("Ignoring locked commit for %s: lockfile URL %s differs from spec URL %s"):format(
@@ -274,12 +282,17 @@ local function install_unlocked(opts)
         end
         if not sha then
           ok_ref, ref_err = false, "Locked commit not found in repo: " .. locked_entry.commit
+          if locked_entry.url and plugin.url and locked_entry.url ~= plugin.url then
+            ref_err = ref_err .. (" (the lockfile has it from %s, the spec says %s)"):format(locked_entry.url, plugin.url)
+          end
         else
           ok_ref, ref_err = Git.checkout(staged, { kind = "commit", ref = sha, commit = sha }, { fresh = true })
           if ok_ref and Git.rev_parse(staged.dir, "HEAD") ~= sha then
             ok_ref, ref_err = false, "HEAD does not match locked commit " .. sha .. " after checkout"
           end
         end
+      elseif opts.restore and locked_entry and locked_entry.commit then
+        ok_ref, ref_err = false, "Lockfile entry has no full commit SHA: " .. tostring(locked_entry.commit)
       elseif plugin.commit or plugin.tag or (plugin.version and plugin.version ~= false) then
         local target, terr = Git.resolve_target(staged)
         if not target then
@@ -712,6 +725,70 @@ local function restore_me(me, entry, summary)
   }
 end
 
+--- Put one installed plugin at its locked commit. Nothing changes before the commit is found
+--- and, when required, its signature verified, also when only a forced reset at the locked
+--- commit is needed.
+---@param plugin table
+---@param entry {commit: string}
+---@param summary table
+---@param force? boolean
+local function restore_plugin(plugin, entry, summary, force)
+  local function fail(err)
+    summary.failed[#summary.failed + 1] = { name = plugin.name, error = err }
+  end
+  local info = Git.info(plugin.dir) or {}
+  local same = info.commit == entry.commit
+  if same and not (force and info.dirty) then
+    summary.unchanged[#summary.unchanged + 1] = plugin.name
+    return
+  end
+  local sha = same and info.commit or Git.rev_parse(plugin.dir, entry.commit)
+  if not sha then
+    Git.fetch(plugin)
+    sha = Git.rev_parse(plugin.dir, entry.commit)
+  end
+  if not sha then
+    return fail("Locked commit not found: " .. entry.commit)
+  end
+  if should_verify_signature(plugin) then
+    local sig_ok, sig_err = Git.verify_signature(plugin.dir, sha, false)
+    if not sig_ok then
+      return fail("Signature verification failed (refusing restore): " .. tostring(sig_err))
+    end
+  end
+  if same then
+    local dok, derr = Git.discard_changes(plugin.dir)
+    if not dok then
+      return fail(derr)
+    end
+    summary.restored[#summary.restored + 1] = {
+      name = plugin.name,
+      from = info.short_commit,
+      to = info.short_commit,
+      discarded = true,
+    }
+    return
+  end
+  local cok, cerr = Git.checkout(plugin, { kind = "commit", ref = sha, commit = sha }, { force = force })
+  if not cok then
+    return fail(cerr or "Restore checkout failed")
+  end
+  if plugin.build then
+    local bok, berr = run_build(plugin, sha)
+    if bok then
+      summary.built[#summary.built + 1] = plugin.name
+    else
+      fail(berr)
+    end
+  end
+  summary.restored[#summary.restored + 1] = {
+    name = plugin.name,
+    from = info.short_commit,
+    to = sha:sub(1, 7),
+    discarded = (force and info.dirty) or nil,
+  }
+end
+
 --- Restore plugins to exact commits recorded in `clutch-lock.json`.
 ---@param opts? {plugins?: string[]|string, force?: boolean}
 ---@return {restored: table[], installed: table[], unchanged: string[], skipped: string[], failed: table[], built: string[]}
@@ -723,7 +800,7 @@ local function restore_unlocked(opts)
 
   -- First install any missing plugins that are in the spec (at their locked commits), and
   -- report what that did: a new checkout is a change, a failed clone is a failure.
-  local inst = M.install({ plugins = opts.plugins, lockfile = false })
+  local inst = M.install({ plugins = opts.plugins, lockfile = false, restore = true })
   local fresh = {}
   for _, item in ipairs(inst.installed or {}) do
     summary.installed[#summary.installed + 1] = item
@@ -745,68 +822,7 @@ local function restore_unlocked(opts)
     elseif plugin._.is_local or plugin.virtual or not plugin._.installed or not entry or not entry.commit then
       summary.skipped[#summary.skipped + 1] = plugin.name
     else
-      local info = Git.info(plugin.dir) or {}
-      if info.commit == entry.commit then
-        if opts.force and info.dirty then
-          local dok, derr = Git.discard_changes(plugin.dir)
-          if not dok then
-            summary.failed[#summary.failed + 1] = { name = plugin.name, error = derr }
-          else
-            summary.restored[#summary.restored + 1] = {
-              name = plugin.name,
-              from = info.short_commit,
-              to = info.short_commit,
-              discarded = true,
-            }
-          end
-        else
-          summary.unchanged[#summary.unchanged + 1] = plugin.name
-        end
-      else
-        local sha = Git.rev_parse(plugin.dir, entry.commit)
-        if not sha then
-          Git.fetch(plugin)
-          sha = Git.rev_parse(plugin.dir, entry.commit)
-        end
-        local sig_ok, sig_err = true, nil
-        if sha and should_verify_signature(plugin) then
-          sig_ok, sig_err = Git.verify_signature(plugin.dir, sha, false)
-        end
-        if not sha then
-          summary.failed[#summary.failed + 1] = {
-            name = plugin.name,
-            error = "Locked commit not found: " .. entry.commit,
-          }
-        elseif not sig_ok then
-          summary.failed[#summary.failed + 1] = {
-            name = plugin.name,
-            error = "Signature verification failed (refusing restore): " .. tostring(sig_err),
-          }
-        else
-          local cok, cerr = Git.checkout(plugin, { kind = "commit", ref = sha, commit = sha }, { force = opts.force })
-          if not cok then
-            summary.failed[#summary.failed + 1] = {
-              name = plugin.name,
-              error = cerr or "Restore checkout failed",
-            }
-          else
-            if plugin.build then
-              local bok, berr = run_build(plugin, sha)
-              if bok then
-                summary.built[#summary.built + 1] = plugin.name
-              else
-                summary.failed[#summary.failed + 1] = { name = plugin.name, error = berr }
-              end
-            end
-            summary.restored[#summary.restored + 1] = {
-              name = plugin.name,
-              from = info.short_commit,
-              to = sha:sub(1, 7),
-              discarded = (opts.force and info.dirty) or nil,
-            }
-          end
-        end
-      end
+      restore_plugin(plugin, entry, summary, opts.force)
     end
   end
 

@@ -145,8 +145,14 @@ isn't installed (its clone failed, or its directory was removed), so a retry sti
 locked commit instead of whatever the remote has now. Only plugins removed from the spec (and not
 disabled or ignored) lose their entries.
 
-**Trade-offs:** Restore compares commits only; a lockfile from a fork with an unknown commit fails
-as "Locked commit not found" rather than explaining the URL mismatch.
+Revisited again 2026-12-10: Restore from Lockfile installs a missing plugin at its locked commit
+regardless of `security.lockfile_install` and of a URL mismatch (it already ignored the URL for
+installed plugins: a commit SHA names the same content in any fork). It used to run a plain
+install, which with `lockfile_install = false` or a mismatched URL checked out the remote tip and
+reported success. A locked commit the clone doesn't have now fails that plugin, naming both URLs.
+
+**Trade-offs:** Restore compares commits only, so it accepts the locked commit from a fork the
+lockfile didn't name.
 
 **Revisit if:** Users move plugins between forks often enough that restore should handle it.
 
