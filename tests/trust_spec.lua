@@ -1,5 +1,5 @@
 -- Trust boundaries: plugin metadata provenance, strict_lockfile on require(), shell hook
--- loaders that run only approved bytes, and the operation lock's ownership.
+-- loaders that run only approved bytes. (The operation lock is in tests/oplock_spec.lua.)
 --
 --   rex config check tests/trust_spec.lua
 --   luajit tests/trust_spec.lua
@@ -12,7 +12,6 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
-local Oplock = require("clutch.manage.oplock")
 local Process = require("clutch.core.process")
 local SpecMod = require("clutch.core.spec")
 local Util = require("clutch.core.util")
@@ -280,82 +279,6 @@ test("shell loader labels can't break out of their comment line", function()
   assert_true(st ~= nil)
   -- Labels are percent-encoded onto one line whatever reaches them.
   assert_eq(clutch.shell.label("shell/zsh/a b\n$(x);`y`.zsh"), "shell/zsh/a b%0A%24(x)%3B%60y%60.zsh")
-end)
-
--- Operation lock ownership ----------------------------------------------------------------
-
-local function lock_opts(name)
-  local base = Util.join(tmp_root, name)
-  local o = options(base)
-  clutch.setup({}, o)
-  Fs.mkdir_p(o.root)
-  return o, Oplock.path()
-end
-
-local function age_dir(path)
-  local res = Process.exec({ "/usr/bin/touch", "-t", "202001010000", path }, { timeout = 5 })
-  assert_true(res and res.ok, Util.inspect(res))
-end
-
-test("oplock: a lock with no `started` expires by its age", function()
-  local _, lock = lock_opts("lock_nostart")
-  Fs.mkdir(lock)
-  local ok = Oplock.acquire()
-  assert_true(not ok, "a fresh lock without `started` is live (its owner may be about to write it)")
-  assert_true(Oplock.held(), "held() agrees")
-  age_dir(lock)
-  assert_true(not Oplock.held(), "an old lock without `started` is stale")
-  local ok2, err2 = Oplock.acquire()
-  assert_true(ok2, err2)
-  Oplock.release()
-  assert_true(not Fs.exists(lock), "released")
-end)
-
-test("oplock: release only removes our own lock", function()
-  local _, lock = lock_opts("lock_owner")
-  assert_true(Oplock.acquire())
-  -- Someone took the lock over (we were presumed dead) and holds it now.
-  Fs.rm_rf(lock)
-  Fs.mkdir(lock)
-  Fs.write_file(Util.join(lock, "started"), tostring(os.time()) .. " someone-else\n")
-  Oplock.release()
-  assert_true(Fs.is_dir(lock), "release must not remove another process's lock")
-  Fs.rm_rf(lock)
-end)
-
-test("oplock: two stale-lock contenders can't remove a fresh replacement", function()
-  local _, lock = lock_opts("lock_race")
-  Fs.mkdir(lock)
-  local stale = tostring(os.time() - 100000) .. "\n"
-  Fs.write_file(Util.join(lock, "started"), stale)
-  -- Another contender wins the takeover right after we read the stale lock.
-  local saved = Fs.read_file
-  local swapped = false
-  Fs.read_file = function(path)
-    local content, err = saved(path)
-    if not swapped and path == Util.join(lock, "started") and content == stale then
-      swapped = true
-      Fs.rm_rf(lock)
-      Fs.mkdir(lock)
-      Fs.write_file(Util.join(lock, "started"), tostring(os.time()) .. " winner\n")
-    end
-    return content, err
-  end
-  local ok_call, ok, err = pcall(Oplock.acquire)
-  Fs.read_file = saved
-  assert_true(ok_call, ok)
-  assert_true(swapped, "the race was staged")
-  if ok then
-    Oplock.release()
-    error("acquired the lock while another process held it")
-  end
-  assert_true(err and err:find("Another clutch.rex operation", 1, true), tostring(err))
-  assert_true(Fs.is_dir(lock), "the winner's lock is still there")
-  assert_true((saved(Util.join(lock, "started")) or ""):find("winner", 1, true), "and it is the winner's")
-  for _, e in ipairs(Fs.list_dir(Util.dirname(lock))) do
-    assert_true(e.name == ".lock", "nothing left aside: " .. e.name)
-  end
-  Fs.rm_rf(lock)
 end)
 
 Fs.rm_rf(tmp_root)

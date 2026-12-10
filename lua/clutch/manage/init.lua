@@ -136,8 +136,10 @@ end
 ---@return boolean ok
 ---@return string? err
 local function run_build(plugin, commit)
+  Oplock.heartbeat()
   local ok, err = M.build_plugin(plugin)
   Builds.record(plugin, commit or Git.head_commit(plugin.dir), ok, err)
+  Oplock.heartbeat()
   return ok, err
 end
 
@@ -171,6 +173,10 @@ local function sweep_staging()
   local entries = Fs.list_dir(Config.options.root)
   for _, entry in ipairs(entries) do
     if entry.type == "directory" and entry.name:sub(1, 9) == ".staging-" then
+      Fs.rm_rf(entry.path)
+    elseif entry.type == "directory" and (entry.name:sub(1, 10) == ".lock-new-" or entry.name:sub(1, 11) == ".lock-dead-") then
+      -- Left by a process that died while creating or removing the operation lock. We hold
+      -- the lock, so none of them can still become it.
       Fs.rm_rf(entry.path)
     end
   end
