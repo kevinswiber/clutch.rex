@@ -1,8 +1,10 @@
 -- Cross-process lock for operations that change the plugin root (install, update, clean, ...).
 --
 -- The lock is an OS file lock (`flock(2)`, exclusive) on `<root>/.oplock`, held by a small
--- helper process (`perl`) for as long as the operation runs. Lua itself can't lock a file, so
--- the helper takes the lock, prints `ok`, and then waits for end of file on its standard input.
+-- helper process for as long as the operation runs: `flock(1)` (util-linux or BusyBox) if it is
+-- installed, else `lockf -k` (macOS, BSD), else `perl`. All three take `flock(2)` locks, so they
+-- exclude each other. Lua itself can't lock a file, so the helper takes the lock, prints `ok`,
+-- and then waits for end of file on its standard input.
 -- Releasing the lock closes that input; the helper exits and the kernel drops the lock. If the
 -- process running the operation dies, or Rex stops the action or script that started the
 -- helper, the helper's input closes or the helper is stopped, and the lock goes with it. So a
@@ -27,9 +29,6 @@ local M = {}
 
 --- Prefix of the error `ensure()` raises when the lock was lost.
 M.LOST = "clutch.rex lost the operation lock"
-
---- Exit status of the helper when the lock is busy (EX_TEMPFAIL).
-local BUSY = 75
 
 -- Takes the lock, retrying for 50 ms (a `held()` probe holds a shared lock for a few
 -- microseconds), records who holds it, and holds it until standard input closes.
@@ -61,6 +60,97 @@ open(my $fh, "<", $ARGV[0]) or exit 0;
 exit(flock($fh, LOCK_SH | LOCK_NB) ? 0 : 75);
 ]]
 
+-- The command `flock(1)` or `lockf(1)` runs once it holds the lock: record who holds it (the
+-- file is truncated in place, never replaced), report `ok <pid>`, and become `cat`, which holds
+-- the lock (with the tool waiting on it) until standard input closes.
+local HOLD_CMD = 'printf "%s %s\\n" "$1" "$$" >"$2" || exit 2; echo "ok $$"; exec cat >/dev/null'
+
+-- Runs `flock(1)` or `lockf(1)` with HOLD_CMD, trying a non-blocking lock up to five times
+-- 10 ms apart (like HOLD_SCRIPT), and prints `busy` when the tool keeps reporting the lock
+-- busy (exit status $5: 1 for `flock -n`, 75 for `lockf -t 0`). Any other status (an error,
+-- or the holder's own exit once released) is passed on. Standard input passes through to `cat`;
+-- when this shell exits, the process that started it closes that input, so the lock never
+-- outlives it. `: >>` creates the file without truncating it, and fails early if it can't be
+-- opened, so that an error isn't mistaken for "busy".
+local WRAP_SCRIPT = [[
+PATH=/usr/bin:/bin:$PATH
+f=$1 id=$2 tool=$3 bin=$4 busy=$5
+: >>"$f" || { echo "error cannot open $f"; exit 2; }
+i=0
+while :; do
+  if [ "$tool" = flock ]; then
+    "$bin" -n "$f" /bin/sh -c "$6" sh "$id" "$f"
+  else
+    "$bin" -k -s -t 0 "$f" /bin/sh -c "$6" sh "$id" "$f"
+  fi
+  c=$?
+  [ "$c" -eq "$busy" ] || exit "$c"
+  i=$((i + 1))
+  if [ "$i" -ge 5 ]; then echo busy; exit 75; fi
+  sleep 0.01
+done
+]]
+
+--- The helpers, in the order they are tried. `busy` is the tool's exit status when the lock is
+--- held by someone else.
+local HELPERS = {
+  flock = { name = "flock", busy = 1 },
+  lockf = { name = "lockf", busy = 75 },
+  perl = { name = "perl", busy = 75 },
+}
+M.HELPER_ORDER = { "flock", "lockf", "perl" }
+
+local BIN_DIRS = { "/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin", "/usr/sbin", "/sbin" }
+
+---@type table|false|nil the helper this process uses, once found (false: none)
+local chosen = nil
+
+--- Find `name` in the usual directories by opening it, which costs no process.
+---@param name string
+---@return string?
+local function find_bin(name)
+  for _, dir in ipairs(BIN_DIRS) do
+    local path = dir .. "/" .. name
+    local f = io.open(path, "r")
+    if f then
+      f:close()
+      return path
+    end
+  end
+  return nil
+end
+
+--- The helper this process uses: the first of `M.HELPER_ORDER` that is installed. Found once
+--- and cached; `M.set_helpers` (tests) changes the order and clears the cache.
+---@return {name: string, busy: integer, bin: string}?
+function M.helper()
+  if chosen == nil then
+    chosen = false
+    for _, name in ipairs(M.HELPER_ORDER) do
+      local bin = find_bin(name)
+      if bin then
+        chosen = { name = name, busy = HELPERS[name].busy, bin = bin }
+        break
+      end
+    end
+  end
+  return chosen or nil
+end
+
+--- Tests: try only `order` (helper names), or the default order when nil.
+---@param order? string[]
+function M.set_helpers(order)
+  M.HELPER_ORDER = order or { "flock", "lockf", "perl" }
+  chosen = nil
+end
+
+--- Whether helper `name` is installed (tests).
+---@param name string
+---@return boolean
+function M.available(name)
+  return find_bin(name) ~= nil
+end
+
 local depth = 0
 ---@type ClutchProcessHolder?
 local holder = nil
@@ -70,11 +160,6 @@ local identity = nil
 ---@return string
 function M.path()
   return Util.join(Config.options.root, ".oplock")
-end
-
----@return string?
-local function perl()
-  return Process.which("perl")
 end
 
 ---@return string
@@ -104,12 +189,21 @@ function M.held()
   if depth > 0 then
     return false, nil
   end
-  local bin = perl()
-  if not bin or not Fs.exists(M.path()) then
+  local h = M.helper()
+  if not h or not Fs.fast_file_exists(M.path()) then
     return false, nil
   end
-  local res = Process.exec({ bin, "-e", PROBE_SCRIPT, M.path() }, { timeout = 5 })
-  if res and res.code == BUSY then
+  local argv
+  if h.name == "flock" then
+    argv = { h.bin, "-n", "-s", M.path(), "/bin/sh", "-c", "exit 0" }
+  elseif h.name == "lockf" then
+    -- No shared mode: an exclusive try that releases at once (an acquirer retries over it).
+    argv = { h.bin, "-k", "-s", "-t", "0", M.path(), "/bin/sh", "-c", "exit 0" }
+  else
+    argv = { h.bin, "-e", PROBE_SCRIPT, M.path() }
+  end
+  local res = Process.exec(argv, { timeout = 5 })
+  if res and res.code == h.busy then
     return true, held_for()
   end
   return false, nil
@@ -134,13 +228,19 @@ function M.acquire()
     depth = depth + 1
     return true, nil
   end
-  local bin = perl()
-  if not bin then
-    return false, "clutch.rex needs `perl` for its operation lock, and none was found"
+  local helper = M.helper()
+  if not helper then
+    return false, "clutch.rex needs `flock`, `lockf`, or `perl` for its operation lock, and found none of them"
   end
   Fs.mkdir_p(Config.options.root)
   local id = new_id()
-  local line, h, err = Process.hold({ bin, "-e", HOLD_SCRIPT, M.path(), id }, 10)
+  local argv
+  if helper.name == "perl" then
+    argv = { helper.bin, "-e", HOLD_SCRIPT, M.path(), id }
+  else
+    argv = { "/bin/sh", "-c", WRAP_SCRIPT, "sh", M.path(), id, helper.name, helper.bin, tostring(helper.busy), HOLD_CMD }
+  end
+  local line, h, err = Process.hold(argv, 10)
   if line and h and line:match("^ok %d+$") then
     local pid = line:match("^ok (%d+)$")
     holder = h

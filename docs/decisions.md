@@ -1002,12 +1002,15 @@ LuaJIT, and Lua 5.4.
 **Options considered:**
 - More rename choreography (fencing claimants, unbounded claim levels). Rejected: every variant
   still infers liveness from time, so a suspended process always has a window.
-- `flock(1)`. Rejected as the primary: not on stock macOS.
 - `shlock(1)` (macOS). Rejected: a PID file, so liveness is again a guess (PID reuse).
-- `lockf(1)` (macOS, BSD). Possible, but not on Linux, and it deletes its lock file unless `-k`.
-- **A `perl` helper that takes `flock(LOCK_EX)` on `<root>/.oplock` and holds it until its
-  standard input closes.** `perl` ships with macOS and nearly every Linux distribution, and its
-  `flock` is the kernel's.
+- One tool for every platform. Rejected: `flock(1)` isn't on stock macOS, `lockf(1)` isn't on
+  Linux, and `perl` is missing from minimal Linux images (where BusyBox's `flock` applet is).
+- **A helper process that takes an exclusive `flock(2)` lock on `<root>/.oplock` and holds it
+  until its standard input closes: `flock(1)` (util-linux, or the BusyBox applet) if installed,
+  else `lockf -k` (stock macOS and BSD), else `perl`.** All three take `flock(2)` locks (macOS
+  `lockf` opens with `O_EXLOCK`; Perl's `flock` is `flock(2)` where it exists), so a process using
+  one excludes a process using another; `tests/oplock_helpers_spec.lua` checks every installed
+  pair. (First version, before review: `perl` only. Added the others so `perl` isn't required.)
 
 **Decision:**
 - `Oplock.acquire` starts the helper through `Process.hold`: inside Rex, `rex.exec.start` with
@@ -1016,12 +1019,23 @@ LuaJIT, and Lua 5.4.
   FIFO, so the first line is read with a blocking read. The helper retries a non-blocking lock
   for 50 ms (to ride over a `held()` probe), prints `busy` and exits 75 if it can't, or writes
   `<id> <pid>` into `.oplock` and prints `ok <pid>`.
+- The helper is found once per process by opening `flock`, `lockf`, and `perl` in the usual
+  `bin` directories (no process started) and cached; `Oplock.set_helpers` overrides the order
+  for tests. `flock` and `lockf` run under a small `/bin/sh` loop: `flock -n` or `lockf -k -s -t 0`
+  runs a command that truncates `.oplock` in place, writes `<id> <pid>`, prints `ok <pid>`, and
+  becomes `cat` reading standard input. The loop tells "busy" from other failures by exit status
+  (1 for `flock -n`, util-linux and BusyBox alike; 75, `EX_TEMPFAIL`, for `lockf -t 0`), after
+  `: >> .oplock` has checked the file can be opened, so an unopenable file is an error, not
+  "busy". `lockf` always gets `-k`; without it `lockf` deletes the file. When the shell exits,
+  the process that started it closes the pipe, `cat` sees end of file, and the lock goes.
 - The lock is released when the helper exits: `Oplock.release` closes its standard input. If
   the Lua side dies, or Rex stops the action or script that started the helper, the kernel drops
   the lock with the helper. Nothing goes stale, nothing is taken over, nothing needs sweeping.
   `.oplock` is never deleted or renamed (deleting a lock file is the classic `flock` race).
-- `Oplock.held` probes with a shared non-blocking lock in a short-lived `perl` and reports the
-  holder's age from `.oplock`.
+- `Oplock.held` probes in a short-lived process with the same tool: `flock -n -s` or Perl's
+  `LOCK_SH | LOCK_NB` (shared, so probes never block each other), or `lockf -k -s -t 0`, which has
+  no shared mode and so takes and drops the exclusive lock at once (an acquirer that collides
+  with it retries). It reports the holder's age from `.oplock`.
 - Fencing: the lock can still be lost if the helper is killed from outside or `.oplock` is
   replaced. `Oplock.ensure()` checks that the helper still runs (inside Rex, where that is free)
   and that `.oplock` still names our `<id> <pid>`; if not, it raises an error beginning
@@ -1036,9 +1050,13 @@ LuaJIT, and Lua 5.4.
   `.lock-dead-*`, `.lock-stale-*`), which nothing uses any more.
 
 **Trade-offs:**
-- clutch.rex needs `perl` to change the plugin root. Without it, operations fail with "clutch.rex
-  needs `perl` for its operation lock" (read-only commands still work).
-- Each acquire starts one `perl` (about 10 ms), and each `held()` probe another.
+- clutch.rex needs one of `flock`, `lockf`, or `perl` to change the plugin root. Without any,
+  operations fail with "clutch.rex needs `flock`, `lockf`, or `perl` for its operation lock"
+  (read-only commands still work).
+- Each acquire starts a few short processes (the shell, the tool, the holder; about 10 ms), and
+  each `held()` probe one or two.
+- A `flock -n` that fails for a reason other than a held lock also exits 1 (BusyBox has no `-E`),
+  so after the open check such a failure would be reported as "busy".
 - An earlier version running at the same time as this one uses the old `.lock` directory and
   isn't excluded, and this version's sweep removes that directory. That needs an old-version
   operation still running after the new code was installed and loaded, i.e. during a self-update.
@@ -1046,6 +1064,6 @@ LuaJIT, and Lua 5.4.
   if the helper is killed from outside in that gap and another operation starts and acts in it.
 - On a network filesystem the lock is only as good as that filesystem's `flock`.
 
-**Revisit if:** a supported platform lacks `perl` (then add `flock(1)` and `lockf -k` helpers),
-or Rex's Lua gains a file-locking call.
+**Revisit if:** a supported platform has none of `flock`, `lockf`, and `perl`, or Rex's Lua gains
+a file-locking call.
 

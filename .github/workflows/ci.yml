@@ -63,6 +63,7 @@ jobs:
           luajit tests/strict_load_spec.lua
           luajit tests/strict_read_spec.lua
           luajit tests/oplock_spec.lua
+          luajit tests/oplock_helpers_spec.lua
           luajit tests/shell_sync_spec.lua
           luajit tests/shell_snapshot_spec.lua
           luajit tests/job_spec.lua
@@ -97,6 +98,7 @@ jobs:
           lua5.4 tests/strict_load_spec.lua
           lua5.4 tests/strict_read_spec.lua
           lua5.4 tests/oplock_spec.lua
+          lua5.4 tests/oplock_helpers_spec.lua
           lua5.4 tests/shell_sync_spec.lua
           lua5.4 tests/shell_snapshot_spec.lua
           lua5.4 tests/job_spec.lua
@@ -132,6 +134,7 @@ jobs:
           rex config check tests/strict_load_spec.lua
           rex config check tests/strict_read_spec.lua
           rex config check tests/oplock_spec.lua
+          rex config check tests/oplock_helpers_spec.lua
           rex config check tests/shell_sync_spec.lua
           rex config check tests/shell_snapshot_spec.lua
           rex config check tests/job_spec.lua
