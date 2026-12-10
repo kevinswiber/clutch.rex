@@ -486,6 +486,14 @@ any loader or pruning any snapshot, so the previous loaders and the snapshots th
 published; the error is returned the same way as a failed loader write (`approve`/`revoke` fail,
 operations show "loaders not updated", `sync` returns it in `error`).
 
+Revisited again 2026-12-10 (fourth review): a snapshot or an approved hook that couldn't be
+hashed (`Shell.sha256` returned nil) still counted as drift: the hook was reported changed and
+the regenerated loaders left it out, so a transient hashing failure silently unpublished
+approved hooks. Now only two digests that were both computed and differ establish drift. A
+failed hash of the snapshot copy is a snapshot error (loaders and snapshots left as they were,
+error returned); a failed hash of an approved hook gives it state `error` in `status()` (listed in
+`errors`, not `changed`, and reported by health), and regeneration treats it the same way.
+
 **Trade-offs:**
 - Inside a hook, `$0`, `${BASH_SOURCE[0]}`, and `status filename` name the copy, so a hook can't
   find sibling files next to itself (documented for plugin authors).

@@ -361,4 +361,56 @@ T.test("an owner that lost the lock after publishing loaders doesn't prune the n
   end
 end)
 
+--- Make `Shell.sha256` fail for paths `match` accepts. Returns a function that restores it.
+local function break_hash(match)
+  return patch(Shell, "sha256", function(orig, path)
+    if match(path) then
+      return nil
+    end
+    return orig(path)
+  end)
+end
+
+T.test("a snapshot that can't be hashed is an error, not a changed hook (review 4)", function()
+  fixture("hash_snapshot")
+  assert_true(Shell.approve("shplug"))
+  local published = {}
+  for _, sh in ipairs(Shell.SHELLS) do
+    published[sh] = Fs.read_file(Shell.loader_path(sh))
+  end
+  local hooks_dir = Shell.hooks_dir()
+  local unpatch = break_hash(function(path)
+    return path:sub(1, #hooks_dir + 1) == hooks_dir .. "/"
+  end)
+  local st = Shell.sync_loaders()
+  unpatch()
+  assert_true(st.error and st.error:find("SHA-256", 1, true), tostring(st.error))
+  assert_eq(#st.changed, 0, "no hook is reported changed")
+  for _, sh in ipairs(Shell.SHELLS) do
+    assert_eq(Fs.read_file(Shell.loader_path(sh)), published[sh], sh .. " loader unchanged")
+  end
+  assert_eq(#sourced(), 3, "the approved hooks stay sourced")
+  assert_sourced_exist("after a failed hash")
+end)
+
+T.test("an approved hook that can't be hashed is an error in status and sync, not drift (review 4)", function()
+  local hooks = fixture("hash_hook")
+  assert_true(Shell.approve("shplug"))
+  local published = Fs.read_file(Shell.loader_path("zsh"))
+  local unpatch = break_hash(function(path)
+    return path == hooks.zsh
+  end)
+  local st = Shell.status()
+  local _, state = Shell.plugin_state("shplug", "zsh")
+  local sync_st = Shell.sync_loaders()
+  unpatch()
+  assert_eq(#st.changed, 0, "status reports no drift")
+  assert_eq(#st.errors, 1, "status reports the hash error")
+  assert_eq(state, "error")
+  assert_true(sync_st.error and sync_st.error:find(hooks.zsh, 1, true), tostring(sync_st.error))
+  assert_eq(#sync_st.changed, 0)
+  assert_eq(Fs.read_file(Shell.loader_path("zsh")), published, "zsh loader unchanged")
+  assert_eq(#sourced(), 3)
+end)
+
 T.finish()
