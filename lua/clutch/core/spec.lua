@@ -195,6 +195,162 @@ local function resolve_plugin_dir(plugin)
   plugin._.is_local = false
 end
 
+--- Fields a user plugin spec may set, beyond the scalar fields merged in `rebuild`.
+local SPEC_FIELDS = {
+  name = true,
+  dir = true,
+  dependencies = true,
+  specs = true,
+  import = true,
+  optional = true,
+  opts = true,
+  keys = true,
+  actions = true,
+  settings = true,
+  modes = true,
+}
+
+--- Expected Lua types for fields where a wrong type is almost certainly a mistake.
+local FIELD_TYPES = {
+  name = { string = true },
+  url = { string = true },
+  dir = { string = true },
+  main = { string = true },
+  branch = { string = true },
+  tag = { string = true },
+  commit = { string = true },
+  version = { string = true, boolean = true },
+  opts = { table = true, ["function"] = true },
+  dependencies = { table = true, string = true },
+  specs = { table = true, string = true },
+  keys = { table = true, ["function"] = true },
+  actions = { table = true, ["function"] = true },
+  settings = { table = true, ["function"] = true },
+  modes = { table = true, ["function"] = true },
+  enabled = { boolean = true, ["function"] = true },
+  cond = { boolean = true, ["function"] = true },
+  lazy = { boolean = true },
+  optional = { boolean = true },
+  virtual = { boolean = true },
+  dev = { boolean = true },
+  pin = { boolean = true },
+  submodules = { boolean = true },
+  priority = { number = true },
+  init = { ["function"] = true },
+  config = { ["function"] = true, boolean = true },
+  deactivate = { ["function"] = true },
+  build = { string = true, table = true, ["function"] = true },
+  shell = { boolean = true, table = true },
+  verify_signature = { boolean = true },
+}
+
+---@param a string
+---@param b string
+---@return integer
+--- Optimal string alignment distance: insertions, deletions, substitutions, and adjacent swaps.
+local function edit_distance(a, b)
+  local d = {}
+  for i = 0, #a do
+    d[i] = { [0] = i }
+  end
+  for j = 0, #b do
+    d[0][j] = j
+  end
+  for i = 1, #a do
+    for j = 1, #b do
+      local ca, cb = a:sub(i, i), b:sub(j, j)
+      local cost = ca == cb and 0 or 1
+      d[i][j] = math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
+      if i > 1 and j > 1 and ca == b:sub(j - 1, j - 1) and a:sub(i - 1, i - 1) == cb then
+        d[i][j] = math.min(d[i][j], d[i - 2][j - 2] + 1)
+      end
+    end
+  end
+  return d[#a][#b]
+end
+
+---@param key string
+---@return string? suggestion
+local function suggest_field(key)
+  local best, best_dist = nil, math.huge
+  for field in pairs(M.known_fields()) do
+    local d = edit_distance(key:lower(), field)
+    if d < best_dist or (d == best_dist and best and field < best) then
+      best, best_dist = field, d
+    end
+  end
+  if best and best_dist <= math.max(1, math.floor(#key / 3)) then
+    return best
+  end
+  return nil
+end
+
+---@type table<string, boolean>?
+local known_fields_cache
+
+--- Every field name a plugin spec may set.
+---@return table<string, boolean>
+function M.known_fields()
+  if not known_fields_cache then
+    known_fields_cache = {}
+    for k in pairs(SPEC_FIELDS) do
+      known_fields_cache[k] = true
+    end
+    for _, k in ipairs(M.SCALAR_FIELDS) do
+      known_fields_cache[k] = true
+    end
+  end
+  return known_fields_cache
+end
+
+--- Warn about unknown fields and report fields of the wrong type, so typos surface instead of
+--- being silently ignored. Unknown fields stay warnings so newer or plugin-specific keys still load.
+---@param raw table
+---@param name string
+function Spec:check_fields(raw, name)
+  local known = M.known_fields()
+  local keys = {}
+  for k in pairs(raw) do
+    keys[#keys + 1] = k
+  end
+  table.sort(keys, function(a, b)
+    return tostring(a) < tostring(b)
+  end)
+  for _, k in ipairs(keys) do
+    local v = raw[k]
+    if type(k) == "number" then
+      if k ~= 1 then
+        self:warn(("Plugin `%s`: ignoring extra positional value %s; only the first entry names the plugin."):format(
+          name,
+          Util.inspect(v)
+        ))
+      end
+    elseif type(k) ~= "string" or not known[k] then
+      local hint = type(k) == "string" and suggest_field(k) or nil
+      self:warn(("Plugin `%s`: unknown field `%s`%s"):format(
+        name,
+        tostring(k),
+        hint and (" (did you mean `" .. hint .. "`?)") or " (ignored)"
+      ))
+    else
+      local allowed = FIELD_TYPES[k]
+      if allowed and not allowed[type(v)] then
+        local expected = {}
+        for t in pairs(allowed) do
+          expected[#expected + 1] = t
+        end
+        table.sort(expected)
+        self:error(("Plugin `%s`: field `%s` should be %s, got %s"):format(
+          name,
+          k,
+          table.concat(expected, " or "),
+          type(v)
+        ))
+      end
+    end
+  end
+end
+
 ---@param raw table
 ---@param opts? {is_pkg?: boolean}
 ---@return table? plugin
@@ -217,6 +373,9 @@ function Spec:add_fragment(raw, opts)
       ))
       return nil
     end
+  end
+  if not (opts and opts.is_pkg) then
+    self:check_fields(raw, raw.name or name)
   end
 
   -- Find existing plugin by name, url, or dir
@@ -435,6 +594,7 @@ local SCALAR_FIELDS = {
   "shell",
   "verify_signature",
 }
+M.SCALAR_FIELDS = SCALAR_FIELDS
 
 --- Rebuild resolved properties for all plugins from their fragments.
 function Spec:rebuild()

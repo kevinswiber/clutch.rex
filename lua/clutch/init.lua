@@ -18,7 +18,7 @@ M.version = Config.version
 ---   require("clutch").setup(spec, opts)
 ---   require("clutch").setup({ spec = spec, ...opts })
 ---
----@param spec any
+---@param spec ClutchSpec|{spec?: ClutchSpec}
 ---@param opts? table
 ---@return table
 function M.setup(spec, opts)

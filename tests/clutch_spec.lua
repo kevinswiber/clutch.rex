@@ -461,6 +461,41 @@ test("spec: plugin names must be a single safe directory under the root", functi
   end
 end)
 
+test("spec: unknown fields warn with suggestions, wrong types error", function()
+  local function notifs_for(raw)
+    local by_level = { warn = {}, error = {} }
+    for _, n in ipairs(SpecMod.Spec.new({ raw }).notifs) do
+      by_level[n.level] = by_level[n.level] or {}
+      table.insert(by_level[n.level], n.msg)
+    end
+    return by_level
+  end
+
+  local n = notifs_for({ "owner/repo", opt = {}, depdendencies = {}, colour = "red" })
+  assert_eq(#n.warn, 3)
+  assert_eq(#n.error, 0)
+  local all = table.concat(n.warn, "\n")
+  assert_true(all:find("unknown field `opt` (did you mean `opts`?)", 1, true) ~= nil, all)
+  assert_true(all:find("unknown field `depdendencies` (did you mean `dependencies`?)", 1, true) ~= nil, all)
+  assert_true(all:find("unknown field `colour` (ignored)", 1, true) ~= nil, all)
+
+  n = notifs_for({ "owner/repo", opts = "fast", lazy = "yes" })
+  assert_eq(#n.error, 2, table.concat(n.error, "\n"))
+  assert_true(table.concat(n.error, "\n"):find("field `opts` should be function or table, got string", 1, true) ~= nil)
+
+  -- Nested dependency specs are checked too.
+  n = notifs_for({ "owner/repo", dependencies = { { "owner/dep", otps = {} } } })
+  assert_eq(#n.warn, 1)
+  assert_true(n.warn[1]:find("`dep`: unknown field `otps` (did you mean `opts`?)", 1, true) ~= nil, n.warn[1])
+
+  -- Every documented example spec loads without notices.
+  for _, file in ipairs({ "examples/config-specs/plugins/example.lua" }) do
+    local chunk = assert(loadfile(file))
+    local spec = SpecMod.Spec.new(chunk())
+    assert_eq(#spec.notifs, 0, file .. ": " .. Util.inspect(spec.notifs))
+  end
+end)
+
 test("hardening: owner/repo shorthand, dev.patterns fallback, and self-clean guard", function()
   local dev_root = Util.join(tmp_root, "dev_patterns")
   local local_plug = Util.join(dev_root, "local-one.rex")

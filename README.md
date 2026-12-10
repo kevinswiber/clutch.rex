@@ -110,6 +110,8 @@ return {
 }
 ```
 
+clutch.rex checks every spec as it loads. An unknown field is a warning with a suggestion (``unknown field `opt` (did you mean `opts`?)``), and a field of the wrong type is an error. Both appear in the Rex log and in **Plugins: Health Check** (`rex do clutch_health`). For checks while you edit, add `---@type ClutchSpec` above the `return` and point lua-language-server at clutch.rex's `lua/` directory (it ships annotations in `lua/clutch/types.lua`).
+
 ## Writing a Rex Plugin
 
 A Rex plugin repository can follow either the recommended `lua/<module>/` layout (keeps importable Lua separate from `tests/`, `shell/`, and root `clutch.lua` metadata) or a flat single-file layout (`my_plugin.lua` at the root):

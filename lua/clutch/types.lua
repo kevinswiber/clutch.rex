@@ -1,0 +1,65 @@
+---@meta
+-- Type annotations for lua-language-server. Not loaded at runtime.
+--
+-- Annotate a spec file so the editor flags typos and wrong types before Rex loads it:
+--
+--   ---@type ClutchSpec
+--   return {
+--     { "owner/repo", opts = {} },
+--   }
+
+---@alias ClutchSpec ClutchPluginSpec|ClutchImportSpec|string|(ClutchPluginSpec|ClutchImportSpec|string)[]
+
+---@class ClutchImportSpec
+---@field import string|fun(): ClutchSpec Module (or directory of modules) returning specs
+---@field name? string Required when `import` is a function
+---@field enabled? boolean|fun(): boolean
+---@field cond? boolean|fun(): boolean
+
+---@class ClutchKeySpec
+---@field [1] string Key chord, e.g. "cmd+shift+t" or "mode/key"
+---@field [2] string|fun(ctx: table, args: table): any Action name or function
+---@field args? table
+
+---@class ClutchActionSpec
+---@field name string
+---@field title? string
+---@field category? string
+---@field description? string
+---@field keywords? string
+---@field method? string Function on the plugin's main module, called as `require(main)[method](ctx, args)`
+---@field run? fun(ctx: table, args: table): any
+
+---@class ClutchPluginSpec
+---@field [1]? string "owner/repo", a git URL, or a local path
+---@field name? string Directory name under the plugin root; letters, digits, `.`, `_`, `-`
+---@field url? string Git URL
+---@field dir? string Local plugin directory (not managed by git)
+---@field dev? boolean Load from `dev.path` instead of cloning
+---@field virtual? boolean Config-only spec with no code (settings, modes, keys)
+---@field main? string Lua module whose `setup(opts)` is called
+---@field opts? table|fun(plugin: table, opts: table): table? Passed to `setup()`
+---@field config? boolean|fun(plugin: table, opts: table) Replace the default `setup(opts)` call
+---@field init? fun(plugin: table) Runs at startup, before any plugin loads
+---@field deactivate? fun(plugin: table)
+---@field build? string|string[]|fun(plugin: table) Runs after install or update
+---@field enabled? boolean|fun(): boolean
+---@field cond? boolean|fun(plugin: table): boolean
+---@field optional? boolean Only applies if another spec also declares the plugin
+---@field lazy? boolean Defer loading until `require`, an action, or a key triggers it
+---@field event? any Reserved: currently only marks the plugin lazy; no events trigger loading yet
+---@field priority? number Load order for non-lazy plugins (higher first, default 50)
+---@field dependencies? string|(ClutchPluginSpec|string)[]
+---@field specs? ClutchSpec Additional top-level specs declared alongside this plugin
+---@field branch? string
+---@field tag? string
+---@field commit? string
+---@field version? string|false Semver range, e.g. "^1.0" or "*"
+---@field pin? boolean Never update
+---@field submodules? boolean
+---@field keys? ClutchKeySpec[]|fun(plugin: table, keys: ClutchKeySpec[]): ClutchKeySpec[]?
+---@field actions? ClutchActionSpec[]|fun(plugin: table, actions: ClutchActionSpec[]): ClutchActionSpec[]?
+---@field settings? table|fun(plugin: table, settings: table): table?
+---@field modes? table<string, table>|fun(plugin: table, modes: table): table?
+---@field shell? boolean|{zsh?: boolean, bash?: boolean, fish?: boolean}
+---@field verify_signature? boolean
