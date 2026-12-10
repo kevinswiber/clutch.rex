@@ -454,7 +454,9 @@ end
 ---
 --- Nothing changes before the target's signature is verified (when required), also when only
 --- a forced reset at the current commit is needed. A checkout that moved HEAD counts as an
---- update even when its submodules or build then fail, so the run reloads.
+--- update even when its submodules or build then fail, so the run reloads; so does a forced
+--- discard that failed after it started changing files. A plugin with an unfinished forced
+--- discard fails unless `force` is set.
 ---@param plugin table
 ---@param summary table
 ---@param force? boolean
@@ -462,13 +464,17 @@ local function apply_update(plugin, summary, force)
   local function fail(err)
     summary.failed[#summary.failed + 1] = { name = plugin.name, error = err }
   end
+  local pending = Git.discard_pending(plugin.dir) ~= nil
+  if pending and not force then
+    return fail("Held back: " .. Git.DISCARD_INCOMPLETE)
+  end
   local before = Git.info(plugin.dir) or {}
   local target, terr = Git.resolve_target(plugin)
   if not target then
     return fail(terr or "Could not resolve update target")
   end
   local same = before.commit and target.commit and before.commit == target.commit
-  local discard = force and (before.dirty or Git.discard_pending(plugin.dir) ~= nil)
+  local discard = force and (before.dirty or pending)
   local incomplete = Git.submodules_incomplete(plugin)
   if same and not discard and not incomplete then
     summary.up_to_date[#summary.up_to_date + 1] = plugin.name
@@ -481,10 +487,27 @@ local function apply_update(plugin, summary, force)
     end
   end
 
+  --- Report a forced discard that failed after it started changing files: HEAD didn't move,
+  --- but the files did, and the plugin is now held back, so the run must reload.
+  local function partly_discarded()
+    summary.updated[#summary.updated + 1] = {
+      name = plugin.name,
+      from = before.short_commit or before.commit,
+      to = before.short_commit or before.commit,
+      branch = before.branch,
+      tag = before.tag,
+      subject = before.subject,
+      discard_incomplete = true,
+    }
+  end
+
   if same then
     if discard then
-      local dok, derr = Git.discard_changes(plugin.dir)
+      local dok, derr, dchanged = Git.discard_changes(plugin.dir)
       if not dok then
+        if dchanged then
+          partly_discarded()
+        end
         return fail(derr)
       end
     end
@@ -504,8 +527,11 @@ local function apply_update(plugin, summary, force)
     return
   end
 
-  local cok, cerr, moved = Git.checkout(plugin, target, { force = force })
+  local cok, cerr, moved, changed = Git.checkout(plugin, target, { force = force })
   if not cok and not moved then
+    if changed then
+      partly_discarded()
+    end
     return fail(cerr or "Checkout failed")
   end
   -- The checkout moved, so this is an update whether or not the rest succeeds: the caller must
@@ -825,7 +851,9 @@ end
 
 --- Put one installed plugin at its locked commit. Nothing changes before the commit is found
 --- and, when required, its signature verified, also when only a forced reset at the locked
---- commit (or finishing its submodules) is needed.
+--- commit (or finishing its submodules) is needed. A plugin with an unfinished forced discard
+--- fails unless `force` is set; a forced discard that fails after it started changing files is
+--- reported as restored too (see apply_update).
 ---@param plugin table
 ---@param entry {commit: string}
 ---@param summary table
@@ -834,9 +862,13 @@ local function restore_plugin(plugin, entry, summary, force)
   local function fail(err)
     summary.failed[#summary.failed + 1] = { name = plugin.name, error = err }
   end
+  local pending = Git.discard_pending(plugin.dir) ~= nil
+  if pending and not force then
+    return fail("Held back: " .. Git.DISCARD_INCOMPLETE)
+  end
   local info = Git.info(plugin.dir) or {}
   local same = info.commit == entry.commit
-  local discard = force and (info.dirty or Git.discard_pending(plugin.dir) ~= nil)
+  local discard = force and (info.dirty or pending)
   local incomplete = Git.submodules_incomplete(plugin)
   if same and not discard and not incomplete then
     summary.unchanged[#summary.unchanged + 1] = plugin.name
@@ -856,10 +888,22 @@ local function restore_plugin(plugin, entry, summary, force)
       return fail("Signature verification failed (refusing restore): " .. tostring(sig_err))
     end
   end
+  --- See `partly_discarded` in apply_update.
+  local function partly_discarded()
+    summary.restored[#summary.restored + 1] = {
+      name = plugin.name,
+      from = info.short_commit,
+      to = info.short_commit,
+      discard_incomplete = true,
+    }
+  end
   if same then
     if discard then
-      local dok, derr = Git.discard_changes(plugin.dir)
+      local dok, derr, dchanged = Git.discard_changes(plugin.dir)
       if not dok then
+        if dchanged then
+          partly_discarded()
+        end
         return fail(derr)
       end
     end
@@ -875,8 +919,11 @@ local function restore_plugin(plugin, entry, summary, force)
     end
     return
   end
-  local cok, cerr, moved = Git.checkout(plugin, { kind = "commit", ref = sha, commit = sha }, { force = force })
+  local cok, cerr, moved, changed = Git.checkout(plugin, { kind = "commit", ref = sha, commit = sha }, { force = force })
   if not cok and not moved then
+    if changed then
+      partly_discarded()
+    end
     return fail(cerr or "Restore checkout failed")
   end
   local item = {
