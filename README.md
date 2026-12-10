@@ -308,10 +308,13 @@ Plugins that ship shell integration (`shell/zsh/*.zsh`, `shell/bash/*.bash`, `sh
 
 Approve hooks in **Plugins: Shell Hooks** after an install or update brings them in (**Plugins: Last Background Run** and the script's output list hooks that wait for approval; SHA-256 pinned in `~/.local/state/rex/clutch/shell-trust.json`, automatically paused if an update modifies the hook), or opt in/out declaratively in your plugin spec (`shell = true`, `shell = false`, or `shell = { zsh = true, fish = true, bash = false }`).
 
+An approved hook isn't sourced from the plugin's checkout. When clutch.rex writes the loaders, it copies each approved hook to `~/.local/share/rex/clutch/shell/hooks/<sha256>.<shell>`, checks the copy's SHA-256 against your approval, and sources the copy, so the loader runs exactly the bytes you approved even if the hook file is edited afterwards. A hook that changed since approval is left out until you approve it again. Hooks enabled with `shell = true` aren't pinned to a hash and are sourced from the plugin directly.
+
 ## Security
 
 - **`clutch.lua` sandboxing:** Plugin self-metadata runs in an empty Lua sandbox (no globals, no bytecode) with an explicit allowlist (`name`, `main`, `dependencies`, `opts`, `shell`). Plugins cannot inject `build`, `init`, `config`, `settings`, `keys`, or `actions`.
 - **Plugin names:** A plugin's `name` (explicit, derived from its URL, or set by its own `clutch.lua`) must be a single directory name of letters, digits, `.`, `_`, and `-`. Names starting with `.`, ending in `.cloning`, or reserved by clutch.rex (`shell`, `clutch.rex`) are rejected, so no spec can place a plugin outside the plugin root. A spec whose repo is named `clutch.rex` configures clutch.rex itself (see [Updating clutch.rex](#updating-clutchrex)); a plugin's `clutch.lua` can't.
+- **Shell hooks:** Loaders source snapshots of the approved bytes, named by their SHA-256, never a plugin's live hook file (see [Shell hooks](#shell-hooks)). Hook paths with control characters are refused, and the labels in loader comments are percent-encoded.
 - **Git hardening:** All git commands run with `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.ext.allow=never`; `http://` and `git://` URLs are rejected by default (`security.allow_insecure_urls = false`).
 - **Staged installs:** A plugin is cloned, checked out at its locked or configured revision, and signature-checked in a hidden `.staging-*` directory under the plugin root, then moved into place. The move never replaces or deletes anything already at the plugin's directory (a directory, even an empty one, a file, or a symlink): that install fails with `<dir> already exists; not replacing it` instead. A clone that fails any step leaves nothing behind, so an unverified or wrong-revision checkout is never loaded. Leftover staging directories from an interrupted install or update are removed by the next install or update. clutch.rex's own updates are staged the same way (see [Updating clutch.rex](#updating-clutchrex)).
 - **One operation at a time:** Install, update, clean, restore, sync, and build hold a lock (`<root>/.lock`). A second caller gets a "another clutch.rex operation is running" error instead of racing the first. A lock older than 10 minutes (or three times `git.timeout`), or one whose owner died before recording when it started (after 2 minutes), is treated as abandoned and taken over. Only one process can take over a given stale lock, and a process releases the lock only if it still holds it.
@@ -323,7 +326,7 @@ Approve hooks in **Plugins: Shell Hooks** after an install or update brings them
 | --- | --- |
 | `~/.local/share/rex/clutch/clutch.rex/` | clutch.rex itself (set `REX_CLUTCH_PATH` to use another checkout) |
 | `~/.local/share/rex/clutch/<name>/` | Installed plugins |
-| `~/.local/share/rex/clutch/shell/` | Generated shell hook loaders |
+| `~/.local/share/rex/clutch/shell/` | Generated shell hook loaders, and snapshots of approved hooks under `hooks/` |
 | `~/.config/rex/clutch-lock.json` | Lockfile |
 | `~/.local/state/rex/clutch/` | Shell hook approvals and other state |
 | `~/.local/state/rex/clutch/builds.json` | Which commit each plugin's `build` last ran for, and whether it worked |

@@ -25,7 +25,7 @@ Notes for anyone, human or agent, changing clutch.rex itself. To use clutch.rex,
 | `lua/clutch/manage/lock.lua` | `clutch-lock.json` |
 | `lua/clutch/manage/builds.lua` | `builds.json`: which commit each plugin's `build` last ran for, and which plugins need a build |
 | `lua/clutch/manage/oplock.lua` | Cross-process lock around operations that change the plugin root |
-| `lua/clutch/manage/shell.lua` | Shell hook discovery and SHA-256 approvals |
+| `lua/clutch/manage/shell.lua` | Shell hook discovery, SHA-256 approvals, and the snapshots the loaders source |
 | `lua/clutch/manage/me.lua` | clutch.rex managing its own checkout: when it is safe to change, `preload()`, recovering an interrupted swap |
 | `lua/clutch/manage/job.lua` | Starting `bin/clutch.lua` in the background, its log and status file, the `install.missing` guard |
 | `lua/clutch/script.lua`, `bin/clutch.lua` | The `rex do bin/clutch.lua cmd=...` script: loads the spec by running the user's config, runs one operation, reloads |

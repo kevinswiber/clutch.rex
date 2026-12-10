@@ -848,7 +848,8 @@ local function is_safe_rel_path(p)
   if type(p) ~= "string" or p == "" then
     return false
   end
-  if p:sub(1, 1) == "/" or p:sub(1, 1) == "~" or p:find("\\", 1, true) then
+  -- No control characters: a newline in a hook path must never reach a generated loader.
+  if p:sub(1, 1) == "/" or p:sub(1, 1) == "~" or p:find("\\", 1, true) or p:find("%c") then
     return false
   end
   for seg in p:gmatch("[^/]+") do

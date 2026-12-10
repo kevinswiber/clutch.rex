@@ -381,3 +381,38 @@ lock busy. Release deletes `.lock` only if its token is ours.
 
 **Revisit if:** Rex's Lua gains `flock`, `stat`, or an atomic no-replace rename, or users report
 stuck locks.
+
+## 15. Shell loaders source snapshots of approved hooks
+
+**Status:** Active (2026-12-10)
+
+**Goal:** An approved shell hook runs with exactly the bytes the user approved.
+
+**What we had:** Approval stored the hook's SHA-256, but the generated `init.{zsh,bash,fish}`
+sourced the hook's path in the plugin checkout after a readability check. The hash was compared
+only when the loaders were regenerated, so a hook edited after that ran under the earlier
+approval until the next sync.
+
+**Options considered:**
+- Verify the hash in the loader before sourcing, in all three shells. Rejected: every shell start
+  would run `shasum`/`sha256sum` per hook, and the check and the `source` read the file twice, so
+  it races anyway.
+- **Copy the approved bytes into a clutch-owned file named by their SHA-256 and source that.**
+
+**Decision:** `Shell.sync_loaders` reads each approved hook once, writes it to a temp file under
+`<root>/shell/hooks/`, hashes the copy, and keeps it as `<sha256>.<shell>` only if that matches the
+approval; otherwise the hook is reported changed and left out. Loaders source only those copies.
+Snapshots no loader uses are deleted. `shell` is a reserved plugin name, so no plugin path can
+reach that directory. Hook paths with control characters are refused, and loader comment labels
+are percent-encoded so nothing from plugin metadata can start a new line in a loader.
+
+**Trade-offs:**
+- Inside a hook, `$0`, `${BASH_SOURCE[0]}`, and `status filename` name the copy, so a hook can't
+  find sibling files next to itself (documented for plugin authors).
+- Hooks enabled with `shell = true` aren't hashed, so they are still sourced from the plugin
+  directory; the user opted into whatever the plugin ships.
+- Anyone who can write to `<root>/shell/` can still change what runs, as they could edit the
+  loaders before.
+
+**Revisit if:** Plugin authors need hooks that locate their own files (then export the plugin
+directory to the hook), or users want `shell = true` hooks pinned too.

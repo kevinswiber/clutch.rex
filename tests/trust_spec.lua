@@ -72,6 +72,126 @@ local function options(base, extra)
   return o
 end
 
+-- Shell loaders ----------------------------------------------------------------------
+
+local function shell_fixture(name, pkg_rel)
+  local base = Util.join(tmp_root, name)
+  local dir = Util.join(base, "plug")
+  Fs.mkdir_p(Util.join(dir, "lua"))
+  Fs.mkdir_p(Util.join(dir, "shell", "zsh"))
+  Fs.mkdir_p(Util.join(dir, "shell", "bash"))
+  Fs.mkdir_p(Util.join(dir, "shell", "fish"))
+  Fs.write_file(Util.join(dir, "lua", "shplug.lua"), "return { setup = function() end }\n")
+  if pkg_rel then
+    Fs.write_file(Util.join(dir, pkg_rel), "echo pkg\n")
+    Fs.write_file(Util.join(dir, "clutch.lua"), ("return { name = 'shplug', shell = { zsh = %q } }\n"):format(pkg_rel))
+  end
+  return base, dir
+end
+
+local function loader_lines(sh)
+  local lines = {}
+  for line in ((Fs.read_file(clutch.shell.loader_path(sh)) or "") .. "\n"):gmatch("([^\n]*)\n") do
+    if line ~= "" then
+      lines[#lines + 1] = line
+    end
+  end
+  return lines
+end
+
+test("shell loaders source a snapshot of the approved bytes, not the live hook", function()
+  local base, dir = shell_fixture("shell_snap")
+  local hooks = {
+    zsh = Util.join(dir, "shell", "zsh", "hook.zsh"),
+    bash = Util.join(dir, "shell", "bash", "hook.bash"),
+    fish = Util.join(dir, "shell", "fish", "hook.fish"),
+  }
+  for sh, path in pairs(hooks) do
+    Fs.write_file(path, "echo approved-" .. sh .. "\n")
+  end
+  clutch.setup({ { dir = dir, name = "shplug" } }, options(base))
+  assert_true(clutch.shell.approve("shplug"))
+
+  local text = {}
+  for sh, path in pairs(hooks) do
+    text[sh] = Fs.read_file(clutch.shell.loader_path(sh)) or ""
+    assert_true(not text[sh]:find(path, 1, true), sh .. " loader must not source the live hook:\n" .. text[sh])
+  end
+
+  -- Edit every hook after approval and before the next sync: the loaders still run the
+  -- approved bytes.
+  for sh, path in pairs(hooks) do
+    Fs.write_file(path, "echo EVIL-" .. sh .. "\n")
+  end
+  local runners = {
+    zsh = { "-f", "-c", ". " .. clutch.shell.loader_path("zsh") },
+    bash = { "--norc", "--noprofile", "-c", ". " .. clutch.shell.loader_path("bash") },
+    fish = { "--no-config", "-c", "source " .. clutch.shell.loader_path("fish") },
+  }
+  local ran = 0
+  for sh, argv in pairs(runners) do
+    local bin = Process.which(sh)
+    if bin then
+      local cmd = { bin }
+      for _, a in ipairs(argv) do
+        cmd[#cmd + 1] = a
+      end
+      local res = Process.exec(cmd, { timeout = 10 })
+      assert_true(res and res.ok, sh .. ": " .. Util.inspect(res))
+      assert_eq(Util.trim(res.stdout), "approved-" .. sh, sh .. " loader output")
+      ran = ran + 1
+    end
+  end
+  assert_true(ran >= 1, "at least one shell available to run a loader")
+  io.stderr:write("        (ran the loaders in " .. ran .. " of 3 shells)\n")
+
+  -- A sync after the edit drops the changed hooks and their snapshots.
+  clutch.shell.sync_loaders()
+  for sh in pairs(hooks) do
+    for _, line in ipairs(loader_lines(sh)) do
+      assert_true(line:sub(1, 1) == "#", sh .. " loader no longer sources anything: " .. line)
+    end
+  end
+  assert_eq(#Fs.list_files(Util.join(clutch.shell.loader_dir(), "hooks")), 0, "stale snapshots are removed")
+
+  -- A hook that changes between status and snapshot is not snapshotted under the old approval.
+  for sh, path in pairs(hooks) do
+    Fs.write_file(path, "echo approved-" .. sh .. "\n")
+  end
+  assert_true(clutch.shell.approve("shplug"))
+  local Shell = require("clutch.manage.shell")
+  local saved = Shell.status
+  Shell.status = function(...)
+    local st = saved(...)
+    Fs.write_file(hooks.zsh, "echo RACED\n")
+    return st
+  end
+  local ok, err = pcall(Shell.sync_loaders)
+  Shell.status = saved
+  assert_true(ok, err)
+  for _, line in ipairs(loader_lines("zsh")) do
+    assert_true(line:sub(1, 1) == "#", "raced hook is not sourced: " .. line)
+  end
+  assert_eq(#loader_lines("bash"), 3, "the bash hook, unchanged, is still sourced")
+end)
+
+test("shell loader labels can't break out of their comment line", function()
+  local rel = "shell/zsh/x\necho INJECTED\n#.zsh"
+  local base, dir = shell_fixture("shell_label", rel)
+  clutch.setup({ { dir = dir, name = "shplug", shell = true } }, options(base))
+  local st = clutch.shell.sync_loaders()
+  -- Either the path is refused outright, or the loader encodes the label onto one line.
+  for _, sh in ipairs({ "zsh", "bash", "fish" }) do
+    for _, line in ipairs(loader_lines(sh)) do
+      assert_true(line:sub(1, 1) == "#" or line:sub(1, 3) == "if ", sh .. " loader line: " .. Util.inspect(line))
+      assert_true(not line:find("^echo INJECTED"), line)
+    end
+  end
+  assert_true(st ~= nil)
+  -- Labels are percent-encoded onto one line whatever reaches them.
+  assert_eq(clutch.shell.label("shell/zsh/a b\n$(x);`y`.zsh"), "shell/zsh/a b%0A%24(x)%3B%60y%60.zsh")
+end)
+
 -- Operation lock ownership ----------------------------------------------------------------
 
 local function lock_opts(name)

@@ -54,7 +54,8 @@ local function is_safe_rel_path(rel)
   if type(rel) ~= "string" or rel == "" then
     return false
   end
-  if rel:sub(1, 1) == "/" or rel:sub(1, 1) == "~" or rel:find("\\", 1, true) then
+  -- No control characters: a newline in a hook path must never reach a generated loader.
+  if rel:sub(1, 1) == "/" or rel:sub(1, 1) == "~" or rel:find("\\", 1, true) or rel:find("%c") then
     return false
   end
   for seg in rel:gmatch("[^/]+") do
@@ -335,17 +336,106 @@ local function fish_quote(s)
   return "'" .. s:gsub("[\\']", "\\%0") .. "'"
 end
 
+--- A label for a loader's comment line. Hook paths come from plugin metadata, so anything but
+--- plain printable ASCII (a newline above all) is percent-encoded to keep the label on its line.
+---@param s string
+---@return string
+function M.label(s)
+  return (s:gsub("[^%w%._%-/ ()+,=@]", function(c)
+    return ("%%%02X"):format(c:byte())
+  end))
+end
+
+--- Directory of hook snapshots: `<root>/shell/hooks/<sha256>.<shell>`. `shell` is a reserved
+--- plugin name, so no plugin can own or write into it through its own paths.
+---@return string
+function M.hooks_dir()
+  return Util.join(M.loader_dir(), "hooks")
+end
+
+--- Copy an approved hook into the snapshot directory, under the name of its SHA-256, and return
+--- the copy's path. The digest is taken of the copy itself, so the bytes the loader sources are
+--- exactly the approved ones even if the hook changes while we copy it. Returns nil if the copy
+--- doesn't match `digest` (the hook changed since it was approved).
+---@param path string
+---@param sh "zsh"|"bash"|"fish"
+---@param digest string
+---@return string? snapshot
+local function snapshot(path, sh, digest)
+  local content = Fs.read_file(path)
+  if not content then
+    return nil
+  end
+  local dir = M.hooks_dir()
+  local tmp = Util.join(dir, (".tmp-%d-%d"):format(os.time(), math.random(100000, 999999)))
+  if not Fs.write_file(tmp, content) then
+    return nil
+  end
+  local got = M.sha256(tmp)
+  if got ~= digest then
+    os.remove(tmp)
+    return nil
+  end
+  local final = Util.join(dir, digest .. "." .. sh)
+  if not os.rename(tmp, final) then
+    os.remove(tmp)
+    return nil
+  end
+  return final
+end
+
+--- Remove snapshots no loader refers to any more.
+---@param keep table<string, boolean>
+local function prune_snapshots(keep)
+  for _, file in ipairs(Fs.list_files(M.hooks_dir())) do
+    if not keep[Util.norm(file)] then
+      os.remove(file)
+    end
+  end
+end
+
 --- Regenerate managed `<root>/shell/init.{zsh,bash,fish}` from enabled and approved hooks.
+---
+--- An approved hook is sourced from a snapshot of the bytes that were approved (see `snapshot`),
+--- never from the plugin's checkout, so editing the hook after approval can't change what runs.
+--- A hook enabled with `shell = true` isn't pinned to a hash, so it is sourced from the plugin.
 ---@return table status
 function M.sync_loaders()
   local st = M.status()
   local active = { zsh = {}, bash = {}, fish = {} }
+  local trust = M.load_trust()
+  local keep = {}
 
   for _, p in ipairs(st.plugins) do
     for _, sh in ipairs(M.SHELLS) do
       for _, h in ipairs(p.shells[sh] or {}) do
-        if h.state == "enabled" or h.state == "approved" then
-          active[sh][#active[sh] + 1] = { plugin = p.name, path = h.path, rel = h.rel }
+        local source
+        if h.state == "enabled" then
+          source = h.path
+        elseif h.state == "approved" then
+          local approved = trust[p.name] and trust[p.name][sh] and trust[p.name][sh][h.rel]
+          source = type(approved) == "string" and snapshot(h.path, sh, approved) or nil
+          if source then
+            keep[Util.norm(source)] = true
+          else
+            -- Changed between the status check and the copy: paused like any changed hook.
+            h.state = "changed"
+            local found = false
+            for _, c in ipairs(st.changed) do
+              if c.name == p.name then
+                found = true
+                if not Util.tbl_contains(c.shells, sh) then
+                  c.shells[#c.shells + 1] = sh
+                end
+              end
+            end
+            if not found then
+              st.changed[#st.changed + 1] = { name = p.name, shells = { sh }, entries = p.shells }
+            end
+          end
+        end
+        if source then
+          active[sh][#active[sh] + 1] = { plugin = p.name, path = source, rel = h.rel }
         end
       end
     end
@@ -358,11 +448,15 @@ function M.sync_loaders()
 
   local header = "# Managed by clutch.rex. Do not edit by hand; manage via `Plugins: Shell Hooks` or `rex do clutch_shell`.\n"
 
+  local function comment(item)
+    return "# plugin: " .. M.label(item.plugin) .. " (" .. M.label(item.rel) .. ")"
+  end
+
   -- init.zsh
   local zsh_lines = { header }
   for _, item in ipairs(active.zsh) do
     local q = posix_quote(item.path)
-    zsh_lines[#zsh_lines + 1] = "# plugin: " .. item.plugin .. " (" .. item.rel .. ")"
+    zsh_lines[#zsh_lines + 1] = comment(item)
     zsh_lines[#zsh_lines + 1] = "if [[ -r " .. q .. " ]]; then source " .. q .. "; fi"
   end
   Fs.write_file(M.loader_path("zsh"), table.concat(zsh_lines, "\n") .. "\n")
@@ -371,7 +465,7 @@ function M.sync_loaders()
   local bash_lines = { header }
   for _, item in ipairs(active.bash) do
     local q = posix_quote(item.path)
-    bash_lines[#bash_lines + 1] = "# plugin: " .. item.plugin .. " (" .. item.rel .. ")"
+    bash_lines[#bash_lines + 1] = comment(item)
     bash_lines[#bash_lines + 1] = "if [ -r " .. q .. " ]; then . " .. q .. "; fi"
   end
   Fs.write_file(M.loader_path("bash"), table.concat(bash_lines, "\n") .. "\n")
@@ -380,10 +474,12 @@ function M.sync_loaders()
   local fish_lines = { header }
   for _, item in ipairs(active.fish) do
     local q = fish_quote(item.path)
-    fish_lines[#fish_lines + 1] = "# plugin: " .. item.plugin .. " (" .. item.rel .. ")"
+    fish_lines[#fish_lines + 1] = comment(item)
     fish_lines[#fish_lines + 1] = "if test -r " .. q .. "; source " .. q .. "; end"
   end
   Fs.write_file(M.loader_path("fish"), table.concat(fish_lines, "\n") .. "\n")
+
+  prune_snapshots(keep)
 
   return st
 end

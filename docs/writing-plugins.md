@@ -110,6 +110,10 @@ return {
 
 `clutch.lua` runs in an empty sandbox and may only set `name`, `main`, `dependencies`, `opts`, and `shell`; anything else is ignored. User specs are always merged **after** `clutch.lua`, so user `opts` and settings override the plugin's defaults.
 
+## Shell Hooks
+
+Hooks under `shell/zsh/*.zsh`, `shell/bash/*.bash`, and `shell/fish/(conf.d/)?*.fish` (or the paths your `clutch.lua` names in `shell`) run only after the user approves them. An approved hook is sourced from a copy that clutch.rex keeps under its own data directory (`shell/hooks/<sha256>.<shell>`), not from your repository, so inside the hook `$0`, `${BASH_SOURCE[0]}`, and `status filename` name that copy. Don't locate sibling files relative to the hook; anything else it sources hasn't been approved by the user anyway. Hook paths may not contain control characters.
+
 ## Build Hooks
 
 If your plugin needs a post-install or post-update step (compiling a helper binary, generating completions, etc.), tell users to add `build` to their spec. A plugin's own `clutch.lua` can't declare it, because that would let a plugin run commands without the user writing them:
