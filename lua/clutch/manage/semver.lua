@@ -1,9 +1,9 @@
 -- Pure Lua 5.1 Semver parser and range matcher (modeled on lazy.nvim's semver.lua).
-local Util = require("lazy.core.util")
+local Util = require("clutch.core.util")
 
 local M = {}
 
----@class LazySemver
+---@class ClutchSemver
 ---@field major number
 ---@field minor number
 ---@field patch number
@@ -77,7 +77,7 @@ function Semver:__le(other)
 end
 
 ---@param version string|number[]
----@return LazySemver?
+---@return ClutchSemver?
 function M.version(version)
   if type(version) == "table" then
     return setmetatable({
@@ -106,8 +106,8 @@ function M.version(version)
   return nil
 end
 
----@param versions LazySemver[]
----@return LazySemver?
+---@param versions ClutchSemver[]
+---@return ClutchSemver?
 function M.last(versions)
   local last = versions[1]
   for i = 2, #versions do
@@ -118,13 +118,13 @@ function M.last(versions)
   return last
 end
 
----@class LazySemverRange
----@field from LazySemver
----@field to? LazySemver
+---@class ClutchSemverRange
+---@field from ClutchSemver
+---@field to? ClutchSemver
 local Range = {}
 Range.__index = Range
 
----@param version string|LazySemver
+---@param version string|ClutchSemver
 ---@return boolean
 function Range:matches(version)
   if type(version) == "string" then
@@ -140,7 +140,7 @@ function Range:matches(version)
 end
 
 ---@param spec string
----@return LazySemverRange?
+---@return ClutchSemverRange?
 function M.range(spec)
   if type(spec) ~= "string" then
     return nil
@@ -219,7 +219,7 @@ end
 --- Find the highest tag matching a semver range spec.
 ---@param spec string
 ---@param tags string[]
----@return {tag: string, version: LazySemver}?
+---@return {tag: string, version: ClutchSemver}?
 function M.match_tags(spec, tags)
   local range = M.range(spec)
   if not range then

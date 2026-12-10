@@ -1,11 +1,11 @@
-local Util = require("lazy.core.util")
+local Util = require("clutch.core.util")
 
----@class LazyCoreConfig
+---@class ClutchCoreConfig
 local M = {}
 
 M.version = "0.1.0"
 
--- Resolve lazy.rex's own installation root (4 levels up from lua/lazy/core/config.lua).
+-- Resolve clutch.rex's own installation root (4 levels up from lua/clutch/core/config.lua).
 do
   local src = debug.getinfo(1, "S").source:gsub("^@", "")
   M.me = Util.dirname(Util.dirname(Util.dirname(Util.dirname(src))))
@@ -35,13 +35,13 @@ function M.build_defaults()
   local paths = M.stdpaths()
   return {
     -- Directory where git-managed plugins are installed.
-    root = Util.join(paths.data, "lazy"),
+    root = Util.join(paths.data, "clutch"),
     -- Config directory (used for resolving { import = "..." } and lockfile).
     config_dir = paths.config,
     -- State directory (used for metadata/caches).
-    state_dir = Util.join(paths.state, "lazy"),
+    state_dir = Util.join(paths.state, "clutch"),
     -- Lockfile tracking exact installed commits.
-    lockfile = Util.join(paths.config, "lazy-lock.json"),
+    lockfile = Util.join(paths.config, "clutch-lock.json"),
     -- Default plugin behavior.
     defaults = {
       lazy = false,
@@ -68,28 +68,28 @@ function M.build_defaults()
     },
     -- Startup install behavior.
     -- Defaults to false so `rex config check` and offline server starts stay fast;
-    -- use `Lazy: Sync` / `rex do lazy_sync` or set `install = { missing = true }`.
+    -- use `Plugins: Sync` / `rex do clutch_sync` or set `install = { missing = true }`.
     install = {
       missing = false,
     },
-    -- Package metadata files inside plugins (lazy.lua / rex-plugin.lua).
+    -- Package metadata files inside plugins (clutch.lua / rex-plugin.lua).
     pkg = {
       enabled = true,
-      files = { "lazy.lua", "rex-plugin.lua" },
+      files = { "clutch.lua", "rex-plugin.lua" },
     },
     -- Supply-chain and integrity settings.
     security = {
       -- Reject unencrypted http:// and git:// URLs by default.
       allow_insecure_urls = false,
-      -- When true, refuse to load remote plugins whose HEAD differs from lazy-lock.json
+      -- When true, refuse to load remote plugins whose HEAD differs from clutch-lock.json
       -- or whose working tree has uncommitted tracked changes.
       strict_lockfile = false,
       -- Verify git commit/tag signatures on install/update/verify (can also be set per plugin).
       verify_signature = false,
-      -- Honor exact locked commits from lazy-lock.json during install().
+      -- Honor exact locked commits from clutch-lock.json during install().
       lockfile_install = true,
     },
-    -- Register built-in `lazy*` Rex actions in the Command Palette / CLI.
+    -- Register built-in `clutch*` Rex actions in the Command Palette / CLI.
     actions = {
       enabled = true,
       category = "Plugins",

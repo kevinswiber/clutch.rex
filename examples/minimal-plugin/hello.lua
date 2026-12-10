@@ -3,7 +3,7 @@
 -- Usage in ~/.config/rex/plugins/hello.lua:
 --   return {
 --     {
---       dir = "~/projects/lazy.rex/examples/minimal-plugin",
+--       dir = "~/projects/clutch.rex/examples/minimal-plugin",
 --       name = "hello",
 --       opts = { greeting = "Hello" },
 --     },

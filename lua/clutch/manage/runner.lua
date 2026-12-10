@@ -1,30 +1,30 @@
-local Config = require("lazy.core.config")
-local Process = require("lazy.core.process")
-local Util = require("lazy.core.util")
+local Config = require("clutch.core.config")
+local Process = require("clutch.core.process")
+local Util = require("clutch.core.util")
 
----@class LazyManageRunner
+---@class ClutchManageRunner
 local M = {}
 
----@class LazyRunnerJob
+---@class ClutchRunnerJob
 ---@field name string
 ---@field argv string[]
 ---@field cwd? string
 ---@field env? table<string, string|false>
 ---@field timeout? number
----@field on_before? fun(job: LazyRunnerJob)
----@field on_after? fun(job: LazyRunnerJob, res: LazyProcessResult?, err: string?)
+---@field on_before? fun(job: ClutchRunnerJob)
+---@field on_after? fun(job: ClutchRunnerJob, res: ClutchProcessResult?, err: string?)
 
----@class LazyRunnerResult
+---@class ClutchRunnerResult
 ---@field name string
 ---@field ok boolean
----@field result? LazyProcessResult
+---@field result? ClutchProcessResult
 ---@field error? string
 ---@field elapsed_ms number
 
 --- Execute a list of process jobs in parallel batches up to `concurrency` using `Process.start`.
----@param jobs LazyRunnerJob[]
+---@param jobs ClutchRunnerJob[]
 ---@param opts? {concurrency?: integer}
----@return table<string, LazyRunnerResult>
+---@return table<string, ClutchRunnerResult>
 function M.run_parallel(jobs, opts)
   local concurrency = (opts and opts.concurrency) or Config.options.concurrency or 8
   if concurrency < 1 then

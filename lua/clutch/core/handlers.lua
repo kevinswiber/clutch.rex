@@ -1,8 +1,8 @@
-local Config = require("lazy.core.config")
-local Spec = require("lazy.core.spec")
-local Util = require("lazy.core.util")
+local Config = require("clutch.core.config")
+local Spec = require("clutch.core.spec")
+local Util = require("clutch.core.util")
 
----@class LazyCoreHandlers
+---@class ClutchCoreHandlers
 local M = {}
 
 local function has_rex()

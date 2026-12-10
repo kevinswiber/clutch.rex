@@ -3,7 +3,7 @@
 -- Usage in ~/.config/rex/plugins/scratchpad.lua:
 --   return {
 --     {
---       dir = "~/projects/lazy.rex/examples/structured-plugin",
+--       dir = "~/projects/clutch.rex/examples/structured-plugin",
 --       name = "scratchpad.rex",
 --       opts = { key = "cmd+shift+s" },
 --     },

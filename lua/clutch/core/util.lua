@@ -1,4 +1,4 @@
----@class LazyCoreUtil
+---@class ClutchCoreUtil
 local M = {}
 
 M.unpack = table.unpack or unpack
@@ -290,7 +290,7 @@ end
 ---@param level "debug"|"info"|"warn"|"error"
 ---@param msg string
 function M.log(level, msg)
-  local line = "[lazy] " .. tostring(msg)
+  local line = "[clutch] " .. tostring(msg)
   if type(rex) == "table" and type(rex.log) == "function" then
     pcall(rex.log, level, line)
     return

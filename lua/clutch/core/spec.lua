@@ -1,8 +1,8 @@
-local Config = require("lazy.core.config")
-local Fs = require("lazy.core.fs")
-local Util = require("lazy.core.util")
+local Config = require("clutch.core.config")
+local Fs = require("clutch.core.fs")
+local Util = require("clutch.core.util")
 
----@class LazyCoreSpec
+---@class ClutchCoreSpec
 local M = {}
 
 local Spec = {}
@@ -290,8 +290,8 @@ end
 
 ---@param spec table
 function Spec:import(spec)
-  if spec.import == "lazy" then
-    self:error("You cannot import a spec module named `lazy`.")
+  if spec.import == "clutch" then
+    self:error("You cannot import a spec module named `clutch`.")
     return
   end
 
@@ -574,7 +574,7 @@ local PKG_ALLOWED_FIELDS = {
   shell = true,
 }
 
---- Sanitize a single plugin spec returned from an untrusted `lazy.lua` / `rex-plugin.lua`.
+--- Sanitize a single plugin spec returned from an untrusted `clutch.lua` / `rex-plugin.lua`.
 --- Strips executable hooks (build/init/config/settings/keys/actions) and validates plain data.
 ---@param raw table
 ---@param pkg_path string
@@ -666,13 +666,13 @@ local function load_sandboxed_data_file(pkg_path)
   return ret, nil
 end
 
---- Load optional package metadata (`lazy.lua` / `rex-plugin.lua`) from installed plugin dirs.
+--- Load optional package metadata (`clutch.lua` / `rex-plugin.lua`) from installed plugin dirs.
 --- Evaluated in an empty Lua sandbox with strict field allowlisting.
 function Spec:load_pkg_specs()
   if not Config.options.pkg.enabled then
     return
   end
-  local files = Config.options.pkg.files or { "lazy.lua", "rex-plugin.lua" }
+  local files = Config.options.pkg.files or { "clutch.lua", "rex-plugin.lua" }
   local added = false
   local snapshot = Util.tbl_values(self.plugins)
   for _, plugin in ipairs(snapshot) do
@@ -848,7 +848,7 @@ function M.update_state()
     end
   end
 
-  -- Never mark lazy.rex's managed `shell/` loader dir or its own installation dir for cleanup.
+  -- Never mark clutch.rex's managed `shell/` loader dir or its own installation dir for cleanup.
   installed_dirs["shell"] = nil
   if Config.me and Config.me:sub(1, #prefix) == prefix then
     installed_dirs[Util.basename(Config.me)] = nil

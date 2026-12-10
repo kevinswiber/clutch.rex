@@ -1,14 +1,14 @@
-local Config = require("lazy.core.config")
-local Fs = require("lazy.core.fs")
-local Git = require("lazy.manage.git")
-local Lock = require("lazy.manage.lock")
-local Process = require("lazy.core.process")
-local Runner = require("lazy.manage.runner")
-local Shell = require("lazy.manage.shell")
-local Spec = require("lazy.core.spec")
-local Util = require("lazy.core.util")
+local Config = require("clutch.core.config")
+local Fs = require("clutch.core.fs")
+local Git = require("clutch.manage.git")
+local Lock = require("clutch.manage.lock")
+local Process = require("clutch.core.process")
+local Runner = require("clutch.manage.runner")
+local Shell = require("clutch.manage.shell")
+local Spec = require("clutch.core.spec")
+local Util = require("clutch.core.util")
 
----@class LazyManage
+---@class ClutchManage
 local M = {}
 
 local GIT_ENV = {
@@ -419,7 +419,7 @@ function M.clean(opts)
   return summary
 end
 
---- Restore plugins to exact commits recorded in `lazy-lock.json`.
+--- Restore plugins to exact commits recorded in `clutch-lock.json`.
 ---@param opts? {plugins?: string[]|string, force?: boolean}
 ---@return {restored: table[], unchanged: string[], skipped: string[], failed: table[]}
 function M.restore(opts)
@@ -655,7 +655,7 @@ function M.status()
   }
 end
 
---- Verify integrity of all remote plugins against lazy-lock.json, URL policy, working tree, and optional signatures.
+--- Verify integrity of all remote plugins against clutch-lock.json, URL policy, working tree, and optional signatures.
 ---@param opts? {plugins?: string[]|string}
 ---@return {ok: boolean, verified: table[], issues: table[]}
 function M.verify(opts)
@@ -687,7 +687,7 @@ function M.verify(opts)
         end
         local locked = lock[plugin.name]
         if not locked or not Git.is_full_sha(locked.commit) then
-          plugin_issues[#plugin_issues + 1] = "missing or invalid full commit SHA in lazy-lock.json"
+          plugin_issues[#plugin_issues + 1] = "missing or invalid full commit SHA in clutch-lock.json"
         elseif info.commit ~= locked.commit then
           plugin_issues[#plugin_issues + 1] = "HEAD ("
             .. tostring(info.short_commit or info.commit)
@@ -743,7 +743,7 @@ function M.health()
     record("error", "git", "git executable not found")
   else
     record("ok", "git", git_raw)
-    if git_ver < require("lazy.manage.semver").version("2.19.0") and Config.options.git.filter ~= false then
+    if git_ver < require("clutch.manage.semver").version("2.19.0") and Config.options.git.filter ~= false then
       record("warn", "git filter", "git < 2.19.0 does not support --filter=blob:none; set git.filter = false")
     end
   end
@@ -772,7 +772,7 @@ function M.health()
   local lock = Lock.load()
   for _, plugin in ipairs(select_plugins()) do
     if not plugin._.installed then
-      record("warn", plugin.name, "not installed (run lazy_install or lazy_sync)")
+      record("warn", plugin.name, "not installed (run clutch_install or clutch_sync)")
     elseif plugin._.error then
       record("error", plugin.name, plugin._.error)
     elseif plugin.dir and not plugin.virtual and not plugin._.is_local and Git.is_repo(plugin.dir) then
@@ -785,7 +785,7 @@ function M.health()
         record(
           "warn",
           plugin.name,
-          "origin (" .. origin .. ") differs from spec url (" .. plugin.url .. "); run lazy_update to sync"
+          "origin (" .. origin .. ") differs from spec url (" .. plugin.url .. "); run clutch_update to sync"
         )
       end
       local locked = lock[plugin.name]
@@ -804,7 +804,7 @@ function M.health()
     for _, c in ipairs(Config.to_clean) do
       names[#names + 1] = c.name
     end
-    record("info", "unmanaged plugins", "run lazy_clean to remove: " .. table.concat(names, ", "))
+    record("info", "unmanaged plugins", "run clutch_clean to remove: " .. table.concat(names, ", "))
   end
 
   local shell_st = Shell.status()

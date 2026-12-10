@@ -1,6 +1,6 @@
-local Manage = require("lazy.manage")
+local Manage = require("clutch.manage")
 
----@class LazyUI
+---@class ClutchUI
 local M = {}
 
 ---@param ctx? table
@@ -452,7 +452,7 @@ function M.show_restore_result(res)
     lines[#lines + 1] = { title = "Failed: " .. item.name, subtitle = item.error, icon = "exclamationmark.triangle" }
   end
   if #lines == 0 then
-    lines[1] = { title = "All plugins already match lazy-lock.json", icon = "checkmark.circle" }
+    lines[1] = { title = "All plugins already match clutch-lock.json", icon = "checkmark.circle" }
   end
   M.show_report("Plugins: Restore", lines, #(res.restored or {}) > 0)
 end
@@ -568,7 +568,7 @@ end
 function M.show_profile(res)
   local lines = {
     {
-      title = "Total lazy.setup(): " .. fmt_ms(res.setup_ms),
+      title = "Total clutch.setup(): " .. fmt_ms(res.setup_ms),
       subtitle = tostring(#(res.plugins or {})) .. " loaded plugin(s)",
       icon = "stopwatch",
     },
@@ -602,14 +602,14 @@ function M.show_home()
     #st.to_clean
   )
 
-  local choice = pick("Plugins (lazy)", {
+  local choice = pick("Plugins (clutch)", {
     { id = "status", title = "Installed & Configured Plugins", subtitle = summary, icon = "shippingbox" },
     { id = "sync", title = "Sync", subtitle = "Install missing, clean unused, and update plugins", icon = "arrow.triangle.2.circlepath" },
     { id = "install", title = "Install", subtitle = "Clone missing plugins", icon = "arrow.down.circle" },
     { id = "update", title = "Update", subtitle = "Fetch and update installed plugins", icon = "arrow.up.circle" },
     { id = "check", title = "Check for Updates", subtitle = "Fetch remotes without modifying working trees", icon = "magnifyingglass" },
     { id = "clean", title = "Clean", subtitle = "Remove unused plugins from " .. st.root, icon = "trash" },
-    { id = "restore", title = "Restore", subtitle = "Checkout exact commits from lazy-lock.json", icon = "lock" },
+    { id = "restore", title = "Restore", subtitle = "Checkout exact commits from clutch-lock.json", icon = "lock" },
     { id = "build", title = "Build", subtitle = "Run plugin build hooks", icon = "hammer" },
     { id = "health", title = "Health Check", subtitle = "Verify git, specs, repos, and lockfile", icon = "stethoscope" },
     { id = "verify", title = "Verify Integrity", subtitle = "Check lockfile SHAs, origins, dirty trees, and signatures", icon = "checkmark.shield" },

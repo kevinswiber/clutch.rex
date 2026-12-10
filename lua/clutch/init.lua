@@ -1,13 +1,13 @@
--- lazy.rex: A lazy.nvim-inspired plugin manager for Rex (Lua 5.1 / GopherLua).
-local Actions = require("lazy.actions")
-local Config = require("lazy.core.config")
-local Loader = require("lazy.core.loader")
-local Lock = require("lazy.manage.lock")
-local Manage = require("lazy.manage")
-local Spec = require("lazy.core.spec")
-local Util = require("lazy.core.util")
+-- clutch.rex: A lazy.nvim-inspired plugin manager for Rex (Lua 5.1 / GopherLua).
+local Actions = require("clutch.actions")
+local Config = require("clutch.core.config")
+local Loader = require("clutch.core.loader")
+local Lock = require("clutch.manage.lock")
+local Manage = require("clutch.manage")
+local Spec = require("clutch.core.spec")
+local Util = require("clutch.core.util")
 
----@class Lazy
+---@class Clutch
 local M = {}
 
 M.version = Config.version
@@ -15,8 +15,8 @@ M.version = Config.version
 --- Configure and start the Rex plugin manager.
 ---
 --- Supports both calling styles from lazy.nvim:
----   require("lazy").setup(spec, opts)
----   require("lazy").setup({ spec = spec, ...opts })
+---   require("clutch").setup(spec, opts)
+---   require("clutch").setup({ spec = spec, ...opts })
 ---
 ---@param spec any
 ---@param opts? table
@@ -44,7 +44,7 @@ function M.setup(spec, opts)
   Spec.load(Config.options.spec)
 
   -- Optional auto-install of missing plugins on startup (off by default).
-  if Config.options.install.missing and os.getenv("REX_LAZY_NO_INSTALL") ~= "1" then
+  if Config.options.install.missing and os.getenv("REX_CLUTCH_NO_INSTALL") ~= "1" then
     local rounds = 0
     while rounds < 5 do
       rounds = rounds + 1
@@ -62,7 +62,7 @@ function M.setup(spec, opts)
       if #(res.installed or {}) == 0 then
         break
       end
-      -- Re-parse specs in case newly installed plugins provide `lazy.lua` or imported specs.
+      -- Re-parse specs in case newly installed plugins provide `clutch.lua` or imported specs.
       Spec.load(Config.options.spec)
     end
   end
@@ -74,7 +74,7 @@ function M.setup(spec, opts)
   -- Install package.loaders hook, run init hooks, register lazy triggers, and load eager plugins.
   Loader.startup()
 
-  -- Register built-in `lazy*` Rex Command Palette / CLI actions.
+  -- Register built-in `clutch*` Rex Command Palette / CLI actions.
   Actions.register()
 
   Config.stats.setup_ms = math.max(0, Util.now_ms() - start_ms)
@@ -106,7 +106,7 @@ function M.stats()
   return Manage.profile()
 end
 
--- Expose management operations directly on `require("lazy")` (matching lazy.nvim).
+-- Expose management operations directly on `require("clutch")` (matching lazy.nvim).
 M.install = Manage.install
 M.update = Manage.update
 M.sync = Manage.sync
@@ -119,7 +119,7 @@ M.status = Manage.status
 M.health = Manage.health
 M.verify = Manage.verify
 M.profile = Manage.profile
-M.shell = require("lazy.manage.shell")
+M.shell = require("clutch.manage.shell")
 M.reload_config = Manage.reload_config
 
 return M

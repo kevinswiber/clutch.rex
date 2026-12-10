@@ -1,10 +1,10 @@
-local Config = require("lazy.core.config")
-local Fs = require("lazy.core.fs")
-local Process = require("lazy.core.process")
-local Semver = require("lazy.manage.semver")
-local Util = require("lazy.core.util")
+local Config = require("clutch.core.config")
+local Fs = require("clutch.core.fs")
+local Process = require("clutch.core.process")
+local Semver = require("clutch.manage.semver")
+local Util = require("clutch.core.util")
 
----@class LazyManageGit
+---@class ClutchManageGit
 local M = {}
 
 local GIT_ENV = {
@@ -103,7 +103,7 @@ function M.verify_signature(dir, ref, is_tag)
   return true, Util.trim(res.stderr ~= "" and res.stderr or res.stdout)
 end
 
----@return LazySemver? version
+---@return ClutchSemver? version
 ---@return string? raw
 function M.version()
   local git = Process.find_git()

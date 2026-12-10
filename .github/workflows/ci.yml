@@ -16,10 +16,10 @@ jobs:
 
       - name: Run tests under LuaJIT (Lua 5.1)
         run: |
-          luajit tests/lazy_spec.lua
+          luajit tests/clutch_spec.lua
           luajit tests/git_spec.lua
 
       - name: Run tests under Lua 5.4
         run: |
-          lua5.4 tests/lazy_spec.lua
+          lua5.4 tests/clutch_spec.lua
           lua5.4 tests/git_spec.lua

@@ -1,9 +1,9 @@
-local Config = require("lazy.core.config")
-local Fs = require("lazy.core.fs")
-local Git = require("lazy.manage.git")
-local Util = require("lazy.core.util")
+local Config = require("clutch.core.config")
+local Fs = require("clutch.core.fs")
+local Git = require("clutch.manage.git")
+local Util = require("clutch.core.util")
 
----@class LazyManageLock
+---@class ClutchManageLock
 local M = {}
 
 ---@type table<string, {branch: string, commit: string}>
@@ -42,7 +42,7 @@ function M.get(plugin)
   return M.lock[name]
 end
 
---- Rewrite `lazy-lock.json` deterministically (matching lazy.nvim's clean diff-friendly format).
+--- Rewrite `clutch-lock.json` deterministically (matching lazy.nvim's clean diff-friendly format).
 ---@return boolean ok
 ---@return string? err
 function M.update()

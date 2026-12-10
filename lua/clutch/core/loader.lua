@@ -1,10 +1,10 @@
-local Config = require("lazy.core.config")
-local Fs = require("lazy.core.fs")
-local Handlers = require("lazy.core.handlers")
-local Spec = require("lazy.core.spec")
-local Util = require("lazy.core.util")
+local Config = require("clutch.core.config")
+local Fs = require("clutch.core.fs")
+local Handlers = require("clutch.core.handlers")
+local Spec = require("clutch.core.spec")
+local Util = require("clutch.core.util")
 
----@class LazyCoreLoader
+---@class ClutchCoreLoader
 local M = {}
 
 ---@type table<string, boolean>
@@ -46,7 +46,7 @@ end
 ---@return function|string
 function M.package_loader(modname)
   if type(modname) ~= "string" or modname == "" then
-    return "\n\t[lazy] invalid module name"
+    return "\n\t[clutch] invalid module name"
   end
 
   -- 1. Check currently loading or already-loaded plugins first.
@@ -279,11 +279,11 @@ local function check_strict_lockfile(plugin)
   if plugin._.is_local or plugin.virtual or not plugin.dir then
     return true, nil
   end
-  local Git = require("lazy.manage.git")
-  local Lock = require("lazy.manage.lock")
+  local Git = require("clutch.manage.git")
+  local Lock = require("clutch.manage.lock")
   local locked = Lock.get(plugin)
   if not locked or not Git.is_full_sha(locked.commit) then
-    return false, "strict_lockfile: plugin `" .. plugin.name .. "` has no valid locked commit in lazy-lock.json"
+    return false, "strict_lockfile: plugin `" .. plugin.name .. "` has no valid locked commit in clutch-lock.json"
   end
   local info = Git.info(plugin.dir)
   if not info or not info.commit then
@@ -321,7 +321,7 @@ function M.load(plugins, reason, opts)
       Util.log("error", "Plugin not found: " .. tostring(item))
     elseif not plugin._.loaded and not M._loading[plugin.name] then
       if not plugin._.installed then
-        Util.log("warn", "Plugin `" .. plugin.name .. "` is not installed (run `lazy_install` or `lazy_sync`).")
+        Util.log("warn", "Plugin `" .. plugin.name .. "` is not installed (run `clutch_install` or `clutch_sync`).")
       elseif plugin._.cond == false and not (opts and opts.force) then
         -- skipped by cond
       else

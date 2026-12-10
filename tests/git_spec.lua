@@ -1,4 +1,4 @@
--- Git lifecycle, lockfile, verification, and strict_lockfile tests for lazy.rex.
+-- Git lifecycle, lockfile, verification, and strict_lockfile tests for clutch.rex.
 -- Runs cleanly under Rex GopherLua 5.1 (`rex config check tests/git_spec.lua`),
 -- LuaJIT (`luajit tests/git_spec.lua`), and Lua 5.4 (`lua tests/git_spec.lua`).
 
@@ -6,12 +6,12 @@ local script_path = debug.getinfo(1, "S").source:gsub("^@", "")
 local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."
 package.path = root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;" .. package.path
 
-local Config = require("lazy.core.config")
-local Fs = require("lazy.core.fs")
-local Git = require("lazy.manage.git")
-local Process = require("lazy.core.process")
-local Util = require("lazy.core.util")
-local lazy = require("lazy")
+local Config = require("clutch.core.config")
+local Fs = require("clutch.core.fs")
+local Git = require("clutch.manage.git")
+local Process = require("clutch.core.process")
+local Util = require("clutch.core.util")
+local clutch = require("clutch")
 
 local passed = 0
 local failed = 0
@@ -48,7 +48,7 @@ local function test(name, fn)
   end
 end
 
-local tmp_root = "/tmp/lazy_rex_git_test_" .. tostring(os.time()) .. "_" .. tostring(math.random(10000, 99999))
+local tmp_root = "/tmp/clutch_rex_git_test_" .. tostring(os.time()) .. "_" .. tostring(math.random(10000, 99999))
 Fs.mkdir_p(tmp_root)
 
 local function run_git(dir, args)
@@ -103,7 +103,7 @@ local function make_remote_repo(name, files, opts)
   }
 end
 
-io.stderr:write("Running lazy.rex git & security tests in " .. _VERSION .. "...\n")
+io.stderr:write("Running clutch.rex git & security tests in " .. _VERSION .. "...\n")
 
 test("git lifecycle: install, build, lockfile, check, update, pin, semver, restore, clean, verify, origin sync", function()
   local repo_a = make_remote_repo("plug-a", {
@@ -122,7 +122,7 @@ test("git lifecycle: install, build, lockfile, check, update, pin, semver, resto
 
   local plug_root = Util.join(tmp_root, "git_root")
   local cfg_dir = Util.join(tmp_root, "git_cfg")
-  local lock_path = Util.join(cfg_dir, "lazy-lock.json")
+  local lock_path = Util.join(cfg_dir, "clutch-lock.json")
   local built_count = 0
 
   local spec = {
@@ -154,17 +154,17 @@ test("git lifecycle: install, build, lockfile, check, update, pin, semver, resto
     actions = { enabled = false },
   }
 
-  lazy.setup(spec, opts)
+  clutch.setup(spec, opts)
   assert_true(not Config.plugins["plug-a"]._.installed)
 
   -- 1. Install
-  local inst = lazy.install()
+  local inst = clutch.install()
   assert_eq(#inst.installed, 3, "should install all 3 plugins")
   assert_eq(#inst.failed, 0, "no install failures: " .. Util.inspect(inst.failed))
   assert_eq(built_count, 1, "build hook should run on install")
   assert_true(Fs.fast_file_exists(lock_path), "lockfile should be written")
 
-  local st1 = lazy.status()
+  local st1 = clutch.status()
   local by_name = {}
   for _, p in ipairs(st1.plugins) do
     by_name[p.name] = p
@@ -180,18 +180,18 @@ test("git lifecycle: install, build, lockfile, check, update, pin, semver, resto
   local v13 = repo_v.commit_file("lua/plug_ver.lua", "return { ver = '1.3.0' }\n", "v1.3.0", "v1.3.0")
 
   -- 2. Check updates
-  local chk = lazy.check()
+  local chk = clutch.check()
   assert_eq(#chk.updates, 2, "should find updates for plug-a and plug-ver")
   assert_eq(#chk.pinned, 1, "plug-b should be reported pinned")
 
   -- 3. Update
-  local upd = lazy.update()
+  local upd = clutch.update()
   assert_eq(#upd.updated, 2, "should update plug-a and plug-ver")
   assert_eq(#upd.pinned, 1)
   assert_eq(#upd.failed, 0, "no update failures: " .. Util.inspect(upd.failed))
   assert_eq(built_count, 2, "build hook should re-run on update")
 
-  local st2 = lazy.status()
+  local st2 = clutch.status()
   local by_name2 = {}
   for _, p in ipairs(st2.plugins) do
     by_name2[p.name] = p
@@ -202,7 +202,7 @@ test("git lifecycle: install, build, lockfile, check, update, pin, semver, resto
 
   -- 4. Restore from earlier lockfile snapshot
   Fs.write_file(lock_path, saved_lock)
-  local rest = lazy.restore()
+  local rest = clutch.restore()
   assert_eq(#rest.restored, 2, "should restore plug-a and plug-ver to locked commits")
   assert_eq(#rest.failed, 0)
 
@@ -210,42 +210,42 @@ test("git lifecycle: install, build, lockfile, check, update, pin, semver, resto
   local orphan = Util.join(plug_root, "orphan-plugin")
   Fs.mkdir_p(orphan)
   Fs.write_file(Util.join(orphan, "README.md"), "orphan\n")
-  local dry = lazy.clean({ dry_run = true })
+  local dry = clutch.clean({ dry_run = true })
   assert_eq(#dry.removed, 1)
   assert_true(Fs.is_dir(orphan), "dry_run must not delete directory")
 
-  local cln = lazy.clean()
+  local cln = clutch.clean()
   assert_eq(#cln.removed, 1)
   assert_true(not Fs.is_dir(orphan), "clean must delete unmanaged directory")
 
   -- 6. Integrity verify() + strict_lockfile + lockfile-first install
-  local ver_ok = lazy.verify()
+  local ver_ok = clutch.verify()
   assert_true(ver_ok.ok, "verify() should pass on clean locked repos: " .. Util.inspect(ver_ok.issues))
   assert_eq(#ver_ok.verified, 3)
 
   local tracked_a = Util.join(Config.plugins["plug-a"].dir, "lua", "plug_a.lua")
   local orig_a_src = Fs.read_file(tracked_a)
   Fs.write_file(tracked_a, "return { tampered = true }\n")
-  local ver_dirty = lazy.verify()
+  local ver_dirty = clutch.verify()
   assert_true(not ver_dirty.ok, "verify() should fail on dirty tracked file")
 
   local strict_opts = Util.deepcopy(opts)
   strict_opts.security = { strict_lockfile = true }
-  lazy.setup({ { url = repo_a.url, name = "plug-a" } }, strict_opts)
+  clutch.setup({ { url = repo_a.url, name = "plug-a" } }, strict_opts)
   assert_true(Config.plugins["plug-a"]._.loaded == nil, "strict_lockfile must refuse to load dirty plugin")
   assert_true(Config.plugins["plug-a"]._.error ~= nil)
 
   Fs.write_file(tracked_a, orig_a_src)
   Fs.rm_rf(Config.plugins["plug-a"].dir)
   Fs.write_file(lock_path, saved_lock)
-  lazy.setup({ { url = repo_a.url, name = "plug-a" } }, opts)
-  local inst_locked = lazy.install()
+  clutch.setup({ { url = repo_a.url, name = "plug-a" } }, opts)
+  local inst_locked = clutch.install()
   assert_eq(#inst_locked.installed, 1)
   assert_eq(Git.info(Config.plugins["plug-a"].dir).commit, repo_a.first_commit, "install() must honor locked SHA")
 
   -- 7. Origin URL drift detection + auto-sync on update
-  lazy.setup({ { name = "plug-a", url = repo_b.url } }, opts)
-  local h_drift = lazy.health()
+  clutch.setup({ { name = "plug-a", url = repo_b.url } }, opts)
+  local h_drift = clutch.health()
   local saw_origin_warn = false
   for _, c in ipairs(h_drift.checks) do
     if c.label == "plug-a" and c.detail and c.detail:find("origin", 1, true) then
@@ -253,14 +253,14 @@ test("git lifecycle: install, build, lockfile, check, update, pin, semver, resto
     end
   end
   assert_true(saw_origin_warn, "health() should flag origin URL drift")
-  local upd_origin = lazy.update({ plugins = "plug-a" })
+  local upd_origin = clutch.update({ plugins = "plug-a" })
   assert_eq(#upd_origin.failed, 0, "update() should sync origin cleanly: " .. Util.inspect(upd_origin.failed))
   assert_eq(Git.get_origin(Config.plugins["plug-a"].dir), repo_b.url)
 
   -- 8. Log & profile
-  local logs = lazy.log({ plugins = "plug-a", limit = 5 })
+  local logs = clutch.log({ plugins = "plug-a", limit = 5 })
   assert_true(logs["plug-a"] and #logs["plug-a"] >= 1)
-  local prof = lazy.profile()
+  local prof = clutch.profile()
   assert_true(type(prof.setup_ms) == "number")
 end)
 
@@ -268,5 +268,5 @@ Fs.rm_rf(tmp_root)
 
 io.stderr:write(string.format("\nResults: %d passed, %d failed\n", passed, failed))
 if failed > 0 then
-  error("lazy.rex git test suite failed (" .. tostring(failed) .. " failure(s))", 0)
+  error("clutch.rex git test suite failed (" .. tostring(failed) .. " failure(s))", 0)
 end

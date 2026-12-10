@@ -1,10 +1,10 @@
-# Writing a Rex Plugin for `lazy.rex`
+# Writing a Rex Plugin for `clutch.rex`
 
-This guide covers how to structure, configure, and test a Lua plugin for [Rex](https://www.superlogical.com/rex/docs) managed by `lazy.rex`.
+This guide covers how to structure, configure, and test a Lua plugin for [Rex](https://www.superlogical.com/rex/docs) managed by `clutch.rex`.
 
 ## Directory Layout
 
-`lazy.rex` resolves modules from **both** `<plugin>/lua/` and the plugin repository root (`<plugin>/`).
+`clutch.rex` resolves modules from **both** `<plugin>/lua/` and the plugin repository root (`<plugin>/`).
 
 ### Recommended: `lua/<module>/`
 
@@ -12,7 +12,7 @@ This guide covers how to structure, configure, and test a Lua plugin for [Rex](h
 my-plugin.rex/
 ├── README.md
 ├── LICENSE
-├── lazy.lua                  # optional: plugin self-metadata (dependencies, default opts)
+├── clutch.lua                  # optional: plugin self-metadata (dependencies, default opts)
 ├── lua/
 │   └── my_plugin/
 │       ├── init.lua          # main module exposing M.setup(opts)
@@ -25,14 +25,14 @@ my-plugin.rex/
 Why `lua/<module>/` is recommended for plugin repositories:
 
 - **Separates importable Lua modules** from non-library files (`tests/`, `shell/`, `bin/`, `README.md`, `LICENSE`).
-- **Prevents module name collisions** with root-level files. In particular, `lazy.rex` reads an optional root `lazy.lua` file for plugin metadata — keeping library code under `lua/` ensures root files can never collide with `require("lazy")` or another plugin's module name.
+- **Prevents module name collisions** with root-level files. In particular, `clutch.rex` reads an optional root `clutch.lua` file for plugin metadata — keeping library code under `lua/` ensures root files can never collide with `require("clutch")` or another plugin's module name.
 - **Familiar** to anyone coming from `lazy.nvim` / Neovim.
 
 > **Note for Rex user configs (`~/.config/rex/`):** Unlike Neovim, Rex is Lua-only and puts `~/.config/rex/` directly on `package.path`, so user plugin specs should live in `~/.config/rex/plugins/*.lua` (no `lua/` directory needed). `lua/plugins/` is also supported as a fallback.
 
 ### Flat Single-File Layout
 
-For tiny single-file plugins without extra directories or a root `lazy.lua`, you can skip `lua/` and place the module directly at the repository root:
+For tiny single-file plugins without extra directories or a root `clutch.lua`, you can skip `lua/` and place the module directly at the repository root:
 
 ```text
 hello.rex/
@@ -41,7 +41,7 @@ hello.rex/
 └── hello.lua                 # main module exposing M.setup(opts)
 ```
 
-`lazy.rex` searches in this order:
+`clutch.rex` searches in this order:
 1. `<plugin>/lua/<mod>.lua`
 2. `<plugin>/lua/<mod>/init.lua`
 3. `<plugin>/<mod>.lua`
@@ -49,9 +49,9 @@ hello.rex/
 
 ## Entry Point & `main` Inference
 
-When a user specifies `opts = { ... }` or `config = true`, `lazy.rex` requires the plugin's `main` module and calls `mod.setup(opts)` (falling back to `mod.register(opts)` if `setup` is absent).
+When a user specifies `opts = { ... }` or `config = true`, `clutch.rex` requires the plugin's `main` module and calls `mod.setup(opts)` (falling back to `mod.register(opts)` if `setup` is absent).
 
-If the user doesn't set `main = "..."`, `lazy.rex` infers it from the repository name by stripping `.rex`, `.lua`, `-rex`, `rex-`, and `rex_` affixes and converting `-` to `_` (or `.`):
+If the user doesn't set `main = "..."`, `clutch.rex` infers it from the repository name by stripping `.rex`, `.lua`, `-rex`, `rex-`, and `rex_` affixes and converting `-` to `_` (or `.`):
 
 | Repository name | Inferred `main` candidates tried |
 | --- | --- |
@@ -59,7 +59,7 @@ If the user doesn't set `main = "..."`, `lazy.rex` infers it from the repository
 | `rex-workspaces` | `workspaces`, `rex_workspaces`, `rex-workspaces`, ... |
 | `hello.rex` | `hello`, ... |
 
-If `<plugin>/lua/` contains exactly one top-level module, `lazy.rex` falls back to that module automatically.
+If `<plugin>/lua/` contains exactly one top-level module, `clutch.rex` falls back to that module automatically.
 
 ### Best Practices for `M.setup(opts)`
 
@@ -70,7 +70,7 @@ If `<plugin>/lua/` contains exactly one top-level module, `lazy.rex` falls back 
 
 ## Plugin Lifecycle
 
-1. **`init(plugin)`** (user spec) — Runs during `lazy.setup()`, even if `lazy = true`.
+1. **`init(plugin)`** (user spec) — Runs during `clutch.setup()`, even if `lazy = true`.
 2. **Lazy triggers** — For `lazy = true` plugins, declarative `actions` and `keys` are registered upfront as wrappers that load the plugin on first use. Calling `require("<module>")` from anywhere also triggers lazy loading automatically.
 3. **Load order** (when a plugin loads):
    1. `dependencies` load first.
@@ -78,12 +78,12 @@ If `<plugin>/lua/` contains exactly one top-level module, `lazy.rex` falls back 
    3. Declarative `modes`, `settings`, `actions`, and `keys` are applied.
    4. `config(plugin, opts)` runs (or `require(main).setup(opts)` when `opts` is provided or `config = true`).
 
-## Self-Metadata (`lazy.lua`)
+## Self-Metadata (`clutch.lua`)
 
-A plugin repo can include a root `lazy.lua` (or `rex-plugin.lua`) to declare its own dependencies or default spec metadata:
+A plugin repo can include a root `clutch.lua` (or `rex-plugin.lua`) to declare its own dependencies or default spec metadata:
 
 ```lua
--- lazy.lua at the root of your plugin repository
+-- clutch.lua at the root of your plugin repository
 return {
   name = "my-plugin.rex",
   dependencies = {
@@ -95,11 +95,11 @@ return {
 }
 ```
 
-User specs are always merged **after** `lazy.lua`, so user `opts` and settings override the plugin's defaults.
+User specs are always merged **after** `clutch.lua`, so user `opts` and settings override the plugin's defaults.
 
 ## Build Hooks
 
-If your plugin needs a post-install or post-update step (compiling a helper binary, generating completions, etc.), users or `lazy.lua` can declare `build`:
+If your plugin needs a post-install or post-update step (compiling a helper binary, generating completions, etc.), users or `clutch.lua` can declare `build`:
 
 - Shell command string: `build = "make"` (runs in `plugin.dir` via `/bin/sh -c`)
 - Argv table: `build = { "cargo", "build", "--release" }`
@@ -117,5 +117,5 @@ rex config check tests/my_plugin_spec.lua
 
 See the runnable examples under [examples/](../examples/):
 - [examples/minimal-plugin](../examples/minimal-plugin) — Flat single-file plugin (`hello.lua` at root).
-- [examples/structured-plugin](../examples/structured-plugin) — Multi-file `lua/<mod>/` plugin with `lazy.lua` self-metadata.
+- [examples/structured-plugin](../examples/structured-plugin) — Multi-file `lua/<mod>/` plugin with `clutch.lua` self-metadata.
 - [examples/config-specs](../examples/config-specs) — Example `~/.config/rex/plugins/` specs (remote, lazy actions/keys, virtual key modes).

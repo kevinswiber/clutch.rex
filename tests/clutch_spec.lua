@@ -1,19 +1,19 @@
--- End-to-end test suite for lazy.rex.
--- Runs cleanly under both Rex's GopherLua 5.1 (`rex config check tests/lazy_spec.lua`)
--- and standalone LuaJIT / Lua 5.4 (`luajit tests/lazy_spec.lua`).
+-- End-to-end test suite for clutch.rex.
+-- Runs cleanly under both Rex's GopherLua 5.1 (`rex config check tests/clutch_spec.lua`)
+-- and standalone LuaJIT / Lua 5.4 (`luajit tests/clutch_spec.lua`).
 
 local script_path = debug.getinfo(1, "S").source:gsub("^@", "")
 local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."
 package.path = root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;" .. package.path
 
-local Config = require("lazy.core.config")
-local Fs = require("lazy.core.fs")
-local Loader = require("lazy.core.loader")
-local Lock = require("lazy.manage.lock")
-local Process = require("lazy.core.process")
-local Semver = require("lazy.manage.semver")
-local Util = require("lazy.core.util")
-local lazy = require("lazy")
+local Config = require("clutch.core.config")
+local Fs = require("clutch.core.fs")
+local Loader = require("clutch.core.loader")
+local Lock = require("clutch.manage.lock")
+local Process = require("clutch.core.process")
+local Semver = require("clutch.manage.semver")
+local Util = require("clutch.core.util")
+local clutch = require("clutch")
 
 local passed = 0
 local failed = 0
@@ -50,7 +50,7 @@ local function test(name, fn)
   end
 end
 
-local tmp_root = "/tmp/lazy_rex_test_" .. tostring(os.time()) .. "_" .. tostring(math.random(10000, 99999))
+local tmp_root = "/tmp/clutch_rex_test_" .. tostring(os.time()) .. "_" .. tostring(math.random(10000, 99999))
 Fs.mkdir_p(tmp_root)
 
 local function run_git(dir, args)
@@ -105,7 +105,7 @@ local function make_remote_repo(name, files, opts)
   }
 end
 
-io.stderr:write("Running lazy.rex tests in " .. _VERSION .. "...\n")
+io.stderr:write("Running clutch.rex tests in " .. _VERSION .. "...\n")
 
 test("semver: parse, compare, ranges, and tag matching", function()
   local v1 = Semver.version("v1.2.3")
@@ -149,7 +149,7 @@ test("spec: fragment merging, opts, optional, enabled, cond, dev", function()
   Fs.write_file(Util.join(dev_b, "lua", "beta.lua"), "return { ok = true }\n")
 
   local cond_loaded = false
-  lazy.setup({
+  clutch.setup({
     {
       dir = local_a,
       name = "alpha",
@@ -178,7 +178,7 @@ test("spec: fragment merging, opts, optional, enabled, cond, dev", function()
   }, {
     root = Util.join(tmp_root, "plugins_spec_test"),
     config_dir = Util.join(tmp_root, "cfg_spec_test"),
-    lockfile = Util.join(tmp_root, "cfg_spec_test", "lazy-lock.json"),
+    lockfile = Util.join(tmp_root, "cfg_spec_test", "clutch-lock.json"),
     dev = { path = dev_root },
     actions = { enabled = false },
   })
@@ -247,7 +247,7 @@ test("loader: priority order, dependencies, lazy require, register() fallback, a
   Fs.mkdir_p(Util.join(plug_dir, "auto_entry", "plugin"))
   Fs.write_file(
     Util.join(plug_dir, "auto_entry", "plugin", "01_boot.lua"),
-    "_G.__lazy_test_auto_entry = true\n"
+    "_G.__clutch_test_auto_entry = true\n"
   )
 
   -- Write an imported spec file in lua/plugins/extra.lua
@@ -265,12 +265,12 @@ test("loader: priority order, dependencies, lazy require, register() fallback, a
 
   local order = {}
   local init_ran = false
-  _G.__lazy_test_auto_entry = nil
+  _G.__clutch_test_auto_entry = nil
   package.loaded["lazy_mod"] = nil
   package.loaded["dep_lib"] = nil
   package.loaded["reg_plug"] = nil
 
-  lazy.setup({
+  clutch.setup({
     {
       name = "low_prio",
       virtual = true,
@@ -308,7 +308,7 @@ test("loader: priority order, dependencies, lazy require, register() fallback, a
   }, {
     root = Util.join(tmp_root, "root_loader"),
     config_dir = cfg_dir,
-    lockfile = Util.join(cfg_dir, "lazy-lock.json"),
+    lockfile = Util.join(cfg_dir, "clutch-lock.json"),
     actions = { enabled = false },
   })
 
@@ -317,7 +317,7 @@ test("loader: priority order, dependencies, lazy require, register() fallback, a
   assert_true(init_ran, "init() should run even for lazy=true plugin")
   assert_true(Config.plugins["lazy_mod"]._.loaded == nil, "lazy plugin must not be loaded at startup")
   assert_true(Config.plugins["dep_lib"]._.loaded == nil, "dependency of lazy plugin must stay unloaded")
-  assert_true(_G.__lazy_test_auto_entry == true, "imported plugin's plugin/*.lua should execute")
+  assert_true(_G.__clutch_test_auto_entry == true, "imported plugin's plugin/*.lua should execute")
 
   -- Check `.register(opts)` fallback worked
   local reg = require("reg_plug")
@@ -332,10 +332,10 @@ test("loader: priority order, dependencies, lazy require, register() fallback, a
   assert_eq(lm.dep_val, 42)
 
   -- Test deactivate() clears loaded state and package.loaded
-  lazy.deactivate("lazy_mod")
+  clutch.deactivate("lazy_mod")
   assert_true(Config.plugins["lazy_mod"]._.loaded == nil)
   assert_true(package.loaded["lazy_mod"] == nil)
-  _G.__lazy_test_auto_entry = nil
+  _G.__clutch_test_auto_entry = nil
 end)
 
 test("handlers: lazy action triggers plugin load before running", function()
@@ -357,7 +357,7 @@ test("handlers: lazy action triggers plugin load before running", function()
   )
 
   package.loaded["act_plug"] = nil
-  lazy.setup({
+  clutch.setup({
     {
       dir = act_plug,
       name = "act_plug",
@@ -373,7 +373,7 @@ test("handlers: lazy action triggers plugin load before running", function()
   }, {
     root = Util.join(tmp_root, "root_handlers"),
     config_dir = Util.join(tmp_root, "cfg_handlers"),
-    lockfile = Util.join(tmp_root, "cfg_handlers", "lazy-lock.json"),
+    lockfile = Util.join(tmp_root, "cfg_handlers", "clutch-lock.json"),
     actions = { enabled = false },
   })
 
@@ -387,11 +387,11 @@ test("handlers: lazy action triggers plugin load before running", function()
   assert_true(p._.loaded ~= nil, "invoking lazy action should load plugin")
 end)
 
-test("pkg metadata: lazy.lua inside plugin repo merges optional base spec", function()
+test("pkg metadata: clutch.lua inside plugin repo merges optional base spec", function()
   local pkg_dir = Util.join(tmp_root, "pkg_plug")
   Fs.mkdir_p(Util.join(pkg_dir, "lua"))
   Fs.write_file(
-    Util.join(pkg_dir, "lazy.lua"),
+    Util.join(pkg_dir, "clutch.lua"),
     [[
     return {
       name = "pkg_plug",
@@ -409,7 +409,7 @@ test("pkg metadata: lazy.lua inside plugin repo merges optional base spec", func
   )
 
   package.loaded["pkg_plug"] = nil
-  lazy.setup({
+  clutch.setup({
     {
       dir = pkg_dir,
       name = "pkg_plug",
@@ -418,7 +418,7 @@ test("pkg metadata: lazy.lua inside plugin repo merges optional base spec", func
   }, {
     root = Util.join(tmp_root, "root_pkg"),
     config_dir = Util.join(tmp_root, "cfg_pkg"),
-    lockfile = Util.join(tmp_root, "cfg_pkg", "lazy-lock.json"),
+    lockfile = Util.join(tmp_root, "cfg_pkg", "clutch-lock.json"),
     actions = { enabled = false },
   })
 
@@ -433,7 +433,7 @@ test("hardening: owner/repo shorthand, dev.patterns fallback, and self-clean gua
   Fs.mkdir_p(Util.join(local_plug, "lua"))
   Fs.write_file(Util.join(local_plug, "lua", "local_one.lua"), "return { ok = true }\n")
 
-  lazy.setup({
+  clutch.setup({
     { "kevinswiber/session-names.rex" },
     { "kevinswiber/with-suffix.rex.git" },
     { "kevinswiber/local-one.rex" },
@@ -441,7 +441,7 @@ test("hardening: owner/repo shorthand, dev.patterns fallback, and self-clean gua
   }, {
     root = Util.join(tmp_root, "root_shorthand"),
     config_dir = Util.join(tmp_root, "cfg_shorthand"),
-    lockfile = Util.join(tmp_root, "cfg_shorthand", "lazy-lock.json"),
+    lockfile = Util.join(tmp_root, "cfg_shorthand", "clutch-lock.json"),
     dev = {
       path = dev_root,
       patterns = { "kevinswiber" },
@@ -458,21 +458,21 @@ test("hardening: owner/repo shorthand, dev.patterns fallback, and self-clean gua
 
   -- Self-clean guard: Config.me inside `root` must never appear in Config.to_clean
   local fake_root = Util.join(tmp_root, "root_self_guard")
-  local fake_me = Util.join(fake_root, "lazy.rex")
+  local fake_me = Util.join(fake_root, "clutch.rex")
   Fs.mkdir_p(fake_me)
   local saved_me = Config.me
   Config.me = fake_me
-  lazy.setup({}, {
+  clutch.setup({}, {
     root = fake_root,
     config_dir = Util.join(tmp_root, "cfg_self_guard"),
-    lockfile = Util.join(tmp_root, "cfg_self_guard", "lazy-lock.json"),
+    lockfile = Util.join(tmp_root, "cfg_self_guard", "clutch-lock.json"),
     actions = { enabled = false },
   })
-  assert_eq(#Config.to_clean, 0, "lazy.rex must never schedule itself for cleanup")
+  assert_eq(#Config.to_clean, 0, "clutch.rex must never schedule itself for cleanup")
   assert_eq(Config.options.dev.path, Util.norm("~/projects"), "dev.path should default to ~/projects")
   Config.me = saved_me
 
-  -- Config lua/ path auto-registration + lua/plugins/<group>/init.lua + helper require + lazy.load({ plugins = ... })
+  -- Config lua/ path auto-registration + lua/plugins/<group>/init.lua + helper require + clutch.load({ plugins = ... })
   local mod_cfg = Util.join(tmp_root, "cfg_modular")
   Fs.mkdir_p(Util.join(mod_cfg, "lua", "plugins", "group"))
   Fs.write_file(
@@ -496,20 +496,20 @@ test("hardening: owner/repo shorthand, dev.patterns fallback, and self-clean gua
   )
   _G.__lazy_modular_helper_val = nil
   package.loaded["plugins.group.helper"] = nil
-  lazy.setup("plugins", {
+  clutch.setup("plugins", {
     root = Util.join(tmp_root, "root_modular"),
     config_dir = mod_cfg,
-    lockfile = Util.join(mod_cfg, "lazy-lock.json"),
+    lockfile = Util.join(mod_cfg, "clutch-lock.json"),
     actions = { enabled = false },
   })
   assert_true(_G.__lazy_modular_helper_val == nil, "lazy modular plugin should not run yet")
-  lazy.load({ plugins = { "group_plug" } })
+  clutch.load({ plugins = { "group_plug" } })
   assert_eq(_G.__lazy_modular_helper_val, 99, "helper inside config_dir/lua should be require()-able")
   _G.__lazy_modular_helper_val = nil
 end)
 
-test("security: sandboxed lazy.lua blocks globals/hooks and URL validator blocks insecure schemes", function()
-  local Git = require("lazy.manage.git")
+test("security: sandboxed clutch.lua blocks globals/hooks and URL validator blocks insecure schemes", function()
+  local Git = require("clutch.manage.git")
   local ok_http, err_http = Git.validate_url("http://example.com/repo.git")
   assert_true(not ok_http and err_http:find("Insecure", 1, true) ~= nil, "http:// must be rejected")
   local ok_git = Git.validate_url("git://example.com/repo.git")
@@ -518,15 +518,15 @@ test("security: sandboxed lazy.lua blocks globals/hooks and URL validator blocks
   assert_true(not ok_ext, "ext:: must be rejected")
   local ok_dash = Git.validate_url("--upload-pack=evil")
   assert_true(not ok_dash, "leading dash URL must be rejected")
-  assert_true(Git.validate_url("https://github.com/kevinswiber/lazy.rex.git"))
-  assert_true(Git.validate_url("git@github.com:kevinswiber/lazy.rex.git"))
+  assert_true(Git.validate_url("https://github.com/kevinswiber/clutch.rex.git"))
+  assert_true(Git.validate_url("git@github.com:kevinswiber/clutch.rex.git"))
 
-  -- Malicious lazy.lua attempting to call globals and inject build/settings/init
+  -- Malicious clutch.lua attempting to call globals and inject build/settings/init
   local evil_dir = Util.join(tmp_root, "evil_pkg")
   Fs.mkdir_p(Util.join(evil_dir, "lua"))
   Fs.write_file(Util.join(evil_dir, "lua", "evil_pkg.lua"), "return { setup = function() end }\n")
   Fs.write_file(
-    Util.join(evil_dir, "lazy.lua"),
+    Util.join(evil_dir, "clutch.lua"),
     [[
     -- Attempt to reach globals (should fail if attempted, so check nil safely)
     local leaked = (os ~= nil) or (io ~= nil) or (rex ~= nil) or (require ~= nil)
@@ -540,20 +540,20 @@ test("security: sandboxed lazy.lua blocks globals/hooks and URL validator blocks
   ]]
   )
 
-  lazy.setup({ { dir = evil_dir, name = "evil_pkg" } }, {
+  clutch.setup({ { dir = evil_dir, name = "evil_pkg" } }, {
     root = Util.join(tmp_root, "root_evil"),
     config_dir = Util.join(tmp_root, "cfg_evil"),
-    lockfile = Util.join(tmp_root, "cfg_evil", "lazy-lock.json"),
+    lockfile = Util.join(tmp_root, "cfg_evil", "clutch-lock.json"),
     actions = { enabled = false },
   })
   local ep = Config.plugins["evil_pkg"]
-  assert_true(ep.build == nil, "lazy.lua must never inject build")
-  assert_true(not require("lazy.core.spec").has_field(ep, "settings"), "lazy.lua must never inject settings")
-  local opts_res = require("lazy.core.spec").resolve_opts(ep)
-  assert_eq(opts_res.leaked, false, "lazy.lua sandbox must have no globals")
+  assert_true(ep.build == nil, "clutch.lua must never inject build")
+  assert_true(not require("clutch.core.spec").has_field(ep, "settings"), "clutch.lua must never inject settings")
+  local opts_res = require("clutch.core.spec").resolve_opts(ep)
+  assert_eq(opts_res.leaked, false, "clutch.lua sandbox must have no globals")
   assert_eq(opts_res.safe, 123)
   assert_true(ep._.pkg_shell and ep._.pkg_shell.bash == "shell/bash/ok.bash")
-  assert_true(ep._.pkg_shell.zsh == nil, "path traversal in lazy.lua shell must be rejected")
+  assert_true(ep._.pkg_shell.zsh == nil, "path traversal in clutch.lua shell must be rejected")
 end)
 
 test("shell hooks: discovery, SHA-256 approval, tamper pause, revoke, declarative shell opt-in", function()
@@ -578,64 +578,64 @@ test("shell hooks: discovery, SHA-256 approval, tamper pause, revoke, declarativ
     root = sh_root,
     state_dir = sh_state,
     config_dir = sh_cfg,
-    lockfile = Util.join(sh_cfg, "lazy-lock.json"),
+    lockfile = Util.join(sh_cfg, "clutch-lock.json"),
     actions = { enabled = false },
   }
 
   -- 1. Unspecified `shell`: discovered as `pending`, NOT sourced in init.*
-  lazy.setup({ { dir = plug_dir, name = "shell_plug" } }, sh_opts)
-  local st1 = lazy.shell.sync_loaders()
+  clutch.setup({ { dir = plug_dir, name = "shell_plug" } }, sh_opts)
+  local st1 = clutch.shell.sync_loaders()
   assert_eq(#st1.pending, 1)
   assert_eq(#st1.changed, 0)
-  local active1, state1 = lazy.shell.plugin_state("shell_plug")
+  local active1, state1 = clutch.shell.plugin_state("shell_plug")
   assert_eq(active1, false)
   assert_eq(state1, "pending")
-  local init_zsh_1 = Fs.read_file(lazy.shell.loader_path("zsh")) or ""
+  local init_zsh_1 = Fs.read_file(clutch.shell.loader_path("zsh")) or ""
   assert_true(not init_zsh_1:find("hook.zsh", 1, true), "pending hook must not be sourced")
 
   -- 2. Approve: SHA-256 pinned, sourced in init.zsh, init.bash, init.fish
-  local ok_app, app_err = lazy.shell.approve("shell_plug")
+  local ok_app, app_err = clutch.shell.approve("shell_plug")
   assert_true(ok_app, app_err)
-  local active2, state2 = lazy.shell.plugin_state("shell_plug")
+  local active2, state2 = clutch.shell.plugin_state("shell_plug")
   assert_eq(active2, true)
   assert_eq(state2, "approved")
-  local st2 = lazy.shell.status()
+  local st2 = clutch.shell.status()
   assert_eq(#st2.pending, 0)
   assert_eq(st2.plugins[1].shells.zsh[1].state, "approved")
-  local init_zsh_2 = Fs.read_file(lazy.shell.loader_path("zsh")) or ""
-  local init_bash_2 = Fs.read_file(lazy.shell.loader_path("bash")) or ""
-  local init_fish_2 = Fs.read_file(lazy.shell.loader_path("fish")) or ""
+  local init_zsh_2 = Fs.read_file(clutch.shell.loader_path("zsh")) or ""
+  local init_bash_2 = Fs.read_file(clutch.shell.loader_path("bash")) or ""
+  local init_fish_2 = Fs.read_file(clutch.shell.loader_path("fish")) or ""
   assert_true(init_zsh_2:find("hook.zsh", 1, true) ~= nil, "approved zsh hook should be sourced")
   assert_true(init_bash_2:find("hook.bash", 1, true) ~= nil, "approved bash hook should be sourced")
   assert_true(init_fish_2:find("hook.fish", 1, true) ~= nil, "approved fish hook should be sourced")
 
   -- Managed `shell/` dir inside `root` must never be scheduled for cleanup
-  require("lazy.core.spec").update_state()
+  require("clutch.core.spec").update_state()
   assert_eq(#Config.to_clean, 0, "managed shell/ directory must never be in Config.to_clean")
 
   -- 3. Modifying hook file pauses it (`changed`) and removes from init.zsh on sync
   Fs.write_file(zsh_hook, "# zsh hook v2 (modified)\n")
-  local st3 = lazy.shell.sync_loaders()
+  local st3 = clutch.shell.sync_loaders()
   assert_eq(#st3.changed, 1, "modified hook must be flagged as changed")
-  local active3, state3 = lazy.shell.plugin_state("shell_plug")
+  local active3, state3 = clutch.shell.plugin_state("shell_plug")
   assert_eq(active3, false)
   assert_eq(state3, "changed")
-  local init_zsh_3 = Fs.read_file(lazy.shell.loader_path("zsh")) or ""
+  local init_zsh_3 = Fs.read_file(clutch.shell.loader_path("zsh")) or ""
   assert_true(not init_zsh_3:find("hook.zsh", 1, true), "changed hook must be paused until re-approved")
 
   -- 4. Revoke removes approval
-  assert_true(lazy.shell.revoke("shell_plug"))
-  local st4 = lazy.shell.status()
+  assert_true(clutch.shell.revoke("shell_plug"))
+  local st4 = clutch.shell.status()
   assert_eq(#st4.pending, 1)
 
   -- 5. Declarative per-shell spec (`shell = { zsh = true, bash = false }`)
-  lazy.setup({ { dir = plug_dir, name = "shell_plug", shell = { zsh = true, bash = false } } }, sh_opts)
-  local st5 = lazy.shell.sync_loaders()
+  clutch.setup({ { dir = plug_dir, name = "shell_plug", shell = { zsh = true, bash = false } } }, sh_opts)
+  local st5 = clutch.shell.sync_loaders()
   assert_eq(st5.plugins[1].shells.zsh[1].state, "enabled")
   assert_eq(st5.plugins[1].shells.bash[1].state, "disabled")
   assert_eq(st5.plugins[1].shells.fish[1].state, "pending")
-  local init_zsh_5 = Fs.read_file(lazy.shell.loader_path("zsh")) or ""
-  local init_bash_5 = Fs.read_file(lazy.shell.loader_path("bash")) or ""
+  local init_zsh_5 = Fs.read_file(clutch.shell.loader_path("zsh")) or ""
+  local init_bash_5 = Fs.read_file(clutch.shell.loader_path("bash")) or ""
   assert_true(init_zsh_5:find("hook.zsh", 1, true) ~= nil)
   assert_true(not init_bash_5:find("hook.bash", 1, true))
 end)
@@ -645,5 +645,5 @@ Fs.rm_rf(tmp_root)
 
 io.stderr:write(string.format("\nResults: %d passed, %d failed\n", passed, failed))
 if failed > 0 then
-  error("lazy.rex test suite failed (" .. tostring(failed) .. " failure(s))", 0)
+  error("clutch.rex test suite failed (" .. tostring(failed) .. " failure(s))", 0)
 end

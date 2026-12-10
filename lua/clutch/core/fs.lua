@@ -1,7 +1,7 @@
-local Process = require("lazy.core.process")
-local Util = require("lazy.core.util")
+local Process = require("clutch.core.process")
+local Util = require("clutch.core.util")
 
----@class LazyCoreFs
+---@class ClutchCoreFs
 local M = {}
 
 ---@param path string

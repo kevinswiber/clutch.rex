@@ -1,8 +1,8 @@
-local Config = require("lazy.core.config")
-local Manage = require("lazy.manage")
-local UI = require("lazy.ui")
+local Config = require("clutch.core.config")
+local Manage = require("clutch.manage")
+local UI = require("clutch.ui")
 
----@class LazyActions
+---@class ClutchActions
 local M = {}
 
 function M.register()
@@ -16,11 +16,11 @@ function M.register()
   local category = Config.options.actions.category or "Plugins"
 
   rex.action({
-    name = "lazy",
+    name = "clutch",
     title = "Plugins: Manage…",
     description = "Open the interactive plugin manager menu.",
     category = category,
-    keywords = "plugins lazy install update sync clean",
+    keywords = "plugins clutch install update sync clean",
     run = function(ctx)
       if UI.is_interactive(ctx) then
         UI.show_home()
@@ -31,11 +31,11 @@ function M.register()
   })
 
   rex.action({
-    name = "lazy_status",
+    name = "clutch_status",
     title = "Plugins: Status",
     description = "Inspect installed, loaded, lazy, and cleanable Rex plugins.",
     category = category,
-    keywords = "plugins lazy status list",
+    keywords = "plugins clutch status list",
     run = function(ctx)
       if UI.is_interactive(ctx) then
         UI.show_status()
@@ -46,11 +46,11 @@ function M.register()
   })
 
   rex.action({
-    name = "lazy_install",
+    name = "clutch_install",
     title = "Plugins: Install",
     description = "Install missing plugins declared in your Rex config.",
     category = category,
-    keywords = "plugins lazy install clone",
+    keywords = "plugins clutch install clone",
     args = { plugin = "string?", reload = "boolean?" },
     run = function(ctx, args)
       local res = Manage.install({ plugins = args and args.plugin or nil })
@@ -64,11 +64,11 @@ function M.register()
   })
 
   rex.action({
-    name = "lazy_update",
+    name = "clutch_update",
     title = "Plugins: Update",
     description = "Fetch and update installed git plugins.",
     category = category,
-    keywords = "plugins lazy update upgrade pull",
+    keywords = "plugins clutch update upgrade pull",
     args = { plugin = "string?", force = "boolean?", reload = "boolean?" },
     run = function(ctx, args)
       local res = Manage.update({
@@ -85,11 +85,11 @@ function M.register()
   })
 
   rex.action({
-    name = "lazy_sync",
+    name = "clutch_sync",
     title = "Plugins: Sync",
     description = "Install missing plugins, clean unused ones, and update all installed plugins.",
     category = category,
-    keywords = "plugins lazy sync install update clean",
+    keywords = "plugins clutch sync install update clean",
     args = { plugin = "string?", force = "boolean?", reload = "boolean?" },
     run = function(ctx, args)
       local res = Manage.sync({
@@ -106,11 +106,11 @@ function M.register()
   })
 
   rex.action({
-    name = "lazy_clean",
+    name = "clutch_clean",
     title = "Plugins: Clean Unused",
     description = "Remove plugin directories no longer referenced by your config.",
     category = category,
-    keywords = "plugins lazy clean remove prune",
+    keywords = "plugins clutch clean remove prune",
     args = { dry_run = "boolean?" },
     run = function(ctx, args)
       local res = Manage.clean({ dry_run = args and args.dry_run == true })
@@ -122,11 +122,11 @@ function M.register()
   })
 
   rex.action({
-    name = "lazy_restore",
+    name = "clutch_restore",
     title = "Plugins: Restore from Lockfile",
-    description = "Checkout exact plugin commits recorded in lazy-lock.json.",
+    description = "Checkout exact plugin commits recorded in clutch-lock.json.",
     category = category,
-    keywords = "plugins lazy restore lockfile rollback",
+    keywords = "plugins clutch restore lockfile rollback",
     args = { plugin = "string?", force = "boolean?", reload = "boolean?" },
     run = function(ctx, args)
       local res = Manage.restore({
@@ -143,11 +143,11 @@ function M.register()
   })
 
   rex.action({
-    name = "lazy_check",
+    name = "clutch_check",
     title = "Plugins: Check for Updates",
     description = "Check remote repositories for available plugin updates without modifying local checkouts.",
     category = category,
-    keywords = "plugins lazy check updates outdated",
+    keywords = "plugins clutch check updates outdated",
     args = { plugin = "string?" },
     run = function(ctx, args)
       local res = Manage.check({ plugins = args and args.plugin or nil })
@@ -159,11 +159,11 @@ function M.register()
   })
 
   rex.action({
-    name = "lazy_build",
+    name = "clutch_build",
     title = "Plugins: Build",
     description = "Run declared build hooks for installed plugins.",
     category = category,
-    keywords = "plugins lazy build compile",
+    keywords = "plugins clutch build compile",
     args = { plugin = "string?" },
     run = function(ctx, args)
       local res = Manage.build({ plugins = args and args.plugin or nil })
@@ -175,11 +175,11 @@ function M.register()
   })
 
   rex.action({
-    name = "lazy_log",
+    name = "clutch_log",
     title = "Plugins: Log",
     description = "Show recent git commits for installed plugins.",
     category = category,
-    keywords = "plugins lazy log commits history",
+    keywords = "plugins clutch log commits history",
     args = { plugin = "string?", limit = "number?" },
     run = function(ctx, args)
       local plugin = args and args.plugin or nil
@@ -211,11 +211,11 @@ function M.register()
   })
 
   rex.action({
-    name = "lazy_shell",
+    name = "clutch_shell",
     title = "Plugins: Shell Hooks",
     description = "Inspect, approve, revoke, or sync managed shell hook loaders (zsh, bash, fish).",
     category = category,
-    keywords = "plugins lazy shell hooks zsh bash fish",
+    keywords = "plugins clutch shell hooks zsh bash fish",
     args = { action = "string?", plugin = "string?", shell = "string?" },
     run = function(ctx, args)
       local act = args and args.action or nil
@@ -243,11 +243,11 @@ function M.register()
   })
 
   rex.action({
-    name = "lazy_verify",
+    name = "clutch_verify",
     title = "Plugins: Verify Integrity",
-    description = "Verify installed plugins match exact lazy-lock.json SHAs, allowed URLs, and signatures.",
+    description = "Verify installed plugins match exact clutch-lock.json SHAs, allowed URLs, and signatures.",
     category = category,
-    keywords = "plugins lazy verify security integrity sha lockfile",
+    keywords = "plugins clutch verify security integrity sha lockfile",
     args = { plugin = "string?" },
     run = function(ctx, args)
       local res = Manage.verify({ plugins = args and args.plugin or nil })
@@ -259,11 +259,11 @@ function M.register()
   })
 
   rex.action({
-    name = "lazy_health",
+    name = "clutch_health",
     title = "Plugins: Health Check",
     description = "Diagnose git, plugin specs, missing repos, dirty trees, and lockfile drift.",
     category = category,
-    keywords = "plugins lazy health doctor check",
+    keywords = "plugins clutch health doctor check",
     run = function(ctx)
       local res = Manage.health()
       if UI.is_interactive(ctx) then
@@ -274,11 +274,11 @@ function M.register()
   })
 
   rex.action({
-    name = "lazy_profile",
+    name = "clutch_profile",
     title = "Plugins: Startup Profile",
-    description = "Inspect lazy.setup() and per-plugin load timings.",
+    description = "Inspect clutch.setup() and per-plugin load timings.",
     category = category,
-    keywords = "plugins lazy profile timing benchmark",
+    keywords = "plugins clutch profile timing benchmark",
     run = function(ctx)
       local res = Manage.profile()
       if UI.is_interactive(ctx) then
@@ -289,11 +289,11 @@ function M.register()
   })
 
   rex.action({
-    name = "lazy_reload",
+    name = "clutch_reload",
     title = "Plugins: Reload Rex Config",
     description = "Ask the local Rex server to reload init.lua.",
     category = category,
-    keywords = "plugins lazy reload config",
+    keywords = "plugins clutch reload config",
     run = function(ctx)
       local res = Manage.reload_config()
       if UI.is_interactive(ctx) and not res.reloaded then
@@ -311,7 +311,7 @@ function M.register()
 
   if type(Config.options.actions.key) == "string" and Config.options.actions.key ~= "" then
     if type(rex.bind) == "function" then
-      rex.bind(Config.options.actions.key, "lazy")
+      rex.bind(Config.options.actions.key, "clutch")
     end
   end
 end

@@ -1,19 +1,19 @@
-local Util = require("lazy.core.util")
+local Util = require("clutch.core.util")
 
----@class LazyProcessResult
+---@class ClutchProcessResult
 ---@field ok boolean
 ---@field code integer
 ---@field stdout string
 ---@field stderr string
 ---@field timed_out boolean
 
----@class LazyProcessHandle
+---@class ClutchProcessHandle
 ---@field pid? integer
----@field wait fun(self: LazyProcessHandle, timeout?: number): LazyProcessResult?, string?
----@field running fun(self: LazyProcessHandle): boolean
----@field kill fun(self: LazyProcessHandle, signal?: string)
+---@field wait fun(self: ClutchProcessHandle, timeout?: number): ClutchProcessResult?, string?
+---@field running fun(self: ClutchProcessHandle): boolean
+---@field kill fun(self: ClutchProcessHandle, signal?: string)
 
----@class LazyCoreProcess
+---@class ClutchCoreProcess
 local M = {}
 
 ---@type table<string, string|false>
@@ -88,7 +88,7 @@ end
 --- Run a command synchronously using argv (never through a shell inside Rex).
 ---@param argv string[]
 ---@param opts? {cwd?: string, env?: table<string, string|false>, timeout?: number}
----@return LazyProcessResult?
+---@return ClutchProcessResult?
 ---@return string?
 function M.exec(argv, opts)
   if M._backend and M._backend.exec then
@@ -107,7 +107,7 @@ end
 --- Start a command asynchronously, returning a handle supporting :wait(), :running(), :kill().
 ---@param argv string[]
 ---@param opts? {cwd?: string, env?: table<string, string|false>, timeout?: number}
----@return LazyProcessHandle?
+---@return ClutchProcessHandle?
 ---@return string?
 function M.start(argv, opts)
   if M._backend and M._backend.start then

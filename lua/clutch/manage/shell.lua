@@ -1,9 +1,9 @@
-local Config = require("lazy.core.config")
-local Fs = require("lazy.core.fs")
-local Process = require("lazy.core.process")
-local Util = require("lazy.core.util")
+local Config = require("clutch.core.config")
+local Fs = require("clutch.core.fs")
+local Process = require("clutch.core.process")
+local Util = require("clutch.core.util")
 
----@class LazyManageShell
+---@class ClutchManageShell
 local M = {}
 
 M.SHELLS = { "zsh", "bash", "fish" }
@@ -95,7 +95,7 @@ function M.discover(plugin)
     end
   end
 
-  -- 1. Explicit declarations from sandboxed `lazy.lua` metadata (if any).
+  -- 1. Explicit declarations from sandboxed `clutch.lua` metadata (if any).
   if type(plugin._.pkg_shell) == "table" then
     for _, sh in ipairs(M.SHELLS) do
       local rel = plugin._.pkg_shell[sh]
@@ -274,9 +274,9 @@ function M.status(opts)
       fish = M.loader_path("fish"),
     },
     snippets = {
-      zsh = 'source "${XDG_DATA_HOME:-$HOME/.local/share}/rex/lazy/shell/init.zsh"',
-      bash = 'source "${XDG_DATA_HOME:-$HOME/.local/share}/rex/lazy/shell/init.bash"',
-      fish = 'source "$HOME/.local/share/rex/lazy/shell/init.fish"',
+      zsh = 'source "${XDG_DATA_HOME:-$HOME/.local/share}/rex/clutch/shell/init.zsh"',
+      bash = 'source "${XDG_DATA_HOME:-$HOME/.local/share}/rex/clutch/shell/init.bash"',
+      fish = 'source "$HOME/.local/share/rex/clutch/shell/init.fish"',
     },
     plugins = plugins,
     pending = pending,
@@ -356,7 +356,7 @@ function M.sync_loaders()
     return st
   end
 
-  local header = "# Managed by lazy.rex. Do not edit by hand; manage via `Plugins: Shell Hooks` or `rex do lazy_shell`.\n"
+  local header = "# Managed by clutch.rex. Do not edit by hand; manage via `Plugins: Shell Hooks` or `rex do clutch_shell`.\n"
 
   -- init.zsh
   local zsh_lines = { header }
