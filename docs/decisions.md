@@ -1065,7 +1065,11 @@ tree (mode `100644` or `100755`, from one `git ls-tree -r -z --full-tree <commit
 commit, kept since a commit's tree never changes), and the file, read once, must equal that blob
 (`git cat-file blob <oid>`, one process per file). The loader then compiles those same bytes
 (`loadstring`, named the way `loadfile` names the file, so errors and tracebacks are unchanged)
-instead of opening the file again. That refuses modified files whether or not the edit is staged,
+instead of opening the file again. It first drops what that runtime's `loadfile` skips and its
+string compiler doesn't (a fifth review found Lua 5.4 loading a module with a UTF-8 BOM or a `#!`
+line through `loadfile` and refusing the same bytes): under PUC Lua a leading BOM (5.2 and later)
+and a first line starting with `#`, whose newline stays so line numbers don't shift. LuaJIT treats
+files and strings alike, and GopherLua skips neither, so there the bytes go in unchanged. That refuses modified files whether or not the edit is staged,
 untracked and ignored files, files reached through a directory link (tracked or not, since the
 tree lists no path through it), tracked symlinks (mode `120000`), and edits hidden by
 assume-unchanged or skip-worktree; and a change after the check never runs. A file that differs

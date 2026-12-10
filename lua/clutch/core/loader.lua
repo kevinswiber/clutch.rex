@@ -327,9 +327,46 @@ local load_string = loadstring or load
 ---@type string? what goes before a file path to name a chunk the way `loadfile` does
 local file_chunk_prefix
 
+---@type {bom: boolean, comment: boolean}? what this runtime's `loadfile` skips that `load` doesn't
+local file_prefix_skips
+
+--- What `loadfile` skips at the start of a file and the string compiler doesn't: a UTF-8 BOM and
+--- a first line starting with `#` (a shebang). PUC Lua's `loadfile` skips the `#` line, keeping
+--- its newline so line numbers stay right, and (from 5.2) the BOM; its `load` skips neither.
+--- LuaJIT's lexer does the same for files and strings (the BOM, and a first line only when it
+--- starts with `#!`), and GopherLua skips neither either way, so for them there is nothing to do.
+---@return {bom: boolean, comment: boolean}
+local function prefix_skips()
+  if not file_prefix_skips then
+    local puc = rawget(_G, "_GOPHER_LUA_VERSION") == nil
+    file_prefix_skips = {
+      bom = puc and _VERSION ~= "Lua 5.1" and load_string("\239\187\191return") == nil,
+      comment = puc and load_string("#!\nreturn") == nil,
+    }
+  end
+  return file_prefix_skips
+end
+
+--- `bytes` as this runtime's `loadfile` hands them to the compiler (see `prefix_skips`).
+---@param bytes string
+---@return string
+local function as_loadfile_reads(bytes)
+  local skips = prefix_skips()
+  if skips.bom and bytes:sub(1, 3) == "\239\187\191" then
+    bytes = bytes:sub(4)
+  end
+  if skips.comment and bytes:sub(1, 1) == "#" then
+    local nl = bytes:find("\n", 1, true)
+    bytes = nl and bytes:sub(nl) or ""
+  end
+  return bytes
+end
+
 --- Compile a module file: from `bytes` when `check_module_read` verified them, named the way
---- `loadfile` names the file (`@path` in PUC Lua and LuaJIT; GopherLua uses the name as is), so
---- errors, tracebacks, and `M.record_config_chunk` see the same thing. Else from the file itself.
+--- `loadfile` names the file (`@path` in PUC Lua and LuaJIT; GopherLua uses the name as is), and
+--- without what `loadfile` would skip (`as_loadfile_reads`), so the chunk compiles the same way
+--- and errors, line numbers, tracebacks, and `M.record_config_chunk` see the same thing. Else from
+--- the file itself.
 ---@param file string
 ---@param bytes string?
 ---@return function? chunk
@@ -342,7 +379,7 @@ local function compile(file, bytes)
     local _, msg = pcall(load_string("error('x')", "@f"))
     file_chunk_prefix = tostring(msg):sub(1, 2) == "@f" and "" or "@"
   end
-  return load_string(bytes, file_chunk_prefix .. file)
+  return load_string(as_loadfile_reads(bytes), file_chunk_prefix .. file)
 end
 
 --- Custom Lua 5.1 package.loaders entry.
