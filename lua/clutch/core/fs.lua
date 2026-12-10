@@ -217,27 +217,37 @@ end
 --- place: an existing `to` is first renamed to `aside` (a sibling path), and renamed back if
 --- moving `from` fails. On success `aside` is removed. On failure `from` is left where it was.
 --- If the process dies between the two renames, `to` is missing and `aside` holds it.
+---
+--- `guard`, if given, runs before each rename and the removal, and raises to stop the swap (the
+--- operation lock's `ensure`). Whatever it stops leaves things where they are: once `to` was
+--- moved aside, `aside` stays for whoever recovers it (`Me.recover`), and nothing is renamed back.
 ---@param from string
 ---@param to string
 ---@param aside string
+---@param guard? fun()
 ---@return boolean ok
 ---@return string? err
-function M.swap_dir(from, to, aside)
+function M.swap_dir(from, to, aside, guard)
+  guard = guard or function() end
   local had_old = M.exists(to) or M.is_symlink(to)
   if had_old then
+    guard()
     local ok, err = os.rename(to, aside)
     if not ok then
       return false, "Could not move " .. to .. " aside: " .. tostring(err)
     end
   end
+  guard()
   local ok, err = os.rename(from, to)
   if not ok then
     if had_old then
+      guard()
       os.rename(aside, to)
     end
     return false, "Could not move " .. from .. " into place: " .. tostring(err)
   end
   if had_old then
+    guard()
     M.rm_rf(aside)
   end
   return true, nil

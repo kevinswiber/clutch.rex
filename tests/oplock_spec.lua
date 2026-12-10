@@ -356,6 +356,35 @@ test_interrupted("a with_lock call that never returned doesn't poison the next o
   assert_true(not rok and tostring(rerr):find(Oplock.LOST, 1, true), tostring(rerr))
 end)
 
+-- Outside Rex the holder can't tell cheaply whether its helper runs, and that unknown used to
+-- count as dead: a second caller retired a live hold and took the lock (review 5).
+test_interrupted("a with_lock call that yielded while its helper still holds the lock keeps it (review 5)", function()
+  lock_setup("yielded")
+  local co = coroutine.create(function()
+    return Oplock.with_lock(function()
+      coroutine.yield("holding")
+      assert_true(Oplock.ensure(), "still ours after the other caller")
+      return "finished"
+    end, function(err)
+      return "busy: " .. err
+    end)
+  end)
+  local ok, state = coroutine.resume(co)
+  assert_true(ok and state == "holding", tostring(state))
+  local res = Oplock.with_lock(function()
+    return "acquired"
+  end, function(err)
+    return "busy: " .. err
+  end)
+  assert_true(tostring(res):find("^busy: Another clutch.rex operation"), tostring(res))
+  local rok, rres = coroutine.resume(co)
+  assert_true(rok and rres == "finished", tostring(rres))
+  assert_eq(Oplock.held(), false, "released when it finished")
+  local C = other_process()
+  assert_true(C.acquire(), "and free for others")
+  C.release()
+end)
+
 T.test("re-entry belongs to the with_lock call: nested operations still re-enter", function()
   lock_setup("nested")
   local depth_ok = Oplock.with_lock(function()

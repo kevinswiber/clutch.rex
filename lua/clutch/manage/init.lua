@@ -632,9 +632,11 @@ end
 local function swap_me(me, staged)
   -- Every module is in memory before the files change, so this run never mixes versions.
   Me.preload()
-  Oplock.ensure()
-  local ok, err = Fs.swap_dir(staged.dir, me.dir, Me.aside_path())
+  -- Fenced before each rename and the removal: an owner that lost the lock halfway leaves the
+  -- backup for the new owner's `Me.recover` (review 5).
+  local ok, err = Fs.swap_dir(staged.dir, me.dir, Me.aside_path(), Oplock.ensure)
   if not ok then
+    Oplock.ensure()
     Fs.rm_rf(staged.dir)
   end
   return ok, err

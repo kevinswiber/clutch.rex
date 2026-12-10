@@ -1292,14 +1292,33 @@ LuaJIT, and Lua 5.4.
   FIFO, so the first line is read with a blocking read. Plain Lua can't mark the pipe
   close-on-exec, so a child the owner starts later (`os.execute`) inherits its write end and
   kept the helper, and the lock, after the owner exited (fourth review); and the FIFO open and
-  read ignored the timeout. Now the wrapper that runs the helper also starts a watchdog that
-  kills the helper and its descendants once the owner (the wrapper's parent) is gone, checked
-  every second. The shell `io.popen` runs `exec`s the wrapper, so the wrapper's parent really is
-  the owner: `dash` (Debian and Ubuntu's `/bin/sh`) otherwise forks it and waits, and that shell
-  outlived the owner for as long as the helper ran, so on Linux the watchdog never fired (CI on
-  ubuntu-latest). And a timer independent of the wrapper writes `timeout` into the FIFO (kept in a
-  private directory until the handshake is over) after the timeout, so a lost wrapper or a
-  helper that never answers can't block the caller; such a helper is killed. The acquisition is
+  read ignored the timeout. The fourth-review fix killed the helper's process tree (from a `ps`
+  snapshot) once the owner's PID stopped answering `kill -0`. The fifth review found that a
+  normal release still blocked for as long as such a child lived (the watchdog acted only on the
+  owner's exit), and that killing PIDs from a snapshot can't be sure they still name the same
+  processes. Now:
+  - The wrapper that runs the helper (exec'd from the shell `io.popen` starts, so its parent is
+    the owner; `dash`, Debian and Ubuntu's `/bin/sh`, otherwise forks it and waits, and that
+    shell outlived the owner, so on Linux the watchdog never fired) gives the helper its own
+    input: a second FIFO in a private directory whose only writer is the wrapper. A `cat` of the
+    wrapper's own reads the owner's pipe. When that `cat` ends, the wrapper closes the FIFO, and
+    the helper and everything under it read end of file and exit by themselves.
+  - The `cat` ends at end of file on the owner's pipe (a release, or the owner exited with no
+    child holding the pipe), or when a watchdog stops it: once a second it checks for a
+    `release` file the owner creates before closing the pipe, and whether the wrapper was
+    reparented (the owner is gone; unlike the owner's PID, this can't be fooled by PID reuse).
+    So a release returns within about a second even while a child holds the pipe.
+  - Nothing is killed from a snapshot. The wrapper signals only its own children (the `cat`,
+    the watchdog, and a helper that still runs half a second after its input closed), each
+    right after `ps` shows it is still the wrapper's child. A PID can't be reused before its
+    parent reaps it, and the wrapper reaps only its own children, so the remaining window is the
+    microseconds between that check and the signal, and only after the child exited and was
+    reaped in them.
+  A timer independent of the wrapper writes `timeout` into the FIFO the first line is read from
+  after the timeout, so a lost wrapper or a helper that never answers can't block the caller;
+  such a hold is then ended the same way (a helper that ignores end of file is killed, as
+  above). The FIFOs' directory lives until the hold ends (the wrapper removes it); its name is
+  parsed whole, so a `TMPDIR` with spaces works. The acquisition is
   acknowledged only after both the helper's `ok` and the wrapper's report that the watchdog runs. The helper retries a non-blocking lock
   for 50 ms (to ride over a `held()` probe), prints `busy` and exits 75 if it can't, or writes
   `<id> <pid>` into `.oplock` and prints `ok <pid>`.
@@ -1333,7 +1352,11 @@ LuaJIT, and Lua 5.4.
   enumerates them (fourth review): pruning shell snapshots, the staging sweep, self-update
   recovery (each removal and the rename back), clean, and promote's removal of an old install
   marker. A former owner that paused between publishing loaders and pruning would otherwise
-  delete snapshots a new owner's loaders source.
+  delete snapshots a new owner's loaders source. The self-update swap too (fifth review):
+  `Fs.swap_dir` takes `Oplock.ensure` as a guard and calls it before moving the live checkout
+  aside, before moving the staged one in, before renaming the backup back after a failed move,
+  and before removing the backup. A former owner stopped by it leaves the backup where it is,
+  for the current owner's `Me.recover`.
 - Re-entrancy is kept (`sync` holds the lock across install, clean, update), but it belongs to
   the `with_lock` call that took the lock, not to the Lua state (fourth review). Rex stops an
   action at 30 seconds without unwinding its Lua stack, so `with_lock` never released; the
@@ -1343,7 +1366,9 @@ LuaJIT, and Lua 5.4.
   while that function is on its stack (the same stack walk as decision 24's config-load test).
   The next independent acquisition finds a hold that isn't on its stack: if its helper still
   runs and still holds the lock, that operation is still going (another coroutine) and the
-  caller gets "busy"; otherwise the hold is retired (its helper closed) and the lock is taken
+  caller gets "busy". Outside Rex whether the helper runs isn't known cheaply; that unknown
+  counted as dead, so a coroutine that yielded inside `with_lock` lost its lock to the next
+  caller (fifth review). Now the kernel lock is probed (as `held()` does) and decides. Otherwise the hold is retired (its helper closed) and the lock is taken
   anew. A retired hold's function is remembered, so an interrupted operation that resumes is
   fenced: its `ensure()` and any nested acquisition raise "lost the operation lock". A bare
   `Oplock.acquire()` (tests) isn't tied to a call and is re-entered by anything in the state
@@ -1367,11 +1392,16 @@ LuaJIT, and Lua 5.4.
 - Between an `ensure()` and the change it guards there is still a gap of one call. It matters only
   if the helper is killed from outside in that gap and another operation starts and acts in it.
 - On a network filesystem the lock is only as good as that filesystem's `flock`.
-- Under plain Lua (tests, and `bin/` scripts run outside Rex), the lock can outlive an owner
-  that exited while a child holds the helper's input by up to the watchdog's one-second poll,
-  plus the time `kill -0` takes to notice; owner PID reuse within that second would keep it until
-  the reused process exits. Each acquisition starts a few more short processes there (the FIFO
-  setup, the timer, the watchdog), and the timer's `sleep` lingers up to the timeout.
+- Under plain Lua (tests, and `bin/` scripts run outside Rex), while a child of the owner holds
+  the owner's pipe, the lock outlives an owner that exited, and a release takes, up to the
+  watchdog's one-second poll. The watchdog runs `ps` once a second for as long as the lock is
+  held, and each acquisition and release start a few more short processes (the FIFO setup, the
+  timer, `ps` checks before each signal), and the timer's `sleep` lingers up to the timeout.
+  Where `ps` doesn't work at all (a minimal container), the checks fall back to `kill -0`: the
+  owner's exit is then seen from its PID (reuse within a second would keep the lock until that
+  process exits), and a signalled child's identity rests on the parent not having reaped it.
+  If the wrapper itself is killed, the helper still reads end of file and exits; the FIFOs'
+  directory is then left in `TMPDIR`.
 
 **Revisit if:** a supported platform has none of `flock`, `lockf`, and `perl`, or Rex's Lua gains
 a file-locking call.

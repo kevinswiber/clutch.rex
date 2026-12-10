@@ -183,6 +183,83 @@ test("an interrupted swap is recovered at the start of the next operation", func
   assert_eq(#leftovers(opts.root), 0)
 end)
 
+test("a swap that loses the lock halfway leaves the backup for the next owner (review 5)", function()
+  local opts = fx.options(Util.join(tmp_root, "lost"))
+  local me_dir = fx.clone(up.url, Util.join(opts.root, "clutch.rex"))
+  Config.me = me_dir
+  local tip = up.commit("return 'after loss'\n", "after loss")
+  clutch.setup({ { up.url } }, opts)
+  local Me = require("clutch.manage.me")
+  local Oplock = require("clutch.manage.oplock")
+  local real_rename = os.rename
+  local lost = false
+  -- Right after the live checkout is moved aside, another process takes over the lock file.
+  os.rename = function(from, to)
+    local ok, err = real_rename(from, to)
+    if ok and from == me_dir and Util.basename(to):sub(1, #Me.OLD_PREFIX) == Me.OLD_PREFIX then
+      lost = true
+      local f = assert(io.open(Oplock.path(), "w"))
+      f:write("someone-else 1\n")
+      f:close()
+    end
+    return ok, err
+  end
+  local pok, res = pcall(clutch.update)
+  os.rename = real_rename
+  assert_true(lost, "the loss was staged")
+  local text = pok and Util.inspect(res) or tostring(res)
+  assert_true(text:find("lost the operation lock", 1, true), text)
+  assert_true(not Fs.exists(me_dir), "the former owner didn't move the staged checkout in")
+  local olds = {}
+  for _, e in ipairs(Fs.list_dir(opts.root)) do
+    if e.name:sub(1, #Me.OLD_PREFIX) == Me.OLD_PREFIX then
+      olds[#olds + 1] = e.path
+    end
+  end
+  assert_eq(#olds, 1, "the backup is left for recovery")
+  assert_true(Git.is_repo(olds[1]))
+
+  -- The next owner recovers it and updates.
+  local upd = clutch.update()
+  assert_eq(#upd.failed, 0, Util.inspect(upd))
+  assert_eq(fx.head(me_dir), tip)
+  assert_eq(#leftovers(opts.root), 0, Util.inspect(leftovers(opts.root)))
+end)
+
+test("Fs.swap_dir's guard runs before each step and leaves the backup when it stops the swap", function()
+  local base = Util.join(tmp_root, "swapguard")
+  local to, aside, from = Util.join(base, "live"), Util.join(base, ".aside"), Util.join(base, "new")
+  local function reset()
+    Fs.rm_rf(base)
+    Fs.write_file(Util.join(to, "f"), "old")
+    Fs.write_file(Util.join(from, "f"), "new")
+  end
+  --- A guard that raises on its `n`th call.
+  local function stop_at(n)
+    local calls = 0
+    return function()
+      calls = calls + 1
+      if calls == n then
+        error("stop", 0)
+      end
+    end
+  end
+  -- Stopped before moving the new one in: the old one stays aside.
+  reset()
+  assert_true(not pcall(Fs.swap_dir, from, to, aside, stop_at(2)))
+  assert_true(not Fs.exists(to) and Fs.read_file(Util.join(aside, "f")) == "old" and Fs.exists(from))
+  -- Stopped before removing the backup.
+  reset()
+  assert_true(not pcall(Fs.swap_dir, from, to, aside, stop_at(3)))
+  assert_eq(Fs.read_file(Util.join(to, "f")), "new")
+  assert_eq(Fs.read_file(Util.join(aside, "f")), "old")
+  -- The move fails, and the guard stops the rename back.
+  reset()
+  Fs.rm_rf(from)
+  assert_true(not pcall(Fs.swap_dir, from, to, aside, stop_at(3)))
+  assert_true(not Fs.exists(to) and Fs.read_file(Util.join(aside, "f")) == "old")
+end)
+
 Config.me = real_me
 Fs.rm_rf(tmp_root)
 

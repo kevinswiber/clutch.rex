@@ -258,17 +258,13 @@ local function close(hold)
   pcall(hold.holder.close)
 end
 
---- Whether another process holds the lock, without taking it.
----@return boolean held
----@return integer? age seconds the holder has held it, when known
-function M.held()
-  local a = active()
-  if a and a ~= RETIRED then
-    return false, nil
-  end
+--- Whether anyone (this process's own helper included) holds the kernel lock on `.oplock`,
+--- probed in a short-lived process.
+---@return boolean
+local function locked()
   local h = M.helper()
   if not h or not Fs.fast_file_exists(M.path()) then
-    return false, nil
+    return false
   end
   local argv
   if h.name == "flock" then
@@ -280,7 +276,18 @@ function M.held()
     argv = { h.bin, "-e", PROBE_SCRIPT, M.path() }
   end
   local res = Process.exec(argv, { timeout = 5 })
-  if res and res.code == h.busy then
+  return res ~= nil and res.code == h.busy
+end
+
+--- Whether another process holds the lock, without taking it.
+---@return boolean held
+---@return integer? age seconds the holder has held it, when known
+function M.held()
+  local a = active()
+  if a and a ~= RETIRED then
+    return false, nil
+  end
+  if locked() then
     return true, held_for()
   end
   return false, nil
@@ -318,8 +325,15 @@ local function acquire_hold(frame)
     -- This state holds the lock for an operation that isn't on this stack. If its helper still
     -- runs and still holds the lock, that operation is still going (in another coroutine): we
     -- are busy. Otherwise its invocation ended without releasing (Rex stopped the action):
-    -- retire the hold, so a resumed operation is fenced, and take the lock anew.
-    if current.holder.running() == true and recorded() == current.identity then
+    -- retire the hold, so a resumed operation is fenced, and take the lock anew. Outside Rex
+    -- the helper's liveness is unknown (nil): then the kernel lock decides. Held while the lock
+    -- file still names our hold means our helper still holds it, so a coroutine that yielded
+    -- inside `with_lock` keeps its lock.
+    local alive = current.holder.running()
+    if alive == nil then
+      alive = locked()
+    end
+    if alive and recorded() == current.identity then
       return nil, busy_message(held_for())
     end
     if current.frame then

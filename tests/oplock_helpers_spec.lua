@@ -197,6 +197,58 @@ test_plain("the lock goes when its owner exits, even if a child inherited the he
   assert_true(ok, "the lock is released once its owner is gone, while the child still runs")
 end)
 
+test_plain("release is bounded even while a child holds the helper's input (review 5)", function()
+  local lock = lock_setup("release_child")
+  local base = Util.dirname(Util.dirname(lock))
+  local pidfile = Util.join(base, "child.pid")
+  assert_true(Oplock.acquire())
+  -- The child inherits this process's end of the helper's pipe and keeps it for 20 seconds.
+  os.execute("sleep 20 >/dev/null 2>&1 & echo $! >'" .. pidfile .. "'")
+  local child = Util.trim(Fs.read_file(pidfile) or "")
+  assert_true(child:match("^%d+$") and alive(child), "the inheriting child runs: " .. child)
+  local t0 = os.time()
+  Oplock.release()
+  local took = os.time() - t0
+  local free = not Oplock.held()
+  local child_alive = alive(child)
+  Process.exec({ "/bin/kill", child }, { timeout = 5 })
+  assert_true(took <= 3, "release returned after " .. took .. "s")
+  assert_true(free, "the lock is free after release")
+  assert_true(child_alive, "the unrelated child was left alone")
+end)
+
+test_plain("a TMPDIR whose name has spaces works (review 5)", function()
+  local lock = lock_setup("tmpdir_space")
+  local root = Util.dirname(lock)
+  local base = Util.dirname(root)
+  local tmpdir = Util.join(base, "tmp dir  with spaces")
+  Fs.mkdir_p(tmpdir)
+  local script = Util.join(base, "spaced.lua")
+  Fs.write_file(
+    script,
+    table.concat({
+      ("package.path = %q .. package.path"):format(root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;"),
+      "local Config = require('clutch.core.config')",
+      ("Config.options.root = %q"):format(root),
+      "local Oplock = require('clutch.manage.oplock')",
+      "local ok, err = Oplock.acquire()",
+      "if not ok then io.stderr:write(tostring(err), '\\n'); os.exit(1) end",
+      "assert(Oplock.ensure())",
+      "Oplock.release()",
+      "os.exit(0)",
+      "",
+    }, "\n")
+  )
+  local out = Util.join(base, "spaced.out")
+  local res = Process.exec({
+    "/bin/sh", "-c", 'TMPDIR="$1" "$2" "$3" >"$4" 2>&1 </dev/null', "sh", tmpdir, interpreter(), script, out,
+  }, { timeout = 30 })
+  assert_true(res and res.ok, "acquire with TMPDIR=" .. tmpdir .. ": " .. tostring(Fs.read_file(out)))
+  assert_eq(Oplock.held(), false, "released")
+  local left = Process.exec({ "/bin/sh", "-c", 'ls -A "$1"', "sh", tmpdir }, { timeout = 5 })
+  assert_eq(Util.trim(left.stdout), "", "nothing left in TMPDIR")
+end)
+
 test_plain("waiting for a helper's first line is bounded, and a helper that never answers is stopped", function()
   local base = Util.join(T.tmp, "hold_hang")
   Fs.mkdir_p(base)
