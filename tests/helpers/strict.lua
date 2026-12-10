@@ -6,12 +6,14 @@
 --   T.test("name", function() ... end)
 --   T.finish()                                               -- prints results, raises on failure
 --
--- A require() made synchronously by the suite's main chunk counts as the config load, as it does
--- for a real config. `T.at_runtime` runs code in a coroutine, off that chunk's stack, the way Rex
--- runs an action or event callback after the config load.
+-- In a suite run as a config load (`rex config check`, or LuaJIT and Lua 5.4), a require() made
+-- synchronously by the suite's main chunk counts as the config load, as it does for a real
+-- config. `T.at_runtime` runs code off that chunk's stack, the way Rex runs an action or event
+-- callback after the config load. In a suite run with `rex do`, nothing is the config load.
 
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
+local Loader = require("clutch.core.loader")
 local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
 local TestGit = require("helpers.git")
@@ -76,14 +78,19 @@ function M.new(label)
   end
 
   --- `pcall(fn, ...)` the way Rex runs a callback after the config load: not from the config's
-  --- main chunk.
+  --- main chunk. It runs in a coroutine resumed with Lua's own `coroutine.wrap`, which the loader
+  --- doesn't see, so the loader can't tell that the config chunk resumed it.
   function T.at_runtime(fn, ...)
     local args = { n = select("#", ...), ... }
     local res
-    coroutine.wrap(function()
-      res = { pcall(fn, unpack(args, 1, args.n)) }
+    Loader._raw_coroutine.wrap(function()
+      res = { n = 0 }
+      local function keep(...)
+        res = { n = select("#", ...), ... }
+      end
+      keep(pcall(fn, unpack(args, 1, args.n)))
     end)()
-    return unpack(res)
+    return unpack(res, 1, res.n)
   end
 
   --- The git subcommands clutch.rex starts while `fn` runs.

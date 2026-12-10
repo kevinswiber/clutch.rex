@@ -63,30 +63,91 @@ end
 ---@type function? the main chunk of the config file that ran `M.startup`
 M._config_chunk = nil
 
---- Remember the config file's main chunk: the outermost file chunk on the call stack. Rex runs
---- the config file as a chunk and stops its load after five seconds; actions, keys, and events run
---- later, from Rex's own loop, with that chunk no longer on the stack. A `rex do` script or a
---- callback that calls setup records nothing, so all its reads count as after the config load.
+-- The coroutine functions as they were before `install_coroutine_hooks` replaced them.
+local raw_create, raw_resume, raw_wrap = coroutine.create, coroutine.resume, coroutine.wrap
+M._raw_coroutine = { create = raw_create, resume = raw_resume, wrap = raw_wrap }
+
+---@type table<thread, true> coroutines running now because code in the config load resumed them
+M._config_resumes = setmetatable({}, { __mode = "k" })
+
+--- Whether this is a `rex do` script rather than a config load: Rex gives scripts `rex.args`
+--- (and `rex.after`, `rex.wait`, ...), which a config load doesn't have.
+---@return boolean
+local function in_rex_script()
+  return type(rex) == "table" and rex.args ~= nil
+end
+
+local function pack(...)
+  return { n = select("#", ...), ... }
+end
+
+local unpack = table.unpack or unpack
+
+---@type boolean
+M._coroutine_hooks = false
+
+--- Make a coroutine resumed from the config load count as part of it while it runs: replace
+--- `coroutine.resume` and `coroutine.wrap` with versions that mark the coroutine for the length
+--- of a resume that happens inside the config load. A coroutine resumed later (from an action,
+--- key, or event) isn't marked, even if it was created during the config load.
+local function install_coroutine_hooks()
+  if M._coroutine_hooks then
+    return
+  end
+  M._coroutine_hooks = true
+  local function resume(co, ...)
+    if not M._config_chunk or type(co) ~= "thread" or M._config_resumes[co] or not M.in_config_load() then
+      return raw_resume(co, ...)
+    end
+    M._config_resumes[co] = true
+    local res = pack(raw_resume(co, ...))
+    M._config_resumes[co] = nil
+    return unpack(res, 1, res.n)
+  end
+  coroutine.resume = resume
+  coroutine.wrap = function(fn)
+    local co = raw_create(fn)
+    return function(...)
+      local res = pack(resume(co, ...))
+      if not res[1] then
+        error(res[2], 2)
+      end
+      return unpack(res, 2, res.n)
+    end
+  end
+end
+
+--- Remember the config file's main chunk, when this is a config load: the outermost Lua function
+--- on the call stack is a file's main chunk, and this isn't a `rex do` script. Rex runs the config
+--- file as a chunk and stops its load after five seconds; actions, keys, and events run later,
+--- from Rex's own loop, with that chunk no longer on the stack. A `rex do` script, a callback,
+--- or a coroutine that calls setup records nothing, so all its reads count as after the config
+--- load. Outside Rex (the tests under LuaJIT and Lua 5.4), the outermost file counts as the config.
 function M.record_config_chunk()
-  local found
+  local outer
   local level = 2
   while true do
     local info = debug.getinfo(level, "Sf")
     if not info then
       break
     end
-    local src = type(info.source) == "string" and info.source:gsub("^@", "") or ""
-    if info.what == "main" and src:find("%.lua$") then
-      found = info.func
+    if info.what ~= "C" then
+      outer = info
     end
     level = level + 1
   end
-  M._config_chunk = found
+  local src = outer and type(outer.source) == "string" and outer.source:gsub("^@", "") or ""
+  if in_rex_script() or not outer or outer.what ~= "main" or not src:find("%.lua$") then
+    M._config_chunk = nil
+    return
+  end
+  M._config_chunk = outer.func
+  install_coroutine_hooks()
 end
 
 --- Whether the config load is still running: the config file's main chunk is on the call stack,
 --- so this call happens synchronously inside it (setup, eager loading, or the rest of the
---- config after setup). False inside a coroutine, which has its own stack.
+--- config after setup), or this runs in a coroutine that code in the config load resumed.
 ---@return boolean
 function M.in_config_load()
   local chunk = M._config_chunk
@@ -97,13 +158,15 @@ function M.in_config_load()
   while true do
     local info = debug.getinfo(level, "f")
     if not info then
-      return false
+      break
     end
     if info.func == chunk then
       return true
     end
     level = level + 1
   end
+  local co, is_main = coroutine.running()
+  return co ~= nil and not is_main and M._config_resumes[co] == true
 end
 
 ---@return boolean

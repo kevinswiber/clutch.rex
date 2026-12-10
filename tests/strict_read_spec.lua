@@ -44,6 +44,40 @@ T.test("during the config load, a module read compares HEAD and starts no git pr
   T.assert_eq(_G.__cfgload_ran, nil)
 end)
 
+T.test("a coroutine counts as the config load only while the config load resumes it", function()
+  local Loader = require("clutch.core.loader")
+  Loader.record_config_chunk()
+  T.assert_true(Loader._config_chunk ~= nil, "this file's main chunk is the config")
+  T.assert_eq(Loader.in_config_load(), true)
+  local seen = {}
+  coroutine.wrap(function()
+    seen[#seen + 1] = Loader.in_config_load()
+    -- One coroutine resumed from another that the config load resumed.
+    local inner = coroutine.create(function()
+      seen[#seen + 1] = Loader.in_config_load()
+    end)
+    coroutine.resume(inner)
+  end)()
+  T.assert_eq(table.concat({ tostring(seen[1]), tostring(seen[2]) }, " "), "true true")
+
+  -- Created during the config load, resumed during it and again after it.
+  local co = coroutine.create(function()
+    coroutine.yield(Loader.in_config_load())
+    return Loader.in_config_load()
+  end)
+  local _, during = coroutine.resume(co)
+  T.assert_eq(during, true)
+  local ok, rok, after = T.at_runtime(coroutine.resume, co)
+  T.assert_true(ok and rok, tostring(rok))
+  T.assert_eq(after, false, "a coroutine resumed after the config load is not part of it")
+
+  -- coroutine.wrap still reports errors with their position.
+  local wok, werr = pcall(coroutine.wrap(function()
+    error("boom")
+  end))
+  T.assert_true(not wok and tostring(werr):find("boom", 1, true), tostring(werr))
+end)
+
 -- Module reads after the config load ---------------------------------------------------------
 
 T.test("after the config load, each new module read from an active plugin is checked", function()

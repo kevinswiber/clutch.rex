@@ -1,7 +1,8 @@
 -- security.strict_lockfile after the config load: a module read compiles the bytes of the file in
 -- the locked commit or nothing (a staged edit, a tracked symlink, a change right after the
--- check). Only reads after the config load are tested here, so this file runs as a `rex do`
--- script. (tests/helpers/strict.lua explains how these suites tell the config load from later.)
+-- check), and a `rex do` script that calls setup isn't a config load. Only reads after the config
+-- load are tested here, so this file runs as a `rex do` script. (tests/helpers/strict.lua
+-- explains how these suites tell the config load from later.)
 --
 --   tests/run.sh rex tests/strict_read_locked_spec.lua
 --   luajit tests/strict_read_locked_spec.lua
@@ -20,6 +21,21 @@ local TestGit = require("helpers.git")
 local T = require("helpers.strict").new("strict_read_locked")
 
 io.stderr:write("Running clutch.rex strict_lockfile locked-bytes tests in " .. _VERSION .. "...\n")
+
+T.test("a rex do script that calls setup is not a config load", function()
+  local Loader = require("clutch.core.loader")
+  if type(rex) == "table" then
+    require("clutch").setup({}, T.options(Util.join(T.tmp, "script")))
+  else
+    -- Outside Rex, stand in for what Rex gives a `rex do` script and not a config load.
+    rex = { args = {} }
+    local ok, err = pcall(Loader.record_config_chunk)
+    rex = nil
+    T.assert_true(ok, tostring(err))
+  end
+  T.assert_eq(Loader._config_chunk, nil, "a script's main chunk is not a config")
+  T.assert_eq(Loader.in_config_load(), false)
+end)
 
 T.test("after the config load, a module read runs the locked bytes or nothing", function()
   local dir, load, main = T.fixture("locked", {
