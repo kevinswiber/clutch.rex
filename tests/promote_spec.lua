@@ -1,0 +1,262 @@
+-- Promoting a staged install never replaces or deletes an existing destination.
+-- Runs under Rex GopherLua 5.1 (`rex config check tests/promote_spec.lua`),
+-- LuaJIT (`luajit tests/promote_spec.lua`), and Lua 5.4 (`lua5.4 tests/promote_spec.lua`).
+
+local script_path = debug.getinfo(1, "S").source:gsub("^@", "")
+local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."
+package.path = root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;" .. package.path
+
+local Config = require("clutch.core.config")
+local Fs = require("clutch.core.fs")
+local Git = require("clutch.manage.git")
+local Process = require("clutch.core.process")
+local Util = require("clutch.core.util")
+local clutch = require("clutch")
+
+local passed = 0
+local failed = 0
+
+local function assert_eq(actual, expected, msg)
+  if actual ~= expected then
+    error(
+      (msg or "Assertion failed")
+        .. "\n  expected: "
+        .. Util.inspect(expected)
+        .. "\n  actual:   "
+        .. Util.inspect(actual),
+      2
+    )
+  end
+end
+
+local function assert_true(val, msg)
+  if not val then
+    error(msg or "Expected truthy value", 2)
+  end
+end
+
+local function test(name, fn)
+  local ok, err = xpcall(fn, function(e)
+    return debug.traceback(tostring(e), 2)
+  end)
+  if ok then
+    passed = passed + 1
+    io.stderr:write("  PASS  " .. name .. "\n")
+  else
+    failed = failed + 1
+    io.stderr:write("  FAIL  " .. name .. "\n" .. tostring(err) .. "\n")
+  end
+end
+
+local tmp_root = "/tmp/clutch_rex_promote_test_" .. tostring(os.time()) .. "_" .. tostring(math.random(10000, 99999))
+Fs.mkdir_p(tmp_root)
+
+package.path = root_dir .. "/tests/?.lua;" .. package.path
+local TestGit = require("helpers.git")
+TestGit.setup(tmp_root)
+
+--- A byte-exact snapshot of `path`: every entry's type, symlink target, and file contents.
+local function snapshot(path)
+  local res = Process.exec({ "/bin/sh", "-c", 'ls -ld "$1"; ls -lAR "$1"; find "$1" -type f -exec cat {} +', "sh", path }, { timeout = 5 })
+  assert_true(res and res.ok, "snapshot failed for " .. path)
+  -- `ls -l` shows types, sizes, mtimes, names, and link targets (`-A` skips `..`, which changes as
+  -- siblings come and go); drop the "total" lines.
+  return (res.stdout:gsub("total %d+\n", ""))
+end
+
+local function readlink(path)
+  local res = Process.exec({ "/usr/bin/readlink", path }, { timeout = 5 })
+  return res and res.ok and (res.stdout:gsub("\n$", "")) or nil
+end
+
+local function make_src(dir)
+  Fs.mkdir_p(Util.join(dir, "lua"))
+  assert_true(Fs.write_file(Util.join(dir, "lua", "staged.lua"), "return 'staged'\n"))
+end
+
+io.stderr:write("Running clutch.rex promote tests in " .. _VERSION .. "...\n")
+
+test("rename_noreplace: moves into an absent destination", function()
+  local base = Util.join(tmp_root, "absent")
+  Fs.mkdir_p(base)
+  local src, dest = Util.join(base, ".staging-x"), Util.join(base, "x")
+  make_src(src)
+  local ok, err = Fs.rename_noreplace(src, dest)
+  assert_true(ok, err)
+  assert_eq(Fs.read_file(Util.join(dest, "lua", "staged.lua")), "return 'staged'\n")
+  assert_true(not Fs.exists(src), "source should be gone after the move")
+end)
+
+-- Each case builds something at `dest`, then expects the move to be refused and `dest` untouched.
+local existing = {
+  ["non-empty directory"] = function(dest)
+    Fs.mkdir_p(Util.join(dest, "sub"))
+    Fs.write_file(Util.join(dest, "keep.txt"), "mine\n")
+    Fs.write_file(Util.join(dest, "sub", "deep.txt"), "deep\n")
+  end,
+  ["empty directory"] = function(dest)
+    Fs.mkdir(dest)
+  end,
+  ["file"] = function(dest)
+    Fs.write_file(dest, "a file, not a plugin\n")
+  end,
+  ["symlink"] = function(dest)
+    local target = dest .. "-target"
+    Fs.mkdir_p(target)
+    Fs.write_file(Util.join(target, "t.txt"), "target\n")
+    Process.exec({ "/bin/ln", "-s", target, dest }, { timeout = 5 })
+  end,
+  ["dangling symlink"] = function(dest)
+    Process.exec({ "/bin/ln", "-s", dest .. "-nowhere", dest }, { timeout = 5 })
+  end,
+}
+
+local kinds = {}
+for kind in pairs(existing) do
+  kinds[#kinds + 1] = kind
+end
+table.sort(kinds)
+
+for i, kind in ipairs(kinds) do
+  test("rename_noreplace: refuses an existing " .. kind, function()
+    local base = Util.join(tmp_root, "helper_" .. i)
+    Fs.mkdir_p(base)
+    local src, dest = Util.join(base, ".staging-x"), Util.join(base, "x")
+    make_src(src)
+    existing[kind](dest)
+    local before, link_before = snapshot(dest), readlink(dest)
+
+    local ok, err = Fs.rename_noreplace(src, dest)
+    assert_true(not ok, "must refuse to replace an existing " .. kind)
+    assert_eq(err, dest .. " already exists; not replacing it")
+    assert_eq(snapshot(dest), before, "destination must be untouched")
+    assert_eq(readlink(dest), link_before, "symlink target must be untouched")
+    assert_true(Fs.is_dir(src), "the helper leaves the source for the caller")
+  end)
+end
+
+test("rename_noreplace: a claim that gets filled in is left alone", function()
+  -- Simulate something writing into our claimed directory before the rename: rename(2) then
+  -- fails with ENOTEMPTY, and neither directory may be removed.
+  local base = Util.join(tmp_root, "filled")
+  Fs.mkdir_p(base)
+  local src, dest = Util.join(base, ".staging-x"), Util.join(base, "x")
+  make_src(src)
+  local real_mkdir = Fs.mkdir
+  Fs.mkdir = function(path)
+    local ok, err = real_mkdir(path)
+    if ok then
+      Fs.write_file(Util.join(path, "intruder.txt"), "raced in\n")
+    end
+    return ok, err
+  end
+  local ok, err = Fs.rename_noreplace(src, dest)
+  Fs.mkdir = real_mkdir
+  assert_true(not ok, "rename over a non-empty claim must fail")
+  assert_true(err:find("Could not move", 1, true) ~= nil, err)
+  assert_eq(Fs.read_file(Util.join(dest, "intruder.txt")), "raced in\n")
+  assert_eq(Fs.read_file(Util.join(src, "lua", "staged.lua")), "return 'staged'\n")
+end)
+
+test("rename_noreplace: works where rename refuses an existing directory (Go's os.Rename)", function()
+  -- Rex's GopherLua uses Go's os.Rename, which fails on any existing directory. Emulate it so the
+  -- retry path runs under every interpreter, not only under `rex config check`.
+  local base = Util.join(tmp_root, "gorename")
+  Fs.mkdir_p(base)
+  local src, dest = Util.join(base, ".staging-x"), Util.join(base, "x")
+  make_src(src)
+  local real_rename = os.rename
+  local calls = 0
+  os.rename = function(from, to)
+    calls = calls + 1
+    if Fs.is_dir(to) then
+      return nil, "rename " .. from .. " " .. to .. ": file exists"
+    end
+    return real_rename(from, to)
+  end
+  local ok, err = Fs.rename_noreplace(src, dest)
+  os.rename = real_rename
+  assert_true(ok, err)
+  assert_eq(calls, 2)
+  assert_eq(Fs.read_file(Util.join(dest, "lua", "staged.lua")), "return 'staged'\n")
+end)
+
+test("install: refuses to replace what appears at the plugin dir, removes staging, reports it", function()
+  -- Specs are merged by URL, so each plugin gets its own repo.
+  local function make_repo(name)
+    local work = Util.join(tmp_root, "remote_" .. name)
+    Fs.mkdir_p(Util.join(work, "lua"))
+    Fs.write_file(Util.join(work, "lua", "p.lua"), "return {}\n")
+    TestGit.run(work, { "init", "-b", "main" })
+    TestGit.run(work, { "add", "." })
+    TestGit.run(work, { "commit", "-m", "initial" })
+    return "file://" .. work
+  end
+
+  local root = Util.join(tmp_root, "plugins")
+  local cfg_dir = Util.join(tmp_root, "cfg")
+  local spec = { { url = make_repo("p-absent"), name = "p-absent" } }
+  for i, kind in ipairs(kinds) do
+    local name = "p-" .. i
+    spec[#spec + 1] = { url = make_repo(name), name = name, kind = kind }
+  end
+  local plugin_spec = {}
+  for _, s in ipairs(spec) do
+    plugin_spec[#plugin_spec + 1] = { url = s.url, name = s.name, verify_signature = true }
+  end
+  clutch.setup(plugin_spec, {
+    root = root,
+    config_dir = cfg_dir,
+    lockfile = Util.join(cfg_dir, "clutch-lock.json"),
+    git = { filter = false },
+    actions = { enabled = false },
+    install = { missing = false },
+  })
+
+  -- The destinations appear after the clone, while the staged checkout is verified: the
+  -- moment a check-then-rename would race with.
+  local before = {}
+  local real_verify = Git.verify_signature
+  Git.verify_signature = function(dir)
+    for _, s in ipairs(spec) do
+      if s.kind and dir:find("/.staging-" .. s.name .. "-", 1, true) then
+        local dest = Util.join(root, s.name)
+        existing[s.kind](dest)
+        before[s.name] = { snap = snapshot(dest), link = readlink(dest) }
+      end
+    end
+    return true, nil
+  end
+  local ok, summary = pcall(clutch.install)
+  Git.verify_signature = real_verify
+  assert_true(ok, tostring(summary))
+
+  assert_eq(#summary.installed, 1, Util.inspect(summary))
+  assert_eq(summary.installed[1].name, "p-absent")
+  assert_eq(Fs.read_file(Util.join(root, "p-absent", "lua", "p.lua")), "return {}\n")
+
+  assert_eq(#summary.failed, #kinds, Util.inspect(summary.failed))
+  local failures = {}
+  for _, f in ipairs(summary.failed) do
+    failures[f.name] = f.error
+  end
+  for _, s in ipairs(spec) do
+    if s.kind then
+      local dest = Util.join(root, s.name)
+      assert_eq(failures[s.name], dest .. " already exists; not replacing it", s.kind)
+      assert_eq(snapshot(dest), before[s.name].snap, s.kind .. " must be untouched")
+      assert_eq(readlink(dest), before[s.name].link, s.kind .. " symlink target must be untouched")
+    end
+  end
+  for _, entry in ipairs(Fs.list_dir(root)) do
+    assert_true(entry.name:sub(1, 9) ~= ".staging-", "staging dir left behind: " .. entry.name)
+  end
+  assert_true(Config.plugins["p-absent"]._.installed)
+end)
+
+Fs.rm_rf(tmp_root)
+
+io.stderr:write(string.format("\nResults: %d passed, %d failed\n", passed, failed))
+if failed > 0 then
+  error("clutch.rex promote test suite failed (" .. tostring(failed) .. " failure(s))", 0)
+end

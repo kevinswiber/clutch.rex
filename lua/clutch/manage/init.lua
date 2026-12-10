@@ -149,25 +149,19 @@ local function sweep_staging()
   Me.recover(entries)
 end
 
---- Move a finished staging checkout to the plugin's directory.
+--- Move a finished staging checkout to the plugin's directory. Never replaces or deletes anything
+--- already at `to` (see `Fs.rename_noreplace`); on failure the staging checkout is removed.
 ---@param from string
 ---@param to string
 ---@return boolean ok
 ---@return string? err
 local function promote(from, to)
-  if Fs.exists(to) or Fs.is_symlink(to) then
-    local ok, err = Fs.rm_rf(to)
-    if not ok then
-      Fs.rm_rf(from)
-      return false, err
-    end
-  end
-  os.remove(to .. ".cloning")
-  local ok, err = os.rename(from, to)
+  local ok, err = Fs.rename_noreplace(from, to)
   if not ok then
     Fs.rm_rf(from)
-    return false, "Could not move staged checkout into place: " .. tostring(err)
+    return false, err
   end
+  os.remove(to .. ".cloning")
   return true, nil
 end
 

@@ -133,6 +133,69 @@ function M.mkdir_p(path)
   return true, nil
 end
 
+--- Create one directory, without `-p`: fails if anything (directory, file, or symlink) is
+--- already at `path`, so at most one caller can create it.
+---@param path string
+---@return boolean
+---@return string?
+function M.mkdir(path)
+  local res, err = Process.exec({ "/bin/mkdir", path }, { timeout = 5 })
+  if not res or not res.ok then
+    return false, err or (res and res.stderr) or ("Failed to create directory: " .. path)
+  end
+  return true, nil
+end
+
+--- Remove an empty directory. Fails, leaving it alone, if it is not empty or not a directory.
+---@param path string
+---@return boolean
+---@return string?
+function M.rmdir(path)
+  local res, err = Process.exec({ "/bin/rmdir", path }, { timeout = 5 })
+  if not res or not res.ok then
+    return false, err or (res and res.stderr) or ("Failed to remove directory: " .. path)
+  end
+  return true, nil
+end
+
+--- Move directory `src` to `dest` without ever replacing something already at `dest`.
+---
+--- rename(2) silently replaces an empty directory (or a file), and checking first leaves a race.
+--- So `dest` is claimed first with a plain `mkdir`, which fails if anything is there. Then the
+--- rename replaces that empty directory, which is ours. If something was written into it in
+--- between, the rename fails (ENOTEMPTY); both are left in place. `src` is never removed here.
+---
+--- Rex's GopherLua implements `os.rename` with Go's `os.Rename`, which refuses any existing
+--- directory as the target, even an empty one. When the rename fails and our claim can still be
+--- removed with `rmdir` (so it is still empty), it is removed and the rename tried once more. Go
+--- checks for an existing directory itself, but a file or symlink created in that short window
+--- would be replaced; under plain Lua (rename(2)) the first attempt is atomic.
+---@param src string
+---@param dest string
+---@return boolean ok
+---@return string? err
+function M.rename_noreplace(src, dest)
+  local ok, merr = M.mkdir(dest)
+  if not ok then
+    if M.exists(dest) or M.is_symlink(dest) then
+      return false, dest .. " already exists; not replacing it"
+    end
+    return false, "Could not create " .. dest .. ": " .. tostring(merr)
+  end
+  local rok, rerr = os.rename(src, dest)
+  if rok then
+    return true, nil
+  end
+  -- `rmdir` fails, leaving it alone, if anything was written into the claim.
+  if M.rmdir(dest) then
+    rok, rerr = os.rename(src, dest)
+    if rok then
+      return true, nil
+    end
+  end
+  return false, ("Could not move %s to %s: %s"):format(src, dest, tostring(rerr))
+end
+
 --- Remove a file or directory recursively with safety guards.
 ---@param path string
 ---@return boolean

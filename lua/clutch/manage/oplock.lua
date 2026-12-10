@@ -6,7 +6,6 @@
 -- hold it while calling `install`, `clean`, and `update`.
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
-local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
 
 ---@class ClutchManageOplock
@@ -35,8 +34,7 @@ end
 ---@param dir string
 ---@return boolean
 local function try_mkdir(dir)
-  local res = Process.exec({ "/bin/mkdir", dir }, { timeout = 5 })
-  return res ~= nil and res.ok == true
+  return (Fs.mkdir(dir))
 end
 
 --- Whether another process holds a live (not stale) lock, without taking it.
