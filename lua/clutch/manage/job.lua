@@ -272,7 +272,8 @@ function M.read_log(path, max)
 end
 
 --- The address of the Rex server running this Lua, so the background run talks to it and not
---- to some other server. Only asks the server inside an action: at config load `rex.call` fails.
+--- to some other server. Only asks the server inside an action: at config load `rex.call` reaches
+--- no server and returns nil and an error (it doesn't raise).
 ---@param at_load? boolean
 ---@return string?
 local function server_address(at_load)

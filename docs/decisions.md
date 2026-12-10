@@ -77,7 +77,10 @@ install-on-start behavior.
 **Goal:** A background job started at config load (startup install, first-start bootstrap) reloads
 the server that started it.
 
-**What we measured:** At config load, `rex.call("server.status")` returns nil, `rex.server()`,
+**What we measured:** At config load, `rex.call("server.status")` returns nil (with the error
+"the configuration file cannot call server.status here: there is no client in scope"; under
+`rex config check` it returns nil and "script API invoker is not configured" and connects to no
+server, whatever `REX_SERVER` or `--server` says; rechecked 2026-12-10), `rex.server()`,
 `rex.servers()` and `rex.host()` don't report the server's own address, and there's no "server
 ready" event. Detached commands inherit the server process's environment, with no `REX_SERVER`
 unless whoever started the server set one. Inside an action, `server.status` works.
