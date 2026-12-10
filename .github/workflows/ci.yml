@@ -64,6 +64,13 @@ jobs:
           luajit tests/update_spec.lua
           luajit tests/state_spec.lua
           luajit tests/script_reload_spec.lua
+          luajit tests/force_spec.lua
+          luajit tests/restore_lock_spec.lua
+          luajit tests/build_record_spec.lua
+          luajit tests/lock_spec.lua
+          luajit tests/check_spec.lua
+          luajit tests/submodule_spec.lua
+          luajit tests/submodule_restore_spec.lua
 
       - name: Run tests under Lua 5.4
         run: |
@@ -82,6 +89,13 @@ jobs:
           lua5.4 tests/update_spec.lua
           lua5.4 tests/state_spec.lua
           lua5.4 tests/script_reload_spec.lua
+          lua5.4 tests/force_spec.lua
+          lua5.4 tests/restore_lock_spec.lua
+          lua5.4 tests/build_record_spec.lua
+          lua5.4 tests/lock_spec.lua
+          lua5.4 tests/check_spec.lua
+          lua5.4 tests/submodule_spec.lua
+          lua5.4 tests/submodule_restore_spec.lua
 
       - name: Run tests under Rex (GopherLua)
         if: steps.rex.outcome == 'success'
@@ -101,6 +115,13 @@ jobs:
           rex config check tests/update_spec.lua
           rex config check tests/state_spec.lua
           rex config check tests/script_reload_spec.lua
+          rex config check tests/force_spec.lua
+          rex config check tests/restore_lock_spec.lua
+          rex config check tests/build_record_spec.lua
+          rex config check tests/lock_spec.lua
+          rex config check tests/check_spec.lua
+          rex config check tests/submodule_spec.lua
+          rex config check tests/submodule_restore_spec.lua
 
       # Runs the README bootstrap under `rex config check` (when rex installed) and under
       # the interpreter's own Lua shim.

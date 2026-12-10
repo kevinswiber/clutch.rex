@@ -343,9 +343,43 @@ function M.rev_parse(dir, ref)
 end
 
 --- Where `resolve_target` looks for remote branches and tags. The default is what `fetch`
---- updates (`origin`'s remote-tracking branches and the repo's tags); `M.CHECK_NS` is the
---- private namespace `check_fetch_argv` fetches into, so a check never touches either.
-M.CHECK_NS = "refs/clutch/check/"
+--- updates (`origin`'s remote-tracking branches and the repo's tags); a check instead fetches
+--- into a namespace of its own under `M.CHECK_ROOT` (see `M.check_ns`), so it never touches
+--- either, and concurrent checks never see each other's refs.
+M.CHECK_ROOT = "refs/clutch/check/"
+
+--- A check namespace older than this many seconds belongs to a check that died; the next
+--- check of the same plugin removes it.
+M.CHECK_STALE = 3600
+
+--- A new namespace for one check run: `refs/clutch/check/<time>-<token>/`. The token comes from
+--- `os.tmpname`, which is unique across processes even when `math.random` isn't seeded.
+---@return string
+function M.check_ns()
+  local token
+  local ok, name = pcall(os.tmpname)
+  if ok and type(name) == "string" then
+    os.remove(name)
+    token = (name:match("[^/\\]+$") or ""):gsub("[^%w]", "")
+  end
+  if not token or token == "" then
+    token = tostring(math.random(100000000, 999999999))
+  end
+  return ("%s%d-%s/"):format(M.CHECK_ROOT, os.time(), token)
+end
+
+---@type boolean?
+local no_write_fetch_head
+
+--- `--no-write-fetch-head` (git 2.29) when git has it, so a fetch leaves FETCH_HEAD alone.
+---@return string[]
+local function fetch_head_flags()
+  if no_write_fetch_head == nil then
+    local ver = M.version()
+    no_write_fetch_head = ver ~= nil and not (ver < Semver.version("2.29.0"))
+  end
+  return no_write_fetch_head and { "--no-write-fetch-head" } or {}
+end
 
 ---@param dir string
 ---@param prefix string e.g. "refs/clutch/check/tags/"
@@ -495,33 +529,194 @@ function M.fetch_argv(plugin)
 end
 
 --- git fetch argv for `check`: fetches `plugin.url` (which may differ from origin, e.g. after
---- the spec moved to a fork) into the private namespace `M.CHECK_NS`. Origin, its
---- remote-tracking branches, the repo's tags, and the git config are left alone.
+--- the spec moved to a fork) into the check's own namespace `ns` (from `M.check_ns`). Origin,
+--- its remote-tracking branches, the repo's tags, FETCH_HEAD (with git 2.29 or later), and the
+--- git config are left alone. `M.check_cleanup` removes the namespace afterwards.
 ---@param plugin table
+---@param ns string
 ---@return string[]
-function M.check_fetch_argv(plugin)
+function M.check_fetch_argv(plugin, ns)
   local argv = { M.bin() }
-  for i = 1, #GIT_SAFE_FLAGS do
-    argv[#argv + 1] = GIT_SAFE_FLAGS[i]
-  end
-  for _, a in ipairs({ "fetch", "--quiet", "--no-tags", "--prune", "--no-recurse-submodules", "--" }) do
-    argv[#argv + 1] = a
-  end
-  argv[#argv + 1] = plugin.url
-  argv[#argv + 1] = "+refs/heads/*:" .. M.CHECK_NS .. "heads/*"
-  argv[#argv + 1] = "+refs/tags/*:" .. M.CHECK_NS .. "tags/*"
+  Util.list_extend(argv, GIT_SAFE_FLAGS)
+  Util.list_extend(argv, { "fetch", "--quiet", "--no-tags", "--prune", "--no-recurse-submodules" })
+  Util.list_extend(argv, fetch_head_flags())
+  Util.list_extend(argv, { "--", plugin.url, "+refs/heads/*:" .. ns .. "heads/*", "+refs/tags/*:" .. ns .. "tags/*" })
   return argv
 end
 
---- Discard uncommitted changes to tracked files, staged or not, keeping HEAD. Untracked files
---- are left alone.
+--- Remove the check namespace `ns` from `dir`, along with namespaces left by checks that died
+--- (older than `M.CHECK_STALE`) and the shared namespace older versions used. Namespaces of
+--- checks that may still be running are kept. One local `fetch --prune` from the repo itself
+--- with a source that matches nothing deletes every ref under the given destinations.
 ---@param dir string
+---@param ns string
 ---@return boolean ok
 ---@return string? err
-function M.discard_changes(dir)
-  local res, err = M.exec({ "reset", "--hard", "--quiet", "HEAD" }, { cwd = dir })
+function M.check_cleanup(dir, ns)
+  local res, err = M.exec({ "for-each-ref", "--format=%(refname)", M.CHECK_ROOT }, { cwd = dir, timeout = 10 })
   if not res or not res.ok then
-    return false, err or (res and Util.trim(res.stderr)) or ("git reset --hard failed in " .. dir)
+    return false, err or (res and Util.trim(res.stderr)) or "git for-each-ref failed"
+  end
+  local spaces, seen = {}, {}
+  local cutoff = os.time() - M.CHECK_STALE
+  for line in res.stdout:gmatch("[^\n]+") do
+    local name = Util.trim(line)
+    local first = name:sub(#M.CHECK_ROOT + 1):match("^([^/]+)/")
+    if first and not seen[first] then
+      seen[first] = true
+      local started = tonumber(first:match("^(%d+)%-") or "")
+      local space = M.CHECK_ROOT .. first .. "/"
+      if space == ns or first == "heads" or first == "tags" or not started or started < cutoff then
+        spaces[#spaces + 1] = space
+      end
+    end
+  end
+  if #spaces == 0 then
+    return true, nil
+  end
+  local args = { "fetch", "--quiet", "--no-tags", "--prune", "--no-recurse-submodules" }
+  Util.list_extend(args, fetch_head_flags())
+  Util.list_extend(args, { "--", "." })
+  for _, space in ipairs(spaces) do
+    args[#args + 1] = "+refs/clutch/none/*:" .. space .. "*"
+  end
+  local pres, perr = M.exec(args, { cwd = dir, timeout = 30 })
+  if not pres or not pres.ok then
+    return false, perr or (pres and Util.trim(pres.stderr)) or "git fetch --prune failed"
+  end
+  return true, nil
+end
+
+---@param s string
+---@return string[]
+local function split_z(s)
+  local out = {}
+  for _, item in ipairs(Util.split(s or "", "\0", true)) do
+    if item ~= "" then
+      out[#out + 1] = item
+    end
+  end
+  return out
+end
+
+--- Run a git command that prints NUL-separated paths (`-z`) and return them.
+---@param dir string
+---@param args string[]
+---@return string[]? paths
+---@return string? err
+local function list_z(dir, args)
+  local res, err = M.exec(args, { cwd = dir, timeout = 30 })
+  if not res or not res.ok then
+    return nil, err or (res and Util.trim(res.stderr)) or ("git " .. args[1] .. " failed in " .. dir)
+  end
+  return split_z(res.stdout), nil
+end
+
+---@param path string
+---@return string?
+local function parent_of(path)
+  return path:match("^(.*)/[^/]+$")
+end
+
+--- Most paths named in an error message.
+local MAX_LISTED = 5
+
+--- Untracked and ignored files, and files staged as new, that discarding tracked changes and
+--- then checking out `commit` would overwrite or delete: they sit at, above, or below a path
+--- HEAD or `commit` tracks. Only reads, so a caller can stop before anything changes.
+---@param dir string
+---@param commit? string defaults to HEAD
+---@return string[]? conflicts sorted
+---@return string? err
+function M.force_conflicts(dir, commit)
+  -- Untracked and ignored files, one by one (no exclude rules: an ignored file is still the
+  -- user's). A staged deletion's file is listed here; a nested repository as `path/`.
+  local others, err = list_z(dir, { "ls-files", "-z", "--others" })
+  if not others then
+    return nil, err
+  end
+  -- Files staged as new, which `reset --hard` would delete.
+  local added
+  added, err = list_z(dir, { "diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD", "--" })
+  if not added then
+    return nil, err
+  end
+  Util.list_extend(others, added)
+  if #others == 0 then
+    return {}, nil
+  end
+
+  -- Paths HEAD and `commit` track, and the directories that hold them.
+  local tracked, holds = {}, {}
+  local revs = { "HEAD" }
+  if commit and commit ~= "HEAD" then
+    revs[2] = commit
+  end
+  for _, rev in ipairs(revs) do
+    local paths
+    paths, err = list_z(dir, { "ls-tree", "-r", "-z", "--name-only", "--full-tree", rev })
+    if not paths then
+      return nil, err
+    end
+    for _, p in ipairs(paths) do
+      tracked[p] = true
+      local parent = parent_of(p)
+      while parent and not holds[parent] do
+        holds[parent] = true
+        parent = parent_of(parent)
+      end
+    end
+  end
+
+  local conflicts = {}
+  for _, p in ipairs(others) do
+    local path = p:sub(-1) == "/" and p:sub(1, -2) or p
+    -- The same path, or a tracked directory's worth of files where this one is.
+    local hit = tracked[path] or holds[path]
+    -- A tracked file where one of this path's parent directories is.
+    local parent = parent_of(path)
+    while not hit and parent do
+      hit = tracked[parent]
+      parent = parent_of(parent)
+    end
+    if hit then
+      conflicts[#conflicts + 1] = p
+    end
+  end
+  table.sort(conflicts)
+  return conflicts, nil
+end
+
+--- Discard uncommitted changes to tracked files, staged or not, keeping HEAD. Untracked and
+--- ignored files, and files staged as new, are never deleted or overwritten: when one is in the
+--- way of HEAD or of `commit` (the checkout that follows, if any), nothing changes and this
+--- returns an error naming it.
+---@param dir string
+---@param commit? string the commit a checkout moves to next; defaults to HEAD
+---@return boolean ok
+---@return string? err
+function M.discard_changes(dir, commit)
+  local conflicts, cerr = M.force_conflicts(dir, commit)
+  if not conflicts then
+    return false, cerr
+  end
+  if #conflicts > 0 then
+    local shown = {}
+    for i = 1, math.min(#conflicts, MAX_LISTED) do
+      shown[i] = conflicts[i]
+    end
+    local more = #conflicts > MAX_LISTED and (" and " .. (#conflicts - MAX_LISTED) .. " more") or ""
+    return false,
+      "Untracked or ignored files are in the way (nothing changed; move them and retry): "
+        .. table.concat(shown, ", ")
+        .. more
+  end
+  -- Unstage first, so files staged as new become untracked and `reset --hard` leaves them.
+  for _, args in ipairs({ { "reset", "--quiet", "HEAD" }, { "reset", "--hard", "--quiet", "HEAD" } }) do
+    local res, err = M.exec(args, { cwd = dir })
+    if not res or not res.ok then
+      return false, err or (res and Util.trim(res.stderr)) or ("git reset failed in " .. dir)
+    end
   end
   return true, nil
 end
@@ -529,14 +724,20 @@ end
 --- Checkout the resolved target for an already-cloned plugin.
 ---
 --- Uncommitted changes to tracked files stop the checkout unless `force` is set; then they are
---- discarded first (`discard_changes`). Untracked files are never removed or overwritten: one
---- in the way fails the checkout even with `force`. `fresh` is for a new clone with nothing to
---- lose (a staging directory) and skips the check.
+--- discarded first (`discard_changes`). Untracked and ignored files are never removed or
+--- overwritten: one in the way fails the checkout even with `force`, and with `force` that is
+--- found before the tracked edits are discarded, so nothing changes. `fresh` is for a new clone
+--- with nothing to lose (a staging directory) and skips the checks.
 ---@param plugin table
 ---@param target {kind: string, ref: string, commit?: string, branch?: string, tag?: string}
+---
+--- When the checkout itself succeeds but setting up submodules fails, this returns false with
+--- `moved` true: HEAD is at the target and the caller must report a change as well as the
+--- failure. `submodules_incomplete` tells a later run to finish the submodules.
 ---@param opts? {force?: boolean, fresh?: boolean}
 ---@return boolean ok
 ---@return string? err
+---@return boolean? moved
 function M.checkout(plugin, target, opts)
   opts = opts or {}
   local dir = plugin.dir
@@ -546,33 +747,83 @@ function M.checkout(plugin, target, opts)
       if not opts.force then
         return false, "Working tree has uncommitted changes (skipping checkout)"
       end
-      local ok, err = M.discard_changes(dir)
+      local ok, err = M.discard_changes(dir, target.commit or target.ref)
       if not ok then
         return false, err
       end
     end
   end
 
-  local res, err
+  -- `checkout` refuses to overwrite untracked files but by default overwrites ignored ones.
+  local args = { "checkout", "--no-overwrite-ignore" }
   if target.kind == "branch" then
     local branch = target.branch or M.get_branch(plugin)
     -- Ensure local branch tracks origin/<branch> and fast-forwards/resets cleanly.
-    res, err = M.exec({ "checkout", "-B", branch, target.ref }, { cwd = dir })
+    Util.list_extend(args, { "-B", branch, target.ref })
   else
-    res, err = M.exec({ "checkout", "--detach", target.commit or target.ref }, { cwd = dir })
+    Util.list_extend(args, { "--detach", target.commit or target.ref })
   end
+  local res, err = M.exec(args, { cwd = dir })
 
   if not res or not res.ok then
     return false, err or (res and Util.trim(res.stderr)) or ("git checkout failed for " .. plugin.name)
   end
 
-  if plugin.submodules ~= false and Fs.fast_file_exists(Util.join(dir, ".gitmodules")) then
-    local sub = M.exec({ "submodule", "update", "--init", "--recursive" }, { cwd = dir })
-    if not sub or not sub.ok then
-      return false, (sub and Util.trim(sub.stderr)) or "git submodule update failed"
-    end
+  -- HEAD has moved: from here on a failure is reported with `moved`.
+  local sok, serr = M.update_submodules(plugin)
+  if not sok then
+    return false, serr, true
   end
+  return true, nil
+end
 
+--- Name of the file in `.git` that marks a checkout whose submodules aren't set up for HEAD.
+M.SUBMODULE_MARK = "clutch-submodules-incomplete"
+
+---@param dir string
+---@return string? path nil when `.git` isn't a directory
+local function submodule_mark(dir)
+  local gitdir = Util.join(dir, ".git")
+  if Fs.fast_file_exists(Util.join(gitdir, "HEAD")) then
+    return Util.join(gitdir, M.SUBMODULE_MARK)
+  end
+  return nil
+end
+
+--- Whether a checkout moved HEAD and then failed to set up the plugin's submodules, and no
+--- later `update_submodules` has finished the job. Reads one file.
+---@param plugin table
+---@return boolean
+function M.submodules_incomplete(plugin)
+  local mark = plugin.dir and submodule_mark(plugin.dir)
+  return mark ~= nil and Fs.fast_file_exists(mark)
+end
+
+--- Set up the submodules HEAD records (`submodule update --init --recursive`), when the plugin
+--- has any and `submodules` isn't false. A mark in `.git` (`M.SUBMODULE_MARK`) stays until this
+--- succeeds, so an update or restore that finds HEAD already at its target still finishes it.
+---@param plugin table
+---@return boolean ok
+---@return string? err
+function M.update_submodules(plugin)
+  local dir = plugin.dir
+  local mark = submodule_mark(dir)
+  if plugin.submodules == false or not Fs.fast_file_exists(Util.join(dir, ".gitmodules")) then
+    if mark then
+      os.remove(mark)
+    end
+    return true, nil
+  end
+  if mark and not Fs.fast_file_exists(mark) then
+    Fs.write_file(mark, "HEAD moved; submodules not set up yet\n")
+  end
+  local res, err = M.exec({ "submodule", "update", "--init", "--recursive" }, { cwd = dir })
+  if not res or not res.ok then
+    return false, err or (res and Util.trim(res.stderr)) or "git submodule update failed"
+  end
+  if mark then
+    os.remove(mark)
+  end
   return true, nil
 end
 

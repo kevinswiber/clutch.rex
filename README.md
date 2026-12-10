@@ -136,7 +136,7 @@ return {
 | `branch` / `tag` / `commit` | string | Track a branch, or check out a tag or commit |
 | `version` | string | Semver range over the repo's tags, e.g. `"^1.0"` or `"*"` |
 | `pin` | boolean | Never update |
-| `submodules` | boolean | Clone submodules (default true) |
+| `submodules` | boolean | Clone submodules and set them up after every update or restore (default true). If that fails after the checkout moved, the run reports the plugin as both changed and failed, and the next update or restore finishes the submodules |
 | `build` | string, list, or function | Runs after install and update: a shell command, an argv list, or a Lua function. The plugin doesn't load until its build has succeeded for the commit it's on (see [Build steps](#build-steps)) |
 | `actions` | list or function | Rex actions to register (Command Palette and `rex do`) |
 | `keys` | list or function | Key bindings: `{ "cmd+shift+t", "action_name", args = {...} }` |
@@ -174,7 +174,7 @@ require("clutch").setup({ { import = "plugins" } }, {
 | `dev.path` | `"~/projects"` | Where `dev = true` plugins are looked up (a string, or a function of the plugin) |
 | `dev.patterns` | `{}` | URL substrings that turn on `dev` automatically |
 | `dev.fallback` | `false` | Use the remote when the local copy is missing |
-| `security.lockfile_install` | `true` | Install the exact commits in the lockfile |
+| `security.lockfile_install` | `true` | Install the exact commits in the lockfile (Restore from Lockfile always does) |
 | `security.strict_lockfile` | `false` | Refuse to load a plugin whose checkout differs from the lockfile or has local edits |
 | `security.verify_signature` | `false` | Require signed commits or tags for every plugin |
 | `security.allow_insecure_urls` | `false` | Allow `http://` and `git://` URLs |
@@ -222,7 +222,7 @@ rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=self-update
 | --- | --- |
 | `cmd=` | `sync`, `install`, `update`, `self-update`, `clean`, `restore`, `build`, `check`, `status`, `verify`, or `health` |
 | `plugin=NAME` | Only these plugins (comma-separated). `build` builds the plugins you name even if they don't need it |
-| `force=true` | `update`, `restore`, `sync`: discard uncommitted changes to tracked files in plugin checkouts (as `git reset --hard`), even when the checkout is already at its target commit. Untracked files are never removed or overwritten: an untracked file where the new commit has a file still fails that plugin's update (after its tracked edits were discarded). Doesn't apply to clutch.rex itself. `build`: rebuild every plugin, not only those that need it |
+| `force=true` | `update`, `restore`, `sync`: discard uncommitted changes to tracked files in plugin checkouts (as `git reset --hard`), even when the checkout is already at its target commit. Untracked and ignored files, and files you staged as new, are never removed or overwritten: when one is where the current or new commit has a file, that plugin's update or restore fails and nothing in it changes, tracked edits included. Doesn't apply to clutch.rex itself. `build`: rebuild every plugin, not only those that need it |
 | `dry_run=true` | `clean`: list what would be removed |
 | `json=true` | Print the result as JSON |
 | `reload=false` | Don't reload the Rex config after a change |
@@ -242,9 +242,9 @@ Cloning and updating plugins over the network, and running their `build` steps, 
 
 ## Keeping plugins up to date
 
-- **Plugins: Check for Updates** shows what would change without touching anything. It fetches each plugin's spec URL into a private ref namespace (`refs/clutch/check/*`), so it never changes `origin`, its remote-tracking branches, tags, or the checkout, even when the spec now points at a fork. A `branch` that doesn't exist on the remote is reported as an error.
+- **Plugins: Check for Updates** shows what would change without touching anything. It fetches each plugin's spec URL into a ref namespace of its own (`refs/clutch/check/<run>/*`) and removes it afterwards, so it never changes `origin`, its remote-tracking branches, tags, `FETCH_HEAD` (with git 2.29 or later), or the checkout, even when the spec now points at a fork, and two checks running at once don't see each other's results. A `branch` that doesn't exist on the remote is reported as an error.
 - **Plugins: Update** fetches and checks out new commits for plugins that aren't pinned, then rewrites the lockfile. When a spec's URL changed, update points `origin` at the new URL first. If a plugin's `build` fails after its checkout moved, the run reports both the update and the failure, exits with status 1, and still reloads the config, so the plugin is held back until it builds.
-- Commit `clutch-lock.json` with your Rex config. On another machine, **Plugins: Restore from Lockfile** installs missing plugins and checks out exactly those commits, checking signatures first where `verify_signature` is on. A lockfile entry is kept while its plugin is configured but not installed (say, its clone failed), so a retry still gets the locked commit.
+- Commit `clutch-lock.json` with your Rex config. On another machine, **Plugins: Restore from Lockfile** installs missing plugins and checks out exactly those commits, checking signatures first where `verify_signature` is on. It installs a missing plugin at its locked commit even with `security.lockfile_install = false` or when the lockfile's URL differs from the spec's, and fails that plugin rather than install another commit when the clone doesn't have the locked one. A lockfile entry is kept while its plugin is configured but clutch.rex can't read a commit from its checkout (say, its clone failed or left an empty directory), so a retry still gets the locked commit.
 - A symlink in the plugin root named after a configured plugin is treated like a `dir` plugin: clutch.rex loads it but never updates, restores, checks, cleans, locks, or tracks builds for the checkout it points to.
 - clutch.rex updates itself along with your plugins. See below.
 
@@ -297,7 +297,7 @@ Exceptions:
 
 - Plugins from a local directory (`dir`, `dev`) and symlinks in the plugin root are never held back. clutch.rex doesn't manage their checkouts, so their builds are up to you.
 - clutch.rex itself has no `build` and is never held back.
-- A plugin with no build record at all, such as one installed before clutch.rex tracked builds, counts as built at the commit it is on. The next operation (sync, install, update, restore, clean, or build) records that commit, and from then on the rules above apply. An install records a new plugin as not yet built before moving its checkout into place, so an install interrupted before the build leaves the plugin held back rather than counted as built.
+- A plugin with no build record at all, such as one installed before clutch.rex tracked builds, counts as built at the commit it is on. The next operation (sync, install, update, restore, clean, or build) records that commit, and from then on the rules above apply. An install records a new plugin as not yet built before moving its checkout into place, and every build marks the plugin as not yet built while it runs, so an install or build interrupted halfway leaves the plugin held back rather than counted as built. If that record can't be saved, the install or build fails instead.
 
 ## Shell hooks
 
@@ -319,7 +319,7 @@ An approved hook isn't sourced from the plugin's checkout. When clutch.rex write
 - **Git hardening:** All git commands run with `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.ext.allow=never`; `http://` and `git://` URLs are rejected by default (`security.allow_insecure_urls = false`).
 - **Staged installs:** A plugin is cloned, checked out at its locked or configured revision, and signature-checked in a hidden `.staging-*` directory under the plugin root, then moved into place. The move never replaces or deletes anything already at the plugin's directory (a directory, even an empty one, a file, or a symlink): that install fails with `<dir> already exists; not replacing it` instead. A clone that fails any step leaves nothing behind, so an unverified or wrong-revision checkout is never loaded. Leftover staging directories from an interrupted install or update are removed by the next install or update. clutch.rex's own updates are staged the same way (see [Updating clutch.rex](#updating-clutchrex)).
 - **One operation at a time:** Install, update, clean, restore, sync, and build hold a lock (`<root>/.lock`). A second caller gets a "another clutch.rex operation is running" error instead of racing the first. A lock older than 10 minutes (or three times `git.timeout`), or one whose owner died before recording when it started (after 2 minutes), is treated as abandoned and taken over. Only one process can take over a given stale lock, and a process releases the lock only if it still holds it.
-- **Lockfile integrity:** `clutch_install` honors exact 40-char SHAs in `clutch-lock.json` by default (`security.lockfile_install = true`). Each entry also records the plugin's URL; a locked commit is ignored if the spec now points at a different URL, and `clutch_verify` reports the mismatch. Set `security.strict_lockfile = true` to refuse loading remote plugins whose `HEAD` or working tree diverges from `clutch-lock.json` (at startup, through `clutch.load`, and when a `require()` would lazy-load the plugin), and `verify_signature = true` (global or per-plugin) to require valid GPG/SSH git signatures.
+- **Lockfile integrity:** `clutch_install` honors exact 40-char SHAs in `clutch-lock.json` by default (`security.lockfile_install = true`). Each entry also records the plugin's URL; a locked commit is ignored if the spec now points at a different URL (except by Restore from Lockfile), and `clutch_verify` reports the mismatch. Set `security.strict_lockfile = true` to refuse loading remote plugins whose `HEAD` or working tree diverges from `clutch-lock.json` (at startup, through `clutch.load`, and when a `require()` would lazy-load the plugin), and `verify_signature = true` (global or per-plugin) to require valid GPG/SSH git signatures.
 
 ## Where files live
 

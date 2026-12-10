@@ -270,6 +270,12 @@ local function notes(item)
   if item.discarded then
     list[#list + 1] = "discarded local changes"
   end
+  if item.submodules then
+    list[#list + 1] = "submodules set up"
+  end
+  if item.submodules_failed then
+    list[#list + 1] = "submodules failed"
+  end
   if item.build_failed then
     list[#list + 1] = "build failed"
   end

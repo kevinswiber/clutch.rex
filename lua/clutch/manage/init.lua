@@ -130,14 +130,21 @@ function M.build_plugin(plugin)
   return true, nil
 end
 
---- Run `plugin.build` and record the result for the commit it ran at.
+--- Run `plugin.build` and record the result for the commit it ran at. A pending record goes
+--- first, so a build interrupted halfway leaves the plugin unbuilt even when an older record
+--- says this commit was built; when that record can't be saved, the build doesn't run.
 ---@param plugin table
 ---@param commit? string the checked-out commit, when the caller knows it
 ---@return boolean ok
 ---@return string? err
 local function run_build(plugin, commit)
+  commit = commit or Git.head_commit(plugin.dir)
+  local pok, perr = Builds.pending(plugin, commit)
+  if not pok then
+    return false, perr
+  end
   local ok, err = M.build_plugin(plugin)
-  Builds.record(plugin, commit or Git.head_commit(plugin.dir), ok, err)
+  Builds.record(plugin, commit, ok, err)
   return ok, err
 end
 
@@ -194,7 +201,12 @@ local function promote(from, to)
 end
 
 --- Install missing remote plugins (in parallel), checkout locked/configured refs, run build hooks, update lockfile.
----@param opts? {plugins?: string[]|string, lockfile?: boolean, locked?: boolean}
+---
+--- `restore` (used by restore) always installs at the locked commit when the lockfile has one,
+--- whatever `security.lockfile_install` says and even when the lockfile's URL differs from the
+--- spec's; a locked commit the clone doesn't have fails that plugin rather than installing
+--- another revision.
+---@param opts? {plugins?: string[]|string, lockfile?: boolean, locked?: boolean, restore?: boolean}
 ---@return {installed: table[], skipped: string[], failed: table[], built: string[]}
 local function install_unlocked(opts)
   opts = opts or {}
@@ -202,8 +214,11 @@ local function install_unlocked(opts)
   Fs.mkdir_p(Config.options.root)
   sweep_staging()
 
-  local use_lock = (opts.locked ~= false)
-    and (not Config.options.security or Config.options.security.lockfile_install ~= false)
+  local use_lock = opts.restore == true
+    or (
+      (opts.locked ~= false)
+      and (not Config.options.security or Config.options.security.lockfile_install ~= false)
+    )
   local lock = use_lock and Lock.load() or {}
 
   local summary = { installed = {}, skipped = {}, failed = {}, built = {} }
@@ -255,7 +270,7 @@ local function install_unlocked(opts)
       local ref_err = nil
       local target_tag = nil
       local locked_entry = lock[plugin.name]
-      if locked_entry and locked_entry.url and plugin.url and locked_entry.url ~= plugin.url then
+      if not opts.restore and locked_entry and locked_entry.url and plugin.url and locked_entry.url ~= plugin.url then
         Util.log(
           "warn",
           ("Ignoring locked commit for %s: lockfile URL %s differs from spec URL %s"):format(
@@ -274,12 +289,17 @@ local function install_unlocked(opts)
         end
         if not sha then
           ok_ref, ref_err = false, "Locked commit not found in repo: " .. locked_entry.commit
+          if locked_entry.url and plugin.url and locked_entry.url ~= plugin.url then
+            ref_err = ref_err .. (" (the lockfile has it from %s, the spec says %s)"):format(locked_entry.url, plugin.url)
+          end
         else
           ok_ref, ref_err = Git.checkout(staged, { kind = "commit", ref = sha, commit = sha }, { fresh = true })
           if ok_ref and Git.rev_parse(staged.dir, "HEAD") ~= sha then
             ok_ref, ref_err = false, "HEAD does not match locked commit " .. sha .. " after checkout"
           end
         end
+      elseif opts.restore and locked_entry and locked_entry.commit then
+        ok_ref, ref_err = false, "Lockfile entry has no full commit SHA: " .. tostring(locked_entry.commit)
       elseif plugin.commit or plugin.tag or (plugin.version and plugin.version ~= false) then
         local target, terr = Git.resolve_target(staged)
         if not target then
@@ -300,8 +320,12 @@ local function install_unlocked(opts)
       -- Only a clone that checked out and verified cleanly moves into place. A plugin with a
       -- `build` gets a pending build record first, so if this run dies between the move and the
       -- build, the next run sees an unbuilt checkout rather than adopting it as built.
+      local pending = false
+      if ok_ref and plugin.build then
+        ok_ref, ref_err = Builds.pending(plugin, Git.rev_parse(staged.dir, "HEAD"))
+        pending = ok_ref
+      end
       if ok_ref then
-        local pending = plugin.build and Builds.pending(plugin, Git.rev_parse(staged.dir, "HEAD"))
         ok_ref, ref_err = promote(staged.dir, plugin.dir)
         if not ok_ref and pending then
           Builds.forget({ plugin.name })
@@ -351,81 +375,115 @@ local function install_unlocked(opts)
   return summary
 end
 
+--- Finish a checkout whose submodules a previous run failed to set up (see
+--- `Git.submodules_incomplete`), and build the plugin if it still needs it. Failures go to
+--- `summary.failed`, builds to `summary.built`.
+---@param plugin table
+---@param summary table
+---@return boolean? reconciled nil when there was nothing to do
+local function finish_submodules(plugin, summary)
+  if not Git.submodules_incomplete(plugin) then
+    return nil
+  end
+  local ok, err = Git.update_submodules(plugin)
+  if not ok then
+    summary.failed[#summary.failed + 1] = { name = plugin.name, error = err or "git submodule update failed" }
+    return false
+  end
+  if plugin.build and Builds.needs_build(plugin) then
+    local bok, berr = run_build(plugin)
+    if bok then
+      summary.built[#summary.built + 1] = plugin.name
+    else
+      summary.failed[#summary.failed + 1] = { name = plugin.name, error = berr }
+    end
+  end
+  return true
+end
+
 --- Check out `plugin`'s update target after a successful fetch, and record the result.
+---
+--- Nothing changes before the target's signature is verified (when required), also when only
+--- a forced reset at the current commit is needed. A checkout that moved HEAD counts as an
+--- update even when its submodules or build then fail, so the run reloads.
 ---@param plugin table
 ---@param summary table
 ---@param force? boolean
 local function apply_update(plugin, summary, force)
+  local function fail(err)
+    summary.failed[#summary.failed + 1] = { name = plugin.name, error = err }
+  end
   local before = Git.info(plugin.dir) or {}
   local target, terr = Git.resolve_target(plugin)
   if not target then
-    summary.failed[#summary.failed + 1] = {
-      name = plugin.name,
-      error = terr or "Could not resolve update target",
-    }
-  elseif before.commit and target.commit and before.commit == target.commit then
-    if force and before.dirty then
+    return fail(terr or "Could not resolve update target")
+  end
+  local same = before.commit and target.commit and before.commit == target.commit
+  local discard = force and before.dirty
+  local incomplete = Git.submodules_incomplete(plugin)
+  if same and not discard and not incomplete then
+    summary.up_to_date[#summary.up_to_date + 1] = plugin.name
+    return
+  end
+  if should_verify_signature(plugin) then
+    local sig_ok, sig_err = Git.verify_signature(plugin.dir, target.tag or target.commit, target.tag ~= nil)
+    if not sig_ok then
+      return fail("Signature verification failed (refusing update): " .. tostring(sig_err))
+    end
+  end
+
+  if same then
+    if discard then
       local dok, derr = Git.discard_changes(plugin.dir)
       if not dok then
-        summary.failed[#summary.failed + 1] = { name = plugin.name, error = derr }
-      else
-        summary.updated[#summary.updated + 1] = {
-          name = plugin.name,
-          from = before.short_commit,
-          to = before.short_commit,
-          branch = before.branch,
-          tag = before.tag,
-          subject = before.subject,
-          discarded = true,
-        }
+        return fail(derr)
       end
-    else
-      summary.up_to_date[#summary.up_to_date + 1] = plugin.name
     end
-  else
-    local sig_ok, sig_err = true, nil
-    if should_verify_signature(plugin) then
-      sig_ok, sig_err = Git.verify_signature(plugin.dir, target.tag or target.commit, target.tag ~= nil)
-    end
-    if not sig_ok then
-      summary.failed[#summary.failed + 1] = {
+    local reconciled = finish_submodules(plugin, summary)
+    if discard or reconciled then
+      summary.updated[#summary.updated + 1] = {
         name = plugin.name,
-        error = "Signature verification failed (refusing update): " .. tostring(sig_err),
+        from = before.short_commit,
+        to = before.short_commit,
+        branch = before.branch,
+        tag = before.tag,
+        subject = before.subject,
+        discarded = discard or nil,
+        submodules = reconciled or nil,
       }
+    end
+    return
+  end
+
+  local cok, cerr, moved = Git.checkout(plugin, target, { force = force })
+  if not cok and not moved then
+    return fail(cerr or "Checkout failed")
+  end
+  -- The checkout moved, so this is an update whether or not the rest succeeds: the caller must
+  -- reload so a missing build holds the plugin back (see Builds.hold_back).
+  local after = Git.info(plugin.dir) or {}
+  local item = {
+    name = plugin.name,
+    from = before.short_commit or before.commit,
+    to = after.short_commit or after.commit,
+    branch = after.branch,
+    tag = after.tag,
+    subject = after.subject,
+    discarded = discard or nil,
+  }
+  summary.updated[#summary.updated + 1] = item
+  if not cok then
+    -- Submodules failed; the build waits until a later run finishes them.
+    item.submodules_failed = true
+    return fail(cerr or "git submodule update failed")
+  end
+  if plugin.build then
+    local bok, berr = run_build(plugin, after.commit)
+    if bok then
+      summary.built[#summary.built + 1] = plugin.name
     else
-      local cok, cerr = Git.checkout(plugin, target, { force = force })
-      if not cok then
-        summary.failed[#summary.failed + 1] = {
-          name = plugin.name,
-          error = cerr or "Checkout failed",
-        }
-      else
-        -- The checkout moved, so this is an update whether or not the build succeeds: the
-        -- caller must reload so a failed build holds the plugin back (see Builds.hold_back).
-        local after = Git.info(plugin.dir) or {}
-        local item = {
-          name = plugin.name,
-          from = before.short_commit or before.commit,
-          to = after.short_commit or after.commit,
-          branch = after.branch,
-          tag = after.tag,
-          subject = after.subject,
-          discarded = (force and before.dirty) or nil,
-        }
-        summary.updated[#summary.updated + 1] = item
-        if plugin.build then
-          local bok, berr = run_build(plugin, after.commit)
-          if bok then
-            summary.built[#summary.built + 1] = plugin.name
-          else
-            item.build_failed = true
-            summary.failed[#summary.failed + 1] = {
-              name = plugin.name,
-              error = berr,
-            }
-          end
-        end
-      end
+      item.build_failed = true
+      fail(berr)
     end
   end
 end
@@ -712,6 +770,84 @@ local function restore_me(me, entry, summary)
   }
 end
 
+--- Put one installed plugin at its locked commit. Nothing changes before the commit is found
+--- and, when required, its signature verified, also when only a forced reset at the locked
+--- commit (or finishing its submodules) is needed.
+---@param plugin table
+---@param entry {commit: string}
+---@param summary table
+---@param force? boolean
+local function restore_plugin(plugin, entry, summary, force)
+  local function fail(err)
+    summary.failed[#summary.failed + 1] = { name = plugin.name, error = err }
+  end
+  local info = Git.info(plugin.dir) or {}
+  local same = info.commit == entry.commit
+  local discard = force and info.dirty
+  local incomplete = Git.submodules_incomplete(plugin)
+  if same and not discard and not incomplete then
+    summary.unchanged[#summary.unchanged + 1] = plugin.name
+    return
+  end
+  local sha = same and info.commit or Git.rev_parse(plugin.dir, entry.commit)
+  if not sha then
+    Git.fetch(plugin)
+    sha = Git.rev_parse(plugin.dir, entry.commit)
+  end
+  if not sha then
+    return fail("Locked commit not found: " .. entry.commit)
+  end
+  if should_verify_signature(plugin) then
+    local sig_ok, sig_err = Git.verify_signature(plugin.dir, sha, false)
+    if not sig_ok then
+      return fail("Signature verification failed (refusing restore): " .. tostring(sig_err))
+    end
+  end
+  if same then
+    if discard then
+      local dok, derr = Git.discard_changes(plugin.dir)
+      if not dok then
+        return fail(derr)
+      end
+    end
+    local reconciled = finish_submodules(plugin, summary)
+    if discard or reconciled then
+      summary.restored[#summary.restored + 1] = {
+        name = plugin.name,
+        from = info.short_commit,
+        to = info.short_commit,
+        discarded = discard or nil,
+        submodules = reconciled or nil,
+      }
+    end
+    return
+  end
+  local cok, cerr, moved = Git.checkout(plugin, { kind = "commit", ref = sha, commit = sha }, { force = force })
+  if not cok and not moved then
+    return fail(cerr or "Restore checkout failed")
+  end
+  local item = {
+    name = plugin.name,
+    from = info.short_commit,
+    to = sha:sub(1, 7),
+    discarded = discard or nil,
+  }
+  summary.restored[#summary.restored + 1] = item
+  if not cok then
+    item.submodules_failed = true
+    return fail(cerr or "git submodule update failed")
+  end
+  if plugin.build then
+    local bok, berr = run_build(plugin, sha)
+    if bok then
+      summary.built[#summary.built + 1] = plugin.name
+    else
+      item.build_failed = true
+      fail(berr)
+    end
+  end
+end
+
 --- Restore plugins to exact commits recorded in `clutch-lock.json`.
 ---@param opts? {plugins?: string[]|string, force?: boolean}
 ---@return {restored: table[], installed: table[], unchanged: string[], skipped: string[], failed: table[], built: string[]}
@@ -723,7 +859,7 @@ local function restore_unlocked(opts)
 
   -- First install any missing plugins that are in the spec (at their locked commits), and
   -- report what that did: a new checkout is a change, a failed clone is a failure.
-  local inst = M.install({ plugins = opts.plugins, lockfile = false })
+  local inst = M.install({ plugins = opts.plugins, lockfile = false, restore = true })
   local fresh = {}
   for _, item in ipairs(inst.installed or {}) do
     summary.installed[#summary.installed + 1] = item
@@ -745,68 +881,7 @@ local function restore_unlocked(opts)
     elseif plugin._.is_local or plugin.virtual or not plugin._.installed or not entry or not entry.commit then
       summary.skipped[#summary.skipped + 1] = plugin.name
     else
-      local info = Git.info(plugin.dir) or {}
-      if info.commit == entry.commit then
-        if opts.force and info.dirty then
-          local dok, derr = Git.discard_changes(plugin.dir)
-          if not dok then
-            summary.failed[#summary.failed + 1] = { name = plugin.name, error = derr }
-          else
-            summary.restored[#summary.restored + 1] = {
-              name = plugin.name,
-              from = info.short_commit,
-              to = info.short_commit,
-              discarded = true,
-            }
-          end
-        else
-          summary.unchanged[#summary.unchanged + 1] = plugin.name
-        end
-      else
-        local sha = Git.rev_parse(plugin.dir, entry.commit)
-        if not sha then
-          Git.fetch(plugin)
-          sha = Git.rev_parse(plugin.dir, entry.commit)
-        end
-        local sig_ok, sig_err = true, nil
-        if sha and should_verify_signature(plugin) then
-          sig_ok, sig_err = Git.verify_signature(plugin.dir, sha, false)
-        end
-        if not sha then
-          summary.failed[#summary.failed + 1] = {
-            name = plugin.name,
-            error = "Locked commit not found: " .. entry.commit,
-          }
-        elseif not sig_ok then
-          summary.failed[#summary.failed + 1] = {
-            name = plugin.name,
-            error = "Signature verification failed (refusing restore): " .. tostring(sig_err),
-          }
-        else
-          local cok, cerr = Git.checkout(plugin, { kind = "commit", ref = sha, commit = sha }, { force = opts.force })
-          if not cok then
-            summary.failed[#summary.failed + 1] = {
-              name = plugin.name,
-              error = cerr or "Restore checkout failed",
-            }
-          else
-            if plugin.build then
-              local bok, berr = run_build(plugin, sha)
-              if bok then
-                summary.built[#summary.built + 1] = plugin.name
-              else
-                summary.failed[#summary.failed + 1] = { name = plugin.name, error = berr }
-              end
-            end
-            summary.restored[#summary.restored + 1] = {
-              name = plugin.name,
-              from = info.short_commit,
-              to = sha:sub(1, 7),
-              discarded = (opts.force and info.dirty) or nil,
-            }
-          end
-        end
-      end
+      restore_plugin(plugin, entry, summary, opts.force)
     end
   end
 
@@ -832,8 +907,9 @@ end
 
 --- Check for available updates without modifying any plugin working trees. Runs without the
 --- operation lock, so it changes nothing an operation relies on: it fetches each spec URL into
---- a private ref namespace (`Git.check_fetch_argv`) and leaves origin, its remote-tracking
---- branches, tags, and the git config alone.
+--- a ref namespace of this run's own (`Git.check_ns`, `Git.check_fetch_argv`), removes it when
+--- done (`Git.check_cleanup`), and leaves origin, its remote-tracking branches, tags,
+--- FETCH_HEAD, and the git config alone.
 ---@param opts? {plugins?: string[]|string}
 ---@return {updates: table[], up_to_date: string[], pinned: string[], failed: table[]}
 function M.check(opts)
@@ -844,6 +920,7 @@ function M.check(opts)
   local jobs = {}
   local candidates = {}
   local plugins = select_plugins(opts)
+  local ns = Git.check_ns()
 
   Builds.reset()
   for _, plugin in ipairs(plugins) do
@@ -880,7 +957,7 @@ function M.check(opts)
           candidates[#candidates + 1] = plugin
           jobs[#jobs + 1] = {
             name = plugin.name,
-            argv = Git.check_fetch_argv(plugin),
+            argv = Git.check_fetch_argv(plugin, ns),
             cwd = plugin.dir,
             env = GIT_ENV,
             timeout = Config.options.git.timeout or 120,
@@ -901,7 +978,7 @@ function M.check(opts)
       }
     else
       local info = Git.info(plugin.dir) or {}
-      local target, terr = Git.resolve_target(plugin, { ns = Git.CHECK_NS })
+      local target, terr = Git.resolve_target(plugin, { ns = ns })
       if not target then
         summary.failed[#summary.failed + 1] = {
           name = plugin.name,
@@ -919,6 +996,11 @@ function M.check(opts)
       else
         summary.up_to_date[#summary.up_to_date + 1] = plugin.name
       end
+    end
+    -- Also after a failed fetch, which may have written some refs.
+    local cok, cerr = Git.check_cleanup(plugin.dir, ns)
+    if not cok then
+      Util.log("warn", ("Could not remove check refs from %s: %s"):format(plugin.dir, tostring(cerr)))
     end
   end
 
