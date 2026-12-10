@@ -370,6 +370,7 @@ See [AGENTS.md](AGENTS.md) for the code layout and conventions.
 rex config check tests/clutch_spec.lua
 rex config check tests/git_spec.lua
 rex config check tests/git_ops_spec.lua
+rex config check tests/promote_spec.lua
 rex config check tests/bootstrap_spec.lua
 rex config check tests/script_spec.lua
 rex config check tests/self_update_spec.lua
