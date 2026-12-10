@@ -354,10 +354,6 @@ end
 --- either, and concurrent checks never see each other's refs.
 M.CHECK_ROOT = "refs/clutch/check/"
 
---- A check namespace older than this many seconds belongs to a check that died; the next
---- check of the same plugin removes it.
-M.CHECK_STALE = 3600
-
 --- A new namespace for one check run: `refs/clutch/check/<time>-<token>/`. The token comes from
 --- `os.tmpname`, which is unique across processes even when `math.random` isn't seeded.
 ---@return string
@@ -550,40 +546,22 @@ function M.check_fetch_argv(plugin, ns)
   return argv
 end
 
---- Remove the check namespace `ns` from `dir`, along with namespaces left by checks that died
---- (older than `M.CHECK_STALE`) and the shared namespace older versions used. Namespaces of
---- checks that may still be running are kept. One local `fetch --prune` from the repo itself
---- with a source that matches nothing deletes every ref under the given destinations.
+--- Remove the check namespace `ns` from `dir`, and the shared namespace older versions used
+--- (`refs/clutch/check/heads/*` and `tags/*`). Other checks' namespaces are left alone however
+--- old they are: a check runs without the operation lock, so nothing here can tell a check that
+--- died from one that is paused or still working through a long list, and deleting refs a
+--- running check still needs would make it resolve the wrong target. One local `fetch --prune`
+--- from the repo itself with a source that matches nothing deletes every ref under the given
+--- destinations.
 ---@param dir string
 ---@param ns string
 ---@return boolean ok
 ---@return string? err
 function M.check_cleanup(dir, ns)
-  local res, err = M.exec({ "for-each-ref", "--format=%(refname)", M.CHECK_ROOT }, { cwd = dir, timeout = 10 })
-  if not res or not res.ok then
-    return false, err or (res and Util.trim(res.stderr)) or "git for-each-ref failed"
-  end
-  local spaces, seen = {}, {}
-  local cutoff = os.time() - M.CHECK_STALE
-  for line in res.stdout:gmatch("[^\n]+") do
-    local name = Util.trim(line)
-    local first = name:sub(#M.CHECK_ROOT + 1):match("^([^/]+)/")
-    if first and not seen[first] then
-      seen[first] = true
-      local started = tonumber(first:match("^(%d+)%-") or "")
-      local space = M.CHECK_ROOT .. first .. "/"
-      if space == ns or first == "heads" or first == "tags" or not started or started < cutoff then
-        spaces[#spaces + 1] = space
-      end
-    end
-  end
-  if #spaces == 0 then
-    return true, nil
-  end
   local args = { "fetch", "--quiet", "--no-tags", "--prune", "--no-recurse-submodules" }
   Util.list_extend(args, fetch_head_flags())
   Util.list_extend(args, { "--", "." })
-  for _, space in ipairs(spaces) do
+  for _, space in ipairs({ ns, M.CHECK_ROOT .. "heads/", M.CHECK_ROOT .. "tags/" }) do
     args[#args + 1] = "+refs/clutch/none/*:" .. space .. "*"
   end
   local pres, perr = M.exec(args, { cwd = dir, timeout = 30 })

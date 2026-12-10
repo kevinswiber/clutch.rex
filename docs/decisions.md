@@ -567,15 +567,27 @@ ones may belong to a check still running and are kept. We also considered a thro
 per check (with the plugin's objects as alternates) and rejected it: it doesn't carry a partial
 clone's promisor settings, so fetching into it could fail or download far more.
 
+Revisited again 2026-12-10 (external review): taking a namespace's age as proof that its check
+died was wrong. A check that is paused, or still working through a long list of plugins, can
+resume after another check deleted the refs it fetched and then resolve the wrong target (or
+fail). Cleanup now removes only the run's own namespace and the old shared one
+(`refs/clutch/check/heads/*` and `tags/*`), in the same single `fetch --prune`, which also
+saves the `for-each-ref` it ran before. We considered reclaiming abandoned namespaces while
+holding the operation lock, but checks don't take that lock (see above), so holding it proves
+nothing about them; recording each check's liveness (a heartbeat file per namespace) would cost
+a write per plugin and still need a staleness guess.
+
 **Trade-offs:** Fetched objects are no longer kept alive by refs, so each check downloads new
 commits again until an update fetches them, and gc can drop them in between. Fetching a different
 URL into a partial clone downloads full blobs for new commits. Without a `branch`, a spec moved to
 a fork with a different default branch is still checked (and updated) against the old default's
-name.
+name. A check that dies (killed, or Rex stopping an action) leaves its namespace behind for good:
+a few refs per plugin, which keep the commits they point to from being garbage collected.
+`git for-each-ref refs/clutch/check/` lists them and `git update-ref -d` removes them.
 
-**Revisit if:** git offers a cheap way to count commits from `ls-remote` results, or users want
+**Revisit if:** git offers a cheap way to count commits from `ls-remote` results, users want
 the default branch re-read from the new remote (that needs a network call per plugin in update
-too).
+too), or leftover check namespaces pile up enough to matter (then track liveness).
 
 ## 19. `force=true` discards tracked edits, never untracked files
 
