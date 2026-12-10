@@ -86,6 +86,63 @@ T.test("runs started in the same second by unseeded processes get their own ids 
   assert_true(Fs.is_dir(Job.run_dir(a.id)) and Fs.is_dir(Job.run_dir(b.id)))
 end)
 
+--- A launch that really runs the detached shell command, synchronously, with `rex` replaced by
+--- `cli` (e.g. a program that exits at once, as `rex do` does when the server is gone).
+local function run_launcher(argv)
+  local res = Process.exec(argv, { timeout = 10 })
+  if not res then
+    return nil, "launcher failed"
+  end
+  return { pid = 1 }, nil
+end
+
+T.test("a run whose `rex do` exits before the script reports in is recorded as failed", function()
+  setup("early_exit")
+  local res
+  with_start(run_launcher, "/usr/bin/false", function()
+    res = Job.start("sync")
+  end)
+  assert_true(res.started, Util.inspect(res))
+  local last = Job.last()
+  assert_eq(last.id, res.id)
+  assert_eq(last.state, "finished", "not left as started: " .. Util.inspect(last))
+  assert_eq(last.ok, false)
+  assert_eq(last.exit_code, 1)
+  local UI = require("clutch.ui")
+  local subtitle = UI.job_subtitle(last)
+  assert_true(subtitle:find("FAILED", 1, true), subtitle)
+  assert_true(tostring(last.summary):find("before it reported in", 1, true), tostring(last.summary))
+end)
+
+T.test("a run that reported in but exited without finishing says so; a finished run is final", function()
+  setup("claimed_exit")
+  local UI = require("clutch.ui")
+  local id = Job.reserve()
+  Job.write_run(id, { cmd = "update", state = "running", started_at = os.time() })
+  Job.publish(id)
+  Fs.write_file(Job.exit_path(id), "137\n")
+  local last = Job.last()
+  assert_true(last.exited, Util.inspect(last))
+  assert_true(UI.job_subtitle(last):find("without finishing", 1, true), UI.job_subtitle(last))
+  Job.write_run(id, { cmd = "update", state = "finished", ok = true, started_at = os.time(), finished_at = os.time() })
+  last = Job.last()
+  assert_eq(last.exited, nil, "the exit record doesn't change a finished run")
+  assert_eq(last.ok, true)
+end)
+
+T.test("a run that never reported in or exited shows as unconfirmed after a while", function()
+  setup("unconfirmed")
+  local UI = require("clutch.ui")
+  local id = Job.reserve()
+  Job.write_run(id, { cmd = "sync", state = "started", started_at = os.time() })
+  Job.publish(id)
+  assert_true(not Job.last().unconfirmed, "not right away")
+  Job.write_run(id, { cmd = "sync", state = "started", started_at = os.time() - Job.CONFIRM_SECONDS - 5 })
+  local last = Job.last()
+  assert_true(last.unconfirmed, Util.inspect(last))
+  assert_true(UI.job_subtitle(last):find("not confirmed", 1, true), UI.job_subtitle(last))
+end)
+
 T.test("a run recorded by an earlier version is still read", function()
   setup("legacy")
   Fs.mkdir_p(Job.runs_dir())

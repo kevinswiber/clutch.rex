@@ -280,6 +280,12 @@ function M.job_subtitle(last)
   if last.state == "reloading" then
     return cmd .. " · " .. (last.ok and "done" or "FAILED") .. " " .. fmt_time(last.finished_at) .. ", reload pending"
   end
+  if last.exited then
+    return cmd .. " · ended without finishing (exit code " .. tostring(last.exit_code) .. ")"
+  end
+  if last.unconfirmed then
+    return cmd .. " · not confirmed: started " .. fmt_time(last.started_at) .. ", never reported in"
+  end
   if last.state ~= "finished" then
     return cmd .. " · running since " .. fmt_time(last.started_at)
   end
@@ -296,7 +302,9 @@ function M.job_lines(last)
     {
       title = M.job_subtitle(last),
       subtitle = last and last.log or nil,
-      icon = (last and last.state == "finished" and not last.ok) and "exclamationmark.triangle" or "clock",
+      icon = (last and ((last.state == "finished" and not last.ok) or last.exited or last.unconfirmed))
+          and "exclamationmark.triangle"
+        or "clock",
     },
   }
   local hooks = false
@@ -307,7 +315,17 @@ function M.job_lines(last)
     end
     lines[#lines + 1] = { title = trimmed, icon = "circle" }
   end
-  if last and last.state == "reloading" then
+  if last and last.exited then
+    lines[#lines + 1] = {
+      title = "The run's process exited (code " .. tostring(last.exit_code) .. ") before recording its result",
+      icon = "exclamationmark.triangle",
+    }
+  elseif last and last.unconfirmed then
+    lines[#lines + 1] = {
+      title = "The run never reported in: it probably failed to start (see its log)",
+      icon = "exclamationmark.triangle",
+    }
+  elseif last and last.state == "reloading" then
     lines[#lines + 1] = {
       title = "Rex config reload pending: no outcome recorded yet (if this stays, the run was interrupted)",
       icon = "clock",

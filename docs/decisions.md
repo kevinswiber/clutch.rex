@@ -810,6 +810,16 @@ fails if it exists, so a colliding id is retried with the next one) and keeps bo
 directory before launching; a run started by hand reserves its own. Pruning removes whole run
 directories. Status files of earlier versions (`runs/<id>.json`) are still read and pruned.
 
+The same review found that a run whose `rex do` exited before `Script.main` ran (the server
+went away between launch and connection) stayed "started" forever: Job.start only handled a
+failure to spawn the shell. The detached shell no longer `exec`s `rex do`; it waits for it and
+writes its exit status to `jobs/runs/<id>/exit`. That comes after the run's last status write,
+so a reader that finds it knows the status is final: a run still "started" is shown as failed
+("exited before it reported in"), and one still "running" or "reloading" as having ended without
+recording its result. A run that is still "started" after `Job.CONFIRM_SECONDS` (60) with no exit
+record (the shell itself died) is shown as "not confirmed". This also narrows the "reload
+pending" trade-off above: a run killed during its reload now shows its exit code.
+
 ## 24. `strict_lockfile` rechecks a plugin's checkout before reading new modules
 
 **Status:** Active (2026-12-10)

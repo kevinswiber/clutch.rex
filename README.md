@@ -205,7 +205,7 @@ require("clutch").setup({ { import = "plugins" } }, {
 | **Plugins: Startup Profile** | `rex do clutch_profile --json` | Inspect setup and per-plugin load timings |
 | **Plugins: Reload Rex Config** | `rex do clutch_reload --json` | Run `rex config reload` |
 
-¹ Runs in the background (see [Time limits](#time-limits)). The action returns `{ "started": true, "log": "..." }` right away. When the operation changes plugins it reloads your Rex config; pass `reload=false` to skip that. Its output goes to the run's log, `~/.local/state/rex/clutch/jobs/runs/<id>/output.log`, and **Plugins: Last Background Run** shows the summary. Only one operation runs at a time: starting another while one runs reports that it's busy.
+¹ Runs in the background (see [Time limits](#time-limits)). The action returns `{ "started": true, "log": "..." }` right away. When the operation changes plugins it reloads your Rex config; pass `reload=false` to skip that. Its output goes to the run's log, `~/.local/state/rex/clutch/jobs/runs/<id>/output.log`, and **Plugins: Last Background Run** shows the summary. If the run exits before it reports in (for example because the Rex server went away while it was connecting), Last Background Run shows it as failed with its exit code; a run that hasn't reported in after a minute and hasn't exited shows as "not confirmed". Only one operation runs at a time: starting another while one runs reports that it's busy.
 
 ### From a terminal
 

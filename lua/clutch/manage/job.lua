@@ -125,6 +125,46 @@ local function read_json(path)
   return nil
 end
 
+--- Where the shell that launched background run `id` records `rex do`'s exit status once it
+--- exits. Written after the run's last status write, so when it exists the status is final.
+---@param id string
+---@return string
+function M.exit_path(id)
+  return Util.join(M.run_dir(id), "exit")
+end
+
+--- Seconds after which a run that was started but never reported in is shown as unconfirmed.
+M.CONFIRM_SECONDS = 60
+
+--- What the launcher's exit record adds to a run's status: a run that never reported in (still
+--- `started`) but whose process exited never started at all; a run that reported in but
+--- didn't finish ended without recording its result. A run that was started long ago and
+--- neither reported in nor exited is unconfirmed (its launcher may have died too).
+---@param id string
+---@param data table
+---@return table
+local function with_exit(id, data)
+  if data.state == "finished" then
+    return data
+  end
+  local raw = Fs.read_file(M.exit_path(id))
+  local code = raw and tonumber(raw:match("^%s*(%-?%d+)"))
+  if raw and data.state == "started" then
+    data.state = "finished"
+    data.ok = false
+    data.exit_code = code
+    data.summary = ("  failed     the background run exited (code %s) before it reported in; see its log"):format(
+      tostring(code)
+    )
+  elseif raw then
+    data.exit_code = code
+    data.exited = true
+  elseif data.state == "started" and type(data.started_at) == "number" then
+    data.unconfirmed = os.time() - data.started_at > M.CONFIRM_SECONDS
+  end
+  return data
+end
+
 --- The status of run `id`, if recorded.
 ---@param id string
 ---@return table?
@@ -132,8 +172,12 @@ function M.run(id)
   if not M.valid_id(id) then
     return nil
   end
+  local data = read_json(M.run_path(id))
+  if data then
+    return with_exit(id, data)
+  end
   -- Runs of earlier versions kept their status in `runs/<id>.json`.
-  return read_json(M.run_path(id)) or read_json(Util.join(M.runs_dir(), id .. ".json"))
+  return read_json(Util.join(M.runs_dir(), id .. ".json"))
 end
 
 --- Write run `id`'s status. Only run `id` itself (or `start`, before it exists) calls this.
@@ -346,12 +390,15 @@ function M.start(cmd, args, opts)
       script_args[k] = v
     end
   end
+  -- The shell stays to record `rex do`'s exit status: if it exits before the script reports in
+  -- (say the server went away between launch and connection), the run shows as failed.
   local argv = {
     "/bin/sh",
     "-c",
-    'log=$1; shift; exec "$@" >"$log" 2>&1 </dev/null',
+    'log=$1; exitf=$2; shift 2; "$@" >"$log" 2>&1 </dev/null; printf \'%s\\n\' "$?" >"$exitf"',
     "sh",
     log,
+    M.exit_path(id),
   }
   for _, a in ipairs(M.script_argv(cli, cmd, script_args, server_address(opts.at_load))) do
     argv[#argv + 1] = a
