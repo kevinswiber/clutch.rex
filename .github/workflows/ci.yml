@@ -52,12 +52,16 @@ jobs:
           luajit tests/clutch_spec.lua
           luajit tests/git_spec.lua
           luajit tests/script_spec.lua
+          luajit tests/self_update_spec.lua
+          luajit tests/self_update_pin_spec.lua
 
       - name: Run tests under Lua 5.4
         run: |
           lua5.4 tests/clutch_spec.lua
           lua5.4 tests/git_spec.lua
           lua5.4 tests/script_spec.lua
+          lua5.4 tests/self_update_spec.lua
+          lua5.4 tests/self_update_pin_spec.lua
 
       - name: Run tests under Rex (GopherLua)
         if: steps.rex.outcome == 'success'
@@ -65,6 +69,8 @@ jobs:
           rex config check tests/clutch_spec.lua
           rex config check tests/git_spec.lua
           rex config check tests/script_spec.lua
+          rex config check tests/self_update_spec.lua
+          rex config check tests/self_update_pin_spec.lua
 
       # Runs the README bootstrap under `rex config check` (when rex installed) and under
       # the interpreter's own Lua shim.
