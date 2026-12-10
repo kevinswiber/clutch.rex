@@ -1135,10 +1135,13 @@ function M.update_state()
       plugin._.is_local = true
       plugin._.installed = true
     elseif plugin.dir and plugin.dir:sub(1, #prefix) == prefix then
-      plugin._.is_local = false
-      plugin._.installed = installed_dirs[plugin.name] ~= nil
-      -- A symlink under the root points at a checkout clutch.rex doesn't manage.
-      plugin._.is_symlink = installed_dirs[plugin.name] == "link"
+      -- A symlink under the root points at a checkout clutch.rex doesn't manage: it is a local
+      -- plugin like `dir`/`dev`, so update, restore, check, clean, the lockfile, and build
+      -- tracking all leave it alone.
+      local kind = installed_dirs[plugin.name]
+      plugin._.installed = kind ~= nil
+      plugin._.is_symlink = kind == "link"
+      plugin._.is_local = kind == "link"
       installed_dirs[plugin.name] = nil
     else
       plugin._.is_local = true
