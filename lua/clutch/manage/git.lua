@@ -694,6 +694,11 @@ local function lock_index(gitdir, private)
   if not ok then
     return false, "Can't discard local changes: " .. tostring(err)
   end
+  local held, lost = pcall(Oplock.ensure)
+  if not held then
+    os.remove(claim)
+    return false, tostring(lost)
+  end
   local res = Process.exec({ "/bin/ln", claim, lock }, { timeout = 5 })
   os.remove(claim)
   if not res or not res.ok then
@@ -957,7 +962,13 @@ function M.discard_changes(dir, commit, opts)
     return fail("Local files are in the way (nothing changed; move them and retry): " .. tostring(err))
   end
   changed = true
-  -- Publish the new index through the lock we hold, as git does.
+  -- Publish the new index through the lock we hold, as git does. An operation that lost the
+  -- operation lock stops here: the record stays, so the plugin is held back until a forced run
+  -- finishes the discard.
+  local held, lost = pcall(Oplock.ensure)
+  if not held then
+    return fail(tostring(lost))
+  end
   local rok, rename_err = os.rename(private_index, lock)
   if rok then
     rok, rename_err = os.rename(lock, Util.join(gitdir, "index"))

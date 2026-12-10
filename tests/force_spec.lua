@@ -171,6 +171,46 @@ T.test("a forced update that can't publish its index is held back and finished b
   assert_recovers(dir, before, target, "ip")
 end)
 
+T.test("a forced update that loses the operation lock before publishing its index stops there", function()
+  local Oplock = require("clutch.manage.oplock")
+  local dir, _, before, target = edited_behind("io")
+  local private_index = Util.join(dir, ".git", Git.DISCARD_DIR, "index")
+  local lost, published = false, false
+  patched(Git, "exec", function(exec)
+    return function(args, opts)
+      local res = exec(args, opts)
+      local env = opts and opts.env
+      if args[1] == "checkout" and env and env.GIT_DIR then
+        lost = true -- the private checkout wrote the files; the lock is gone before the publish
+      end
+      return res
+    end
+  end, function()
+    patched(Oplock, "ensure", function(ensure)
+      return function()
+        if lost then
+          error(Oplock.LOST .. " (injected)", 0)
+        end
+        return ensure()
+      end
+    end, function()
+      patched(os, "rename", function(rename)
+        return function(from, to)
+          published = published or from == private_index
+          return rename(from, to)
+        end
+      end, function()
+        local ok, res = pcall(clutch.update, { force = true })
+        T.assert_true(not ok or #res.failed == 1, "the update fails: " .. Util.inspect(res))
+      end)
+    end)
+  end)
+  T.assert_true(not published, "the index was not published without the lock")
+  T.assert_eq(Fs.read_file(Util.join(dir, "lua", "io", "new.lua")), "return 'new'\n", "files were at the target")
+  T.assert_true(not Fs.exists(Util.join(dir, ".git", "index.lock")), "index lock released")
+  assert_recovers(dir, before, target, "io")
+end)
+
 T.test("a forced update stopped during its checkout is held back and finished by the next one", function()
   local dir, _, before, target = edited_behind("ic")
   patched(Git, "exec", function(exec)
