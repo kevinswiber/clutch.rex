@@ -118,10 +118,17 @@ local function rejected_as_read(name)
 end
 
 --- Rewrite `clutch-lock.json` deterministically (matching lazy.nvim's clean diff-friendly format).
-
+---
+--- An entry read from the file that `check_entry` rejects is kept as it was written, even for an
+--- installed plugin (or clutch.rex), so an operation that has nothing to do with it doesn't turn it
+--- into a valid pin of whatever is checked out. It is replaced only for the plugins in
+--- `opts.repair`: those an update just brought to their latest commit. Editing the lockfile by
+--- hand fixes it too, and removing the plugin from the spec drops it.
+---@param opts? {repair?: table<string, boolean>}
 ---@return boolean ok
 ---@return string? err
-function M.update()
+function M.update(opts)
+  local repair = opts and opts.repair or {}
   Oplock.ensure()
   M.load()
 
@@ -146,7 +153,13 @@ function M.update()
     if not plugin._.is_local and not plugin.virtual and M.lock[plugin.name] then
       has_managed = true
     end
-    if not plugin._.is_local and not plugin.virtual and plugin._.installed and Git.is_repo(plugin.dir) then
+    if
+      not plugin._.is_local
+      and not plugin.virtual
+      and plugin._.installed
+      and not (rejected_as_read(plugin.name) and not repair[plugin.name])
+      and Git.is_repo(plugin.dir)
+    then
       local info = Git.info(plugin.dir)
       if info and info.commit then
         has_managed = true
@@ -161,7 +174,7 @@ function M.update()
 
   -- clutch.rex records its own commit when it lives in the plugin root, like lazy.nvim does.
   local me = Me.get()
-  if me and Me.in_place(me) then
+  if me and Me.in_place(me) and not (rejected_as_read(me.name) and not repair[me.name]) then
     local info = Git.info(me.dir)
     if info and info.commit then
       has_managed = true

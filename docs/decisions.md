@@ -191,9 +191,24 @@ sliced from the source by the decoder's positions), and a rejected entry is writ
 text, whitespace included. The decoder was also rewritten to scan with `string.find` rather than
 a character at a time: 1,000 pins decode in about 4.3 ms inside Rex, against 12.9 ms before.
 
+The same review found that a rejected entry was kept only while its plugin wasn't installed: for an
+installed plugin (or clutch.rex), `Lock.update` read the checkout's commit and replaced the entry,
+so an unrelated Clean turned `null` into a valid pin of the current HEAD. Now an entry that is
+still the one read from the file and that `check_entry` rejects is never replaced from a checkout,
+for installed plugins and clutch.rex alike, except by an explicit repair:
+- editing or removing the entry by hand (the next read takes the new text);
+- removing the plugin from the spec (its entry goes, as before);
+- an Update (or Sync's update step) that brings that plugin to its latest commit, or finds it
+  there, without failing. Update's job is writing new pins, and it never reads the old entry, so
+  recording the commit it chose repairs the entry. Clean, Install, Build, Restore, and an update
+  limited to other plugins write the entry back unchanged.
+
 **Trade-offs:** Restore compares commits only, so it accepts the locked commit from a fork the
 lockfile didn't name. A malformed entry blocks installing its plugin with `lockfile_install` on
-until it is fixed or removed, rather than falling back to the remote tip.
+until it is fixed or removed, rather than falling back to the remote tip. An installed plugin with
+a malformed entry has no usable pin (Restore fails it, `strict_lockfile` refuses it) until it is
+fixed by hand or the plugin is updated; an Update of everything repairs it along with the rest,
+without asking.
 
 **Revisit if:** Users move plugins between forks often enough that restore should handle it.
 

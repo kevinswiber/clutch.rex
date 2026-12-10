@@ -661,6 +661,24 @@ local function update_me(me, summary)
   }
 end
 
+--- The plugins an update brought to their latest commit (or found there) without failing: their
+--- lockfile entries may be rewritten even when the file's entry is one `Lock.check_entry` rejects.
+---@param summary table
+---@return table<string, boolean>
+local function updated_cleanly(summary)
+  local names = {}
+  for _, item in ipairs(summary.updated) do
+    names[item.name] = true
+  end
+  for _, name in ipairs(summary.up_to_date) do
+    names[name] = true
+  end
+  for _, item in ipairs(summary.failed) do
+    names[item.name] = nil
+  end
+  return names
+end
+
 --- Update installed remote plugins (skipping pinned and local plugins).
 ---@param opts? {plugins?: string[]|string, lockfile?: boolean, force?: boolean}
 ---@return {updated: table[], up_to_date: string[], pinned: string[], skipped: string[], failed: table[], built: string[]}
@@ -725,7 +743,7 @@ local function update_unlocked(opts)
 
   Spec.update_state()
   if opts.lockfile ~= false then
-    summary.lock_error = lock_error(Lock.update())
+    summary.lock_error = lock_error(Lock.update({ repair = updated_cleanly(summary) }))
   end
   local shell_st = Shell.sync_loaders()
   summary.shell_pending = shell_st.pending
