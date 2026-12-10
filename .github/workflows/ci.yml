@@ -47,171 +47,20 @@ jobs:
           lua5.4 -v
           command -v rex || echo "rex: not installed"
 
+      # tests/run.sh runs every tests/*_spec.lua except bootstrap_spec.lua and lists all the
+      # files that failed at the end.
       - name: Run tests under LuaJIT (Lua 5.1)
-        run: |
-          luajit tests/clutch_spec.lua
-          luajit tests/git_spec.lua
-          luajit tests/git_restore_spec.lua
-          luajit tests/git_ops_spec.lua
-          luajit tests/git_integrity_spec.lua
-          luajit tests/git_origin_spec.lua
-          luajit tests/promote_spec.lua
-          luajit tests/script_spec.lua
-          luajit tests/self_update_spec.lua
-          luajit tests/self_update_ops_spec.lua
-          luajit tests/self_update_restore_spec.lua
-          luajit tests/self_update_pin_spec.lua
-          luajit tests/self_update_commit_spec.lua
-          luajit tests/self_update_cmd_spec.lua
-          luajit tests/self_update_swap_spec.lua
-          luajit tests/self_update_recover_spec.lua
-          luajit tests/build_spec.lua
-          luajit tests/build_cmd_spec.lua
-          luajit tests/build_load_spec.lua
-          luajit tests/trust_spec.lua
-          luajit tests/strict_load_spec.lua
-          luajit tests/strict_read_spec.lua
-          luajit tests/strict_read_lazy_spec.lua
-          luajit tests/oplock_spec.lua
-          luajit tests/oplock_helpers_spec.lua
-          luajit tests/shell_sync_spec.lua
-          luajit tests/shell_prune_spec.lua
-          luajit tests/shell_snapshot_spec.lua
-          luajit tests/job_spec.lua
-          luajit tests/restore_spec.lua
-          luajit tests/update_spec.lua
-          luajit tests/update_dirty_spec.lua
-          luajit tests/state_spec.lua
-          luajit tests/state_check_spec.lua
-          luajit tests/script_reload_spec.lua
-          luajit tests/script_reload_race_spec.lua
-          luajit tests/force_spec.lua
-          luajit tests/force_ignored_spec.lua
-          luajit tests/force_paths_spec.lua
-          luajit tests/force_update_spec.lua
-          luajit tests/force_update_discard_spec.lua
-          luajit tests/restore_lock_spec.lua
-          luajit tests/restore_lock_url_spec.lua
-          luajit tests/build_record_spec.lua
-          luajit tests/lock_spec.lua
-          luajit tests/lock_entry_spec.lua
-          luajit tests/lock_entry_restore_spec.lua
-          luajit tests/check_spec.lua
-          luajit tests/submodule_spec.lua
-          luajit tests/submodule_restore_spec.lua
-          luajit tests/submodule_hold_spec.lua
-          luajit tests/submodule_mark_spec.lua
+        run: tests/run.sh luajit
 
       - name: Run tests under Lua 5.4
-        run: |
-          lua5.4 tests/clutch_spec.lua
-          lua5.4 tests/git_spec.lua
-          lua5.4 tests/git_restore_spec.lua
-          lua5.4 tests/git_ops_spec.lua
-          lua5.4 tests/git_integrity_spec.lua
-          lua5.4 tests/git_origin_spec.lua
-          lua5.4 tests/promote_spec.lua
-          lua5.4 tests/script_spec.lua
-          lua5.4 tests/self_update_spec.lua
-          lua5.4 tests/self_update_ops_spec.lua
-          lua5.4 tests/self_update_restore_spec.lua
-          lua5.4 tests/self_update_pin_spec.lua
-          lua5.4 tests/self_update_commit_spec.lua
-          lua5.4 tests/self_update_cmd_spec.lua
-          lua5.4 tests/self_update_swap_spec.lua
-          lua5.4 tests/self_update_recover_spec.lua
-          lua5.4 tests/build_spec.lua
-          lua5.4 tests/build_cmd_spec.lua
-          lua5.4 tests/build_load_spec.lua
-          lua5.4 tests/trust_spec.lua
-          lua5.4 tests/strict_load_spec.lua
-          lua5.4 tests/strict_read_spec.lua
-          lua5.4 tests/strict_read_lazy_spec.lua
-          lua5.4 tests/oplock_spec.lua
-          lua5.4 tests/oplock_helpers_spec.lua
-          lua5.4 tests/shell_sync_spec.lua
-          lua5.4 tests/shell_prune_spec.lua
-          lua5.4 tests/shell_snapshot_spec.lua
-          lua5.4 tests/job_spec.lua
-          lua5.4 tests/restore_spec.lua
-          lua5.4 tests/update_spec.lua
-          lua5.4 tests/update_dirty_spec.lua
-          lua5.4 tests/state_spec.lua
-          lua5.4 tests/state_check_spec.lua
-          lua5.4 tests/script_reload_spec.lua
-          lua5.4 tests/script_reload_race_spec.lua
-          lua5.4 tests/force_spec.lua
-          lua5.4 tests/force_ignored_spec.lua
-          lua5.4 tests/force_paths_spec.lua
-          lua5.4 tests/force_update_spec.lua
-          lua5.4 tests/force_update_discard_spec.lua
-          lua5.4 tests/restore_lock_spec.lua
-          lua5.4 tests/restore_lock_url_spec.lua
-          lua5.4 tests/build_record_spec.lua
-          lua5.4 tests/lock_spec.lua
-          lua5.4 tests/lock_entry_spec.lua
-          lua5.4 tests/lock_entry_restore_spec.lua
-          lua5.4 tests/check_spec.lua
-          lua5.4 tests/submodule_spec.lua
-          lua5.4 tests/submodule_restore_spec.lua
-          lua5.4 tests/submodule_hold_spec.lua
-          lua5.4 tests/submodule_mark_spec.lua
+        run: tests/run.sh lua5.4
 
+      # Files marked `-- clutch-test: config-load` run under `rex config check` (5-second
+      # limit); the rest run as `rex do` scripts (no limit) against one scratch Rex server that
+      # the runner starts and stops.
       - name: Run tests under Rex (GopherLua)
         if: steps.rex.outcome == 'success'
-        run: |
-          rex config check tests/clutch_spec.lua
-          rex config check tests/git_spec.lua
-          rex config check tests/git_restore_spec.lua
-          rex config check tests/git_ops_spec.lua
-          rex config check tests/git_integrity_spec.lua
-          rex config check tests/git_origin_spec.lua
-          rex config check tests/promote_spec.lua
-          rex config check tests/script_spec.lua
-          rex config check tests/self_update_spec.lua
-          rex config check tests/self_update_ops_spec.lua
-          rex config check tests/self_update_restore_spec.lua
-          rex config check tests/self_update_pin_spec.lua
-          rex config check tests/self_update_commit_spec.lua
-          rex config check tests/self_update_cmd_spec.lua
-          rex config check tests/self_update_swap_spec.lua
-          rex config check tests/self_update_recover_spec.lua
-          rex config check tests/build_spec.lua
-          rex config check tests/build_cmd_spec.lua
-          rex config check tests/build_load_spec.lua
-          rex config check tests/trust_spec.lua
-          rex config check tests/strict_load_spec.lua
-          rex config check tests/strict_read_spec.lua
-          rex config check tests/strict_read_lazy_spec.lua
-          rex config check tests/oplock_spec.lua
-          rex config check tests/oplock_helpers_spec.lua
-          rex config check tests/shell_sync_spec.lua
-          rex config check tests/shell_prune_spec.lua
-          rex config check tests/shell_snapshot_spec.lua
-          rex config check tests/job_spec.lua
-          rex config check tests/restore_spec.lua
-          rex config check tests/update_spec.lua
-          rex config check tests/update_dirty_spec.lua
-          rex config check tests/state_spec.lua
-          rex config check tests/state_check_spec.lua
-          rex config check tests/script_reload_spec.lua
-          rex config check tests/script_reload_race_spec.lua
-          rex config check tests/force_spec.lua
-          rex config check tests/force_ignored_spec.lua
-          rex config check tests/force_paths_spec.lua
-          rex config check tests/force_update_spec.lua
-          rex config check tests/force_update_discard_spec.lua
-          rex config check tests/restore_lock_spec.lua
-          rex config check tests/restore_lock_url_spec.lua
-          rex config check tests/build_record_spec.lua
-          rex config check tests/lock_spec.lua
-          rex config check tests/lock_entry_spec.lua
-          rex config check tests/lock_entry_restore_spec.lua
-          rex config check tests/check_spec.lua
-          rex config check tests/submodule_spec.lua
-          rex config check tests/submodule_restore_spec.lua
-          rex config check tests/submodule_hold_spec.lua
-          rex config check tests/submodule_mark_spec.lua
+        run: tests/run.sh rex
 
       # Runs the README bootstrap under `rex config check` (when rex installed) and under
       # the interpreter's own Lua shim.
