@@ -4,7 +4,8 @@
 #   tests/run.sh rex [FILE...]      Rex's GopherLua (see below)
 #   tests/run.sh luajit [FILE...]   any other interpreter on PATH, e.g. lua5.4
 #
-# FILE defaults to every tests/*_spec.lua except bootstrap_spec.lua, which CI runs on its own.
+# FILE defaults to every tests/*_spec.lua except bootstrap_spec.lua, which runs only under a
+# standalone interpreter (CI runs it on its own; inside Rex it refuses to run).
 #
 # Under `rex`, a file whose header has a line starting `-- clutch-test: config-load` runs with
 # `rex config check`, as a config load: Rex stops it after 5 seconds, so these files keep the

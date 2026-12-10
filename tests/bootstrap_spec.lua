@@ -1,8 +1,12 @@
 -- End-to-end test of the README's first-run bootstrap snippet.
 --
---   rex config check tests/bootstrap_spec.lua
 --   luajit tests/bootstrap_spec.lua
 --   lua5.4 tests/bootstrap_spec.lua
+--
+-- It runs only under a standalone interpreter, as CI runs it, and refuses to run inside Rex: the
+-- config loads it starts are the ones under Rex's 5-second limit, not this orchestration (fixture
+-- repos, clones, waiting for the background reload), so it isn't itself a config load or a
+-- `rex do` script, and `tests/run.sh` leaves it out.
 --
 -- The test extracts the bootstrap Lua block (the first ```lua block that clones
 -- clutch.rex from GitHub) from README.md verbatim, rewrites only its clone
@@ -22,13 +26,15 @@
 -- A mode that can't run prints SKIP. If neither can run, the whole test prints SKIP.
 --
 -- Environment knobs:
---   CLUTCH_BOOTSTRAP_MODES=rex,shim   modes to try (default: both; only `rex` when this file
---                                     itself runs under `rex config check`, to stay well
---                                     inside the 5-second config-load limit)
+--   CLUTCH_BOOTSTRAP_MODES=rex,shim   modes to try (default: both)
 --   CLUTCH_BOOTSTRAP_REQUIRE_REX=1    fail instead of skipping when `rex` isn't found
 --   CLUTCH_BOOTSTRAP_NETWORK=1        also run the README snippet unmodified against GitHub,
 --                                     installing kevinswiber/session-names.rex (network smoke)
 --   CLUTCH_TEST_REX / CLUTCH_TEST_LUA override the rex binary / Lua interpreter used.
+
+if type(rex) == "table" then
+  error("tests/bootstrap_spec.lua runs under a standalone Lua interpreter, not inside Rex: luajit tests/bootstrap_spec.lua", 0)
+end
 
 local script_path = debug.getinfo(1, "S").source:gsub("^@", "")
 local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."
@@ -469,12 +475,8 @@ end
 
 io.stderr:write("Running clutch.rex bootstrap E2E tests in " .. _VERSION .. "...\n")
 
--- Under `rex config check` this file is itself a config load, capped at 5 seconds, and both
--- modes together come close to that on a slow machine: run only the Rex mode there by default.
--- CI runs this file with a standalone interpreter, which runs both.
-local default_modes = type(rex) == "table" and "rex" or "rex,shim"
 local wanted = {}
-for m in (getenv("CLUTCH_BOOTSTRAP_MODES") or default_modes):gmatch("[%w_]+") do
+for m in (getenv("CLUTCH_BOOTSTRAP_MODES") or "rex,shim"):gmatch("[%w_]+") do
   wanted[m] = true
 end
 
