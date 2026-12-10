@@ -5,9 +5,10 @@
 --
 -- It provides only what the README bootstrap snippet and clutch.rex need outside Rex:
 --   * a `rex` global with `rex.exec(argv, opts)` (synchronous, built on io.popen),
---     returning { ok, code, stdout, stderr, timed_out } like Rex does;
+--     returning { ok, code, stdout, stderr, timed_out } like Rex does, and
+--     `rex.exec.start(argv, opts)` (see below);
 --   * Rex's default package.path entries for the config directory.
--- Everything else clutch.rex touches (`rex.action`, `rex.bind`, `rex.json`, `rex.exec.start`,
+-- Everything else clutch.rex touches (`rex.action`, `rex.bind`, `rex.json`,
 -- ...) is feature-detected by clutch and falls back when absent, as in the unit tests.
 -- `opts.timeout` is accepted and ignored.
 
@@ -82,7 +83,39 @@ local function exec(argv, opts)
   return { ok = code == 0, code = code, stdout = stdout, stderr = stderr, timed_out = false }, nil
 end
 
-rex = { exec = exec } -- luacheck: ignore 111
+--- rex.exec.start. With `detach = true` (the README bootstrap) the command runs in a background
+--- shell and outlives this process, as in Rex. Otherwise it runs to completion right away and
+--- the handle returns its result.
+local function start(argv, opts)
+  opts = opts or {}
+  if not opts.detach then
+    local res, err = exec(argv, opts)
+    if not res then
+      return nil, err
+    end
+    return {
+      pid = 0,
+      wait = function() return res, nil end,
+      running = function() return false end,
+      kill = function() end,
+    }, nil
+  end
+  local bg = { "/bin/sh", "-c", '"$@" </dev/null >/dev/null 2>&1 &', "sh" }
+  for i = 1, #argv do
+    bg[#bg + 1] = argv[i]
+  end
+  local res, err = exec(bg, { cwd = opts.cwd, env = opts.env })
+  if not res or not res.ok then
+    return nil, err or "rex_shim: failed to start " .. tostring(argv[1])
+  end
+  return { pid = 0, running = function() return false end, kill = function() end }, nil
+end
+
+rex = { exec = setmetatable({ start = start }, { -- luacheck: ignore 111
+  __call = function(_, argv, opts)
+    return exec(argv, opts)
+  end,
+}) }
 
 -- Rex puts the config directory first on package.path.
 local config_dir = init:match("^(.*)/[^/]+$") or "."

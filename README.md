@@ -26,20 +26,18 @@ local clutchpath = os.getenv("REX_CLUTCH_PATH") or (data .. "/rex/clutch/clutch.
 local f = io.open(clutchpath .. "/lua/clutch/init.lua", "r")
 if f then
   f:close()
+  package.path = clutchpath .. "/lua/?.lua;" .. clutchpath .. "/lua/?/init.lua;" .. package.path
+  require("clutch").setup({
+    { import = "plugins" },
+  })
 else
-  local res, err = rex.exec({
-    "git", "clone", "--filter=blob:none",
-    "https://github.com/kevinswiber/clutch.rex.git", clutchpath,
-  }, { timeout = 120, env = { GIT_TERMINAL_PROMPT = "0" } })
-  if not res or not res.ok then
-    error("Failed to clone clutch.rex: " .. tostring(err or (res and res.stderr)), 0)
-  end
+  -- First start: clone clutch.rex in the background, then reload this config.
+  -- Rex stops a config load after 5 seconds, so nothing here waits for git.
+  rex.exec.start({ "/bin/sh", "-c",
+    'exec >/dev/null 2>&1; git clone --filter=blob:none "$1" "$2" && exec /bin/sh "$2/bin/reload"',
+    "sh", "https://github.com/kevinswiber/clutch.rex.git", clutchpath,
+  }, { detach = true, env = { GIT_TERMINAL_PROMPT = "0" } })
 end
-
-package.path = clutchpath .. "/lua/?.lua;" .. clutchpath .. "/lua/?/init.lua;" .. package.path
-require("clutch").setup({
-  { import = "plugins" },
-})
 ```
 
 **2. Add a plugin.** Create `~/.config/rex/plugins/session-names.lua`:

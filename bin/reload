@@ -1,0 +1,16 @@
+#!/bin/sh
+# Ask the local Rex server to reload its config. The README bootstrap runs this after it clones
+# clutch.rex. The Rex server's PATH often lacks `rex` (Rex for Mac bundles its own copy), so this
+# also looks in the places Rex installs it.
+for rex in \
+  "$(command -v rex 2>/dev/null)" \
+  "${REX_BIN_DIR:+$REX_BIN_DIR/rex}" \
+  "$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex" \
+  "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex" \
+  "$HOME/.local/bin/rex"; do
+  if [ -n "$rex" ] && [ -x "$rex" ]; then
+    exec "$rex" --autostart=false config reload
+  fi
+done
+echo "clutch.rex: rex CLI not found; run \`rex config reload\` to finish setting up" >&2
+exit 1

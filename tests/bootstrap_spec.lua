@@ -10,6 +10,11 @@
 -- ~/.config/rex/init.lua under a fresh temp HOME and XDG_* dirs, with an empty environment
 -- (`env -i`) and hermetic git config. A small fixture plugin is declared in plugins/*.lua.
 --
+-- The first start only launches the snippet's background clone (`rex.exec.start` with
+-- `detach = true`) and skips setup. A stand-in `rex` first on PATH records the
+-- `rex config reload` the clone runs when it finishes; the test waits for that, then starts the
+-- config again, installs the plugin as the quick start says, and finally re-runs it offline.
+--
 -- It runs the config in up to two ways ("modes"):
 --   rex   `rex config check <init.lua>`, when a `rex` binary is found.
 --   shim  `<lua> tests/bootstrap/rex_shim.lua <init.lua>`, a plain Lua interpreter with a
@@ -168,6 +173,7 @@ end
 local function make_clutch_fixture(dir)
   Fs.mkdir_p(dir)
   sh({ "cp", "-R", Util.join(root_dir, "lua"), Util.join(dir, "lua") })
+  sh({ "cp", "-R", Util.join(root_dir, "bin"), Util.join(dir, "bin") })
   for _, f in ipairs({ "README.md", "LICENSE" }) do
     if Fs.is_file(Util.join(root_dir, f)) then
       sh({ "cp", Util.join(root_dir, f), Util.join(dir, f) })
@@ -205,13 +211,19 @@ end
 local HARNESS_TAIL = [[
 
 -- ---- appended by tests/bootstrap_spec.lua (not part of the README snippet) ----
-do
+if not package.loaded["clutch"] then
+  -- First start: the snippet only started the background clone.
+  local f = assert(io.open(assert(os.getenv("CLUTCH_E2E_REPORT")), "w"))
+  f:write("bootstrapped=false\n")
+  f:close()
+else
   local Config = require("clutch.core.config")
   local name = assert(os.getenv("CLUTCH_E2E_PLUGIN"))
   local lines = {}
   local function put(k, v)
     lines[#lines + 1] = k .. "=" .. tostring(v):gsub("\n", " ")
   end
+  put("bootstrapped", true)
   local function state()
     local p = Config.plugins[name]
     return p and p._ or {}
@@ -280,13 +292,31 @@ local function make_sandbox(dir)
   sb.clutchpath = Util.join(sb.data, "rex", "clutch", "clutch.rex")
   sb.plugin_root = Util.join(sb.data, "rex", "clutch")
   Fs.mkdir_p(Util.join(sb.rex_dir, "plugins"))
+  -- A stand-in `rex` first on PATH records the `rex config reload` the bootstrap runs after
+  -- its background clone, instead of reaching a real server.
+  sb.bin = Util.join(dir, "bin")
+  sb.reload_marker = Util.join(dir, "reload-called")
+  Fs.mkdir_p(sb.bin)
+  Fs.write_file(Util.join(sb.bin, "rex"), '#!/bin/sh\nprintf "%s\\n" "$*" >"' .. sb.reload_marker .. '"\n')
+  sh({ "chmod", "+x", Util.join(sb.bin, "rex") })
   return sb
+end
+
+--- Wait for the bootstrap's background clone to finish and call `rex config reload`.
+local function wait_for_reload(sb)
+  for _ = 1, 600 do
+    if Fs.fast_file_exists(sb.reload_marker) then
+      return Util.trim(Fs.read_file(sb.reload_marker) or "")
+    end
+    Process.exec({ "sleep", "0.05" }, { timeout = 5 })
+  end
+  error("bootstrap never ran `rex config reload` (clone failed or never started?)", 2)
 end
 
 --- argv prefix that runs a command with only the sandbox's environment.
 local function sandbox_env(sb, plugin_name, extra)
   local env = {
-    "PATH=" .. (os.getenv("PATH") or "/usr/bin:/bin"),
+    "PATH=" .. sb.bin .. ":" .. (os.getenv("PATH") or "/usr/bin:/bin"),
     "HOME=" .. sb.home,
     "USER=" .. (os.getenv("USER") or "clutch"),
     "TMPDIR=" .. sb.tmp,
@@ -360,8 +390,14 @@ local function scenario_local(mode)
     )
   )
 
-  -- First run: clones clutch.rex and installs the plugin.
+  -- First start: the snippet starts a background clone, skips setup, and returns at once.
+  local r0 = run_config(mode, sb, PLUGIN_NAME)
+  assert_eq(r0.bootstrapped, "false", "first start must not wait for the clone or run setup")
+  assert_eq(wait_for_reload(sb), "--autostart=false config reload", "bootstrap reload command")
+
+  -- Second start: clutch.rex is there; the harness installs the plugin as the quick start says.
   local r1 = run_config(mode, sb, PLUGIN_NAME)
+  assert_eq(r1.bootstrapped, "true")
 
   assert_true(Fs.is_file(Util.join(sb.clutchpath, "lua", "clutch", "init.lua")), "clutch.rex not cloned to " .. sb.clutchpath)
   assert_eq(git_in(sb.clutchpath, { "rev-parse", "HEAD" }), clutch_sha, "cloned clutch.rex HEAD")
@@ -409,6 +445,8 @@ local function scenario_network(mode)
     Util.join(sb.rex_dir, "plugins", "session_names.lua"),
     'return {\n  { "kevinswiber/session-names.rex", opts = {} },\n}\n'
   )
+  run_config(mode, sb, name)
+  wait_for_reload(sb)
   local r = run_config(mode, sb, name)
   assert_true(Fs.is_file(Util.join(sb.clutchpath, "lua", "clutch", "init.lua")), "clutch.rex not cloned from GitHub")
   assert_eq(git_in(sb.clutchpath, { "remote", "get-url", "origin" }), README_URL)
