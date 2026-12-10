@@ -1,5 +1,6 @@
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
+local Oplock = require("clutch.manage.oplock")
 local Process = require("clutch.core.process")
 local Semver = require("clutch.manage.semver")
 local Util = require("clutch.core.util")
@@ -80,6 +81,8 @@ function M.exec(args, opts)
     argv[#argv + 1] = args[i]
   end
   local env = Util.tbl_deep_extend("force", GIT_ENV, opts.env or {})
+  -- Long operations run many git commands; keep the operation lock looking alive.
+  Oplock.heartbeat()
   return Process.exec(argv, {
     cwd = opts.cwd,
     timeout = opts.timeout or Config.options.git.timeout or 120,

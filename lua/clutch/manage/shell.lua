@@ -1,5 +1,6 @@
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
+local Oplock = require("clutch.manage.oplock")
 local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
 
@@ -367,29 +368,41 @@ local function snapshot(path, sh, digest)
     return nil
   end
   local dir = M.hooks_dir()
-  local tmp = Util.join(dir, (".tmp-%d-%d"):format(os.time(), math.random(100000, 999999)))
-  if not Fs.write_file(tmp, content) then
+  Fs.mkdir_p(dir)
+  -- Reserve a private temp directory with `mkdir`, which fails if anything is already there, so
+  -- the copy is never written into a path someone else created.
+  local reserved
+  for _ = 1, 5 do
+    local candidate = Util.join(dir, (".tmp-%d-%d"):format(os.time(), math.random(100000, 999999)))
+    if Fs.mkdir(candidate) then
+      reserved = candidate
+      break
+    end
+  end
+  if not reserved then
     return nil
   end
-  local got = M.sha256(tmp)
-  if got ~= digest then
-    os.remove(tmp)
-    return nil
+  local tmp = Util.join(reserved, "hook")
+  local f = io.open(tmp, "wb")
+  local wrote = f and f:write(content)
+  if f then
+    f:close()
   end
   local final = Util.join(dir, digest .. "." .. sh)
-  if not os.rename(tmp, final) then
-    os.remove(tmp)
-    return nil
-  end
-  return final
+  local ok = wrote and M.sha256(tmp) == digest and os.rename(tmp, final)
+  Fs.rm_rf(reserved)
+  return ok and final or nil
 end
 
 --- Remove snapshots no loader refers to any more.
 ---@param keep table<string, boolean>
 local function prune_snapshots(keep)
-  for _, file in ipairs(Fs.list_files(M.hooks_dir())) do
-    if not keep[Util.norm(file)] then
-      os.remove(file)
+  for _, entry in ipairs(Fs.list_dir(M.hooks_dir())) do
+    if entry.type == "file" and not keep[Util.norm(entry.path)] then
+      os.remove(entry.path)
+    elseif entry.type == "directory" and entry.name:sub(1, 5) == ".tmp-" then
+      -- A temp directory left by a writer that died; writers hold the operation lock, as we do.
+      Fs.rm_rf(entry.path)
     end
   end
 end
@@ -399,8 +412,10 @@ end
 --- An approved hook is sourced from a snapshot of the bytes that were approved (see `snapshot`),
 --- never from the plugin's checkout, so editing the hook after approval can't change what runs.
 --- A hook enabled with `shell = true` isn't pinned to a hash, so it is sourced from the plugin.
----@return table status
-function M.sync_loaders()
+---
+--- Call only while holding the operation lock (`M.sync_loaders` takes it).
+---@return table status `error` is set when a loader couldn't be written
+local function sync_unlocked()
   local st = M.status()
   local active = { zsh = {}, bash = {}, fish = {} }
   local trust = M.load_trust()
@@ -459,7 +474,14 @@ function M.sync_loaders()
     zsh_lines[#zsh_lines + 1] = comment(item)
     zsh_lines[#zsh_lines + 1] = "if [[ -r " .. q .. " ]]; then source " .. q .. "; fi"
   end
-  Fs.write_file(M.loader_path("zsh"), table.concat(zsh_lines, "\n") .. "\n")
+  local errors = {}
+  local function publish(shell_name, lines)
+    local ok, err = Fs.write_file(M.loader_path(shell_name), table.concat(lines, "\n") .. "\n")
+    if not ok then
+      errors[#errors + 1] = ("Could not write %s: %s"):format(M.loader_path(shell_name), tostring(err))
+    end
+  end
+  publish("zsh", zsh_lines)
 
   -- init.bash
   local bash_lines = { header }
@@ -468,7 +490,7 @@ function M.sync_loaders()
     bash_lines[#bash_lines + 1] = comment(item)
     bash_lines[#bash_lines + 1] = "if [ -r " .. q .. " ]; then . " .. q .. "; fi"
   end
-  Fs.write_file(M.loader_path("bash"), table.concat(bash_lines, "\n") .. "\n")
+  publish("bash", bash_lines)
 
   -- init.fish
   local fish_lines = { header }
@@ -477,19 +499,59 @@ function M.sync_loaders()
     fish_lines[#fish_lines + 1] = comment(item)
     fish_lines[#fish_lines + 1] = "if test -r " .. q .. "; source " .. q .. "; end"
   end
-  Fs.write_file(M.loader_path("fish"), table.concat(fish_lines, "\n") .. "\n")
+  publish("fish", fish_lines)
 
-  prune_snapshots(keep)
+  -- Prune only once every loader points at this run's snapshots: a loader we failed to write
+  -- still sources the snapshots of an earlier run.
+  if #errors > 0 then
+    st.error = table.concat(errors, "; ")
+    Util.log("warn", st.error)
+  else
+    prune_snapshots(keep)
+  end
 
   return st
 end
 
---- Approve and SHA-256-pin shell hooks for a plugin (all shells or one specific shell).
+--- Regenerate the shell loaders (see `sync_unlocked`) while holding the operation lock, so
+--- approvals, revocations, and the loaders and snapshots of one writer never interleave with
+--- another's. Re-entrant: operations that already hold the lock call this too. If another
+--- process holds the lock, nothing is written and the status says `busy`.
+---@return table status
+function M.sync_loaders()
+  return Oplock.with_lock(sync_unlocked, function(err)
+    local st = M.status()
+    st.busy = true
+    st.error = err
+    return st
+  end)
+end
+
+---@param err string
+---@return boolean ok
+---@return string err
+local function busy(err)
+  return false, err
+end
+
+--- After a trust change: regenerate the loaders, and fail if that didn't fully work, since the
+--- change hasn't taken effect until the loaders are written.
+---@param what string
+---@return boolean ok
+---@return string? err
+local function apply(what)
+  local st = sync_unlocked()
+  if st.error then
+    return false, what .. ", but the shell loaders could not be regenerated: " .. st.error
+  end
+  return true, nil
+end
+
 ---@param plugin_name string
 ---@param shell_name? "zsh"|"bash"|"fish"
 ---@return boolean ok
 ---@return string? err
-function M.approve(plugin_name, shell_name)
+local function approve_unlocked(plugin_name, shell_name)
   local plugin = Config.plugins[plugin_name]
   if not plugin then
     return false, "Plugin not found: " .. tostring(plugin_name)
@@ -524,33 +586,47 @@ function M.approve(plugin_name, shell_name)
   if not ok then
     return false, err
   end
-  M.sync_loaders()
-  return true, nil
+  return apply("Approved")
 end
 
---- Revoke trust for a plugin's shell hooks (all shells or one specific shell) and regenerate loaders.
+--- Approve and SHA-256-pin shell hooks for a plugin (all shells or one specific shell), and
+--- regenerate the loaders. Holds the operation lock; fails if another operation is running.
+---@param plugin_name string
+---@param shell_name? "zsh"|"bash"|"fish"
+---@return boolean ok
+---@return string? err
+function M.approve(plugin_name, shell_name)
+  return Oplock.with_lock(function()
+    return approve_unlocked(plugin_name, shell_name)
+  end, busy)
+end
+
+--- Revoke trust for a plugin's shell hooks (all shells or one specific shell) and regenerate
+--- loaders. Holds the operation lock; fails if another operation is running, since that
+--- operation could otherwise publish loaders from the trust it read before the revocation.
 ---@param plugin_name string
 ---@param shell_name? "zsh"|"bash"|"fish"
 ---@return boolean ok
 ---@return string? err
 function M.revoke(plugin_name, shell_name)
-  local trust = M.load_trust()
-  if trust[plugin_name] then
-    if shell_name then
-      trust[plugin_name][shell_name] = nil
-      if next(trust[plugin_name]) == nil then
+  return Oplock.with_lock(function()
+    local trust = M.load_trust()
+    if trust[plugin_name] then
+      if shell_name then
+        trust[plugin_name][shell_name] = nil
+        if next(trust[plugin_name]) == nil then
+          trust[plugin_name] = nil
+        end
+      else
         trust[plugin_name] = nil
       end
-    else
-      trust[plugin_name] = nil
     end
-  end
-  local ok, err = M.save_trust(trust)
-  if not ok then
-    return false, err
-  end
-  M.sync_loaders()
-  return true, nil
+    local ok, err = M.save_trust(trust)
+    if not ok then
+      return false, err
+    end
+    return apply("Revoked")
+  end, busy)
 end
 
 return M

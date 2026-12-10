@@ -267,6 +267,9 @@ function M.job_subtitle(last)
     return "No background run yet"
   end
   local cmd = tostring(last.cmd or "?")
+  if last.state == "reloading" then
+    return cmd .. " · " .. (last.ok and "done" or "FAILED") .. " " .. fmt_time(last.finished_at) .. ", reload pending"
+  end
   if last.state ~= "finished" then
     return cmd .. " · running since " .. fmt_time(last.started_at)
   end
@@ -294,7 +297,12 @@ function M.job_lines(last)
     end
     lines[#lines + 1] = { title = trimmed, icon = "circle" }
   end
-  if last and last.state == "finished" and last.changed then
+  if last and last.state == "reloading" then
+    lines[#lines + 1] = {
+      title = "Rex config reload pending: no outcome recorded yet (if this stays, the run was interrupted)",
+      icon = "clock",
+    }
+  elseif last and last.state == "finished" and last.changed then
     local title, icon = "Rex config not reloaded (reload=false)", "arrow.clockwise"
     if last.reload and last.reload_error then
       title, icon = "Rex config reload FAILED: " .. tostring(last.reload_error), "exclamationmark.triangle"
@@ -439,9 +447,13 @@ function M.show_shell()
           },
         }, false)
       elseif act == "revoke" then
-        Manage.shell_revoke(name)
+        local ok, err = Manage.shell_revoke(name)
         M.show_report("Shell Hooks: " .. name, {
-          { title = "Revoked shell hook approval", subtitle = "Updated " .. st.loader_dir .. "/init.*", icon = "checkmark.circle" },
+          {
+            title = ok and "Revoked shell hook approval" or "Failed to revoke",
+            subtitle = ok and ("Updated " .. st.loader_dir .. "/init.*") or err,
+            icon = ok and "checkmark.circle" or "exclamationmark.triangle",
+          },
         }, false)
       end
     end

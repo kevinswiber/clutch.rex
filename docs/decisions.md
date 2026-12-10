@@ -125,7 +125,8 @@ queued operations instead of refusals.
 
 **Revisited (2026-12-10):** a lock whose owner died before writing `started` never expired, and
 two processes taking over the same stale lock could delete each other's fresh one. Takeover and
-release are now ownership-aware; see 14.
+release are now ownership-aware; see 14 and 24. A live owner writes a heartbeat, so an operation
+that runs longer than the stale threshold is no longer taken over (24).
 
 ## 5. The lockfile records each plugin's URL
 
@@ -364,7 +365,7 @@ subprocess under Rex). **A hand-kept list, `Me.MODULES`, enforced by a test.**
 
 ## 14. The operation lock knows its owner
 
-**Status:** Active (2026-12-10)
+**Status:** Revisited (2026-12-10), see 24
 
 **Goal:** A lock left by a process that died always expires, and no process ever deletes a lock
 that another live process holds.
@@ -381,36 +382,34 @@ one.
 **Options considered:**
 - A `flock`-held file through a helper process. Rejected: the helper would have to outlive each
   `rex.exec` call, and `rex config check`/actions kill what they start.
-- A second-level "takeover" lock (`mkdir .lock/takeover`). Rejected: it needs its own staleness
-  rule, and a contender dying mid-takeover blocks the lock for good.
+- A single second-level "takeover" lock (`mkdir .lock/takeover`). Rejected: it needs its own
+  staleness rule, and a contender dying mid-takeover blocks the lock for good. (24 uses a claim per
+  lock generation and per level instead, which avoids both.)
 - **A random token in `started`, and takeover by renaming the stale lock aside.**
 
-**Decision:** The acquirer writes `<time> <token>` to `.lock/started` immediately after `mkdir`,
-opening the file without creating directories, and checks it reads its token back; if the lock
-vanished meanwhile it reports the lock busy. A lock is stale when `started` is older than
-max(600, 3 × `git.timeout`) seconds, or when `started` is missing and the directory is older than
-`Oplock.GRACE` (120) seconds by `find -mmin`. To take over, a process renames `.lock` to a unique
-`.lock-stale-<token>` (atomic: of several contenders each moves a different directory or
-nothing), then compares the moved lock's `started` with what it judged stale. If they match it
-deletes it and takes the lock; otherwise it puts it back with `Fs.rename_noreplace` and reports the
-lock busy. Release deletes `.lock` only if its token is ours.
+**Decision:** Each lock carries a random token in `started` (`<time> <token>`). A lock is stale
+when `started` is older than max(600, 3 × `git.timeout`) seconds, or when `started` is missing and
+the directory is older than `Oplock.GRACE` (120) seconds by `find -mmin`. Release deletes `.lock`
+only if its token is ours.
 
-**Trade-offs:**
-- Locks written by older versions (no token) are never released by a new version that didn't
-  write them, and an older version's release still removes any lock.
-- A crash before `started` is written blocks operations for up to two minutes.
-- In a three-way race (a takeover moving a fresh lock aside while its owner is checking its token,
-  and a third process creating `.lock` in that moment), the fresh lock's owner can give up while
-  its lock is put back, leaving a live-looking lock nobody holds until it goes stale, or a
-  `.lock-stale-*` directory that nothing removes (clutch.rex logs a warning). Both are dot-entries,
-  which `update_state` ignores.
+The first version took a stale lock over by renaming `.lock` to a unique `.lock-stale-<token>`,
+compared the moved lock with what it judged stale, and renamed it back if they differed. An
+external review (2026-12-10) reproduced two failures of that: a stale contender could rename
+another contender's fresh replacement aside, and a third process then acquired the vacant path
+while the replacement's owner's lock was stranded aside; and release could delete a replacement
+created between its token check and its `rm -rf`. Both come from acting on the path `.lock`
+after checking what was there, with nothing tying the action to the lock that was checked. 24
+replaces the takeover and release protocol.
+
+**Trade-offs:** Locks written by older versions (no token) are never released by a new version
+that didn't write them, and an older version's release still removes any lock.
 
 **Revisit if:** Rex's Lua gains `flock`, `stat`, or an atomic no-replace rename, or users report
 stuck locks.
 
 ## 15. Shell loaders source snapshots of approved hooks
 
-**Status:** Active (2026-12-10)
+**Status:** Revisited (2026-12-10)
 
 **Goal:** An approved shell hook runs with exactly the bytes the user approved.
 
@@ -432,6 +431,18 @@ Snapshots no loader uses are deleted. `shell` is a reserved plugin name, so no p
 reach that directory. Hook paths with control characters are refused, and loader comment labels
 are percent-encoded so nothing from plugin metadata can start a new line in a loader.
 
+Revisited 2026-12-10 (external review): approve and revoke ran outside the operation lock, so an
+update and an approve or revoke could regenerate the loaders at once. One writer could prune the
+snapshot the other had just published, or publish loaders from an approval read before a revoke
+that had already returned. Loader write errors were ignored, and snapshots were pruned anyway.
+Now every writer holds the operation lock (24): `Shell.sync_loaders`, `approve`, and `revoke`
+take it (re-entrantly, so install, update, clean, and restore, which already hold it, call
+them as before), and each does its trust change and its loader regeneration under one hold.
+Snapshots are pruned only after all three loaders were written; a failed write is reported
+(`approve`/`revoke` return an error, operations show "loaders not updated") and the earlier
+snapshots stay. A snapshot's temp copy is written inside a directory reserved with `mkdir`, so a
+writer never writes into a temp path it didn't create; leftovers are removed by the next prune.
+
 **Trade-offs:**
 - Inside a hook, `$0`, `${BASH_SOURCE[0]}`, and `status filename` name the copy, so a hook can't
   find sibling files next to itself (documented for plugin authors).
@@ -439,6 +450,9 @@ are percent-encoded so nothing from plugin metadata can start a new line in a lo
   directory; the user opted into whatever the plugin ships.
 - Anyone who can write to `<root>/shell/` can still change what runs, as they could edit the
   loaders before.
+- Approve and revoke fail while any operation (a background sync, say) runs, instead of waiting.
+  A revoke must not return before the loaders stop sourcing the hook, and only the lock holder
+  can guarantee that.
 
 **Revisit if:** Plugin authors need hooks that locate their own files (then export the plugin
 directory to the hook), or users want `shell = true` hooks pinned too.
@@ -569,7 +583,7 @@ files but not their ignored ones.
 
 ## 20. A config reload with errors fails the run
 
-**Status:** Active (2026-12-10) · 3705a45
+**Status:** Revisited (2026-12-10), see 25 · 3705a45
 
 **Goal:** A background run reports whether its config reload worked, not only that it asked.
 
@@ -580,13 +594,20 @@ had been passing against a config that couldn't `require("clutch")`.
 
 **Decision:** A diagnostic with severity `error` fails the reload; other severities are warnings.
 A failed reload makes the script exit 1 and sets `ok = false`, `reloaded = false`, and
-`reload_error` in `jobs/last.json`, which **Plugins: Last Background Run** shows. The status file
-is rewritten after the reload only while its `id` is still this run's, since the reload can start
-another background run that takes the file over.
+`reload_error` in the run's status, which **Plugins: Last Background Run** shows.
+
+Revisited 2026-12-10 (external review): the status file was rewritten after the reload only "while
+its `id` is still this run's", but the check and the write were separate steps, and a newer run
+started by the reload could publish between them and then be overwritten by the older outcome.
+An interrupted reload also left a record that said the run had finished successfully. Each run
+now has its own status file, and a reload in flight is recorded as pending; see 25. A reply to
+`server.config_reload` without `generation` (the server always sends it, with `diagnostics`) no
+longer counts as a successful reload: it doesn't say whether the config loaded. Before, a missing
+reply body was treated as success.
 
 **Trade-offs:** A config error unrelated to plugins (say, a typo elsewhere in `init.lua`) now fails
-the run that triggered the reload. If the reload starts another run, this run's reload outcome is
-only in its own output and log.
+the run that triggered the reload. If the reload starts another run, **Plugins: Last Background
+Run** shows the newer run; the older run's reload outcome is in its own status file and log.
 
 **Revisit if:** Rex gives scripts a way to tell plugin-caused diagnostics from others, or a
 notification call to report reload failures directly.
@@ -624,3 +645,124 @@ submodules unless its build is held back.
 
 **Revisit if:** Plugins with submodules become common enough that a failed submodule step
 should hold the plugin back like a failed build.
+
+## 24. Lock removal claims the lock's generation first
+
+**Status:** Active (2026-12-10)
+
+**Goal:** Fix the two interleavings the review reproduced against 14: a stale-lock takeover must
+never displace a live owner's lock, with any number of contenders, and release must never remove
+another process's lock. Keep 14's other promises: a crash leaves a lock that expires, and
+older-format locks still work.
+
+**Constraints:** As in 14. Operations run in separate processes (actions, detached background
+runs, `rex do` scripts). The only atomic primitives are `mkdir` (create, failing if anything is
+there) and `rename` (which Rex's Lua refuses over an existing directory).
+
+**What makes it hard:** every operation on `.lock` acts on whatever is at that path at that
+moment. Checking first and then renaming or deleting can always hit a lock that replaced the one
+checked (an ABA problem), and putting a wrongly moved lock back can't be made atomic.
+
+**Options considered:**
+- Keep rename-aside-and-put-back, narrowing the window. Rejected: the reproduced cases stay
+  possible.
+- Rewrite `started` in place to transfer ownership. Rejected: the old owner's writes (release,
+  heartbeat) can land in the new owner's lock.
+- Numbered lock directories (`.lock.<n>`), highest wins. Rejected: every check needs a directory
+  listing, and older versions only know `.lock`.
+- **Claim the generation before removing it.** Whoever removes a lock (its owner releasing it, or a
+  contender taking a stale one over) first creates `.lock/reap-<token>-<n>` with `mkdir`. The
+  token makes the claim specific to one lock generation.
+
+**Decision:**
+- *Creating:* the acquirer builds `<root>/.lock-new-<token>/started` and renames that directory
+  to `.lock`, so a lock this version creates has its token from the moment it exists (no
+  "missing `started`" window). Rex's rename fails if `.lock` exists; under plain Lua, which would
+  replace an empty directory, the acquirer checks for `.lock` first.
+- *Claiming:* `mkdir .lock/reap-<id>-1`, where `<id>` is the token (`t<time>` for a token-less
+  lock, `none` without `started`). Then `started` is read again: if it is the content that was
+  judged, the claim is in that generation, and only its holder may remove it. Otherwise that
+  generation is gone (tokens are never reused, so it can't come back) and the claim landed in a
+  newer lock; it is removed again with `rmdir` and nothing else is touched. A claim that already
+  exists means someone else is removing that generation: a contender reports the lock busy.
+- *Taking over:* after claiming, the contender reads the lock again and withdraws its claim if the
+  owner has written a heartbeat since. Otherwise it renames `.lock` to `.lock-dead-<token>` and
+  deletes that, then acquires as usual (a third process may win that; it is then reported busy).
+- *Releasing:* the owner claims its own generation the same way, then renames it aside and
+  deletes it. If its lock is gone or replaced, it logs and leaves the other lock alone. If a
+  contender holds a claim on it, the owner waits (up to 2 seconds) for the contender to find it
+  live and withdraw.
+- *Heartbeat:* while it holds the lock, the owner writes `.lock/beat-<token>` (temp file, then
+  rename) at most every 30 seconds, before each git command, after each parallel git job, and
+  around each build. A lock is
+  stale only when the later of `started` and the heartbeat is older than the threshold. The file
+  is named for the token, so a heartbeat from an owner whose lock was taken over lands harmlessly
+  in the new lock; the owner logs that it lost the lock.
+- *Crashed claimants:* a claim older than `Oplock.CLAIM_GRACE` (60 s, by `find -mmin`) is
+  superseded by level `n+1`, up to 5 levels.
+- Leftover `.lock-new-*` and `.lock-dead-*` directories are removed by the staging sweep at the
+  start of install and update (which runs while holding the lock).
+
+**Trade-offs and accepted residual windows:**
+- *Lease expiry.* An owner that does nothing for the whole stale threshold (more than 600 s
+  without a heartbeat: suspended, or stuck in a command with no timeout) is taken over while it
+  may still be running. Its heartbeat then reports the loss, and its release leaves the new lock
+  alone, but its operation can overlap the next one. Every git command has a timeout below a
+  third of the threshold, so a running operation heartbeats well within it.
+- *Frozen claimant.* A process that stalls for more than `CLAIM_GRACE` between claiming and
+  renaming (suspended, not crashed) can be superseded by a higher-level claim, and both may then
+  act. Claims are held for a few file operations, so this needs the process to be stopped at
+  exactly that point.
+- *Older versions.* A lock without `started` (only older versions create one) is identified only
+  by "no `started`", so a claim on one could land in another older-version lock created that
+  instant. Older versions still running alongside a new one keep their own races (14), and their
+  release removes any lock. A crash during an older version's acquire blocks for `GRACE`.
+- A crash while holding a claim blocks takeover of that lock for `CLAIM_GRACE` more seconds.
+
+**Revisit if:** Rex's Lua gains `flock` or an atomic no-replace rename, or an operation step
+legitimately runs longer than the stale threshold without a heartbeat (a long build: add a
+heartbeat around it or a build timeout).
+
+## 25. Each background run has its own status file
+
+**Status:** Active (2026-12-10)
+
+**Goal:** **Plugins: Last Background Run** shows the latest run, and each run's reload outcome is
+recorded without a race, even when the reload starts the next run.
+
+**What we had:** One file, `jobs/last.json`, held the status of whichever run wrote last. Job.start
+wrote "started" after launching the run, the run rewrote it as it went, and after its config reload
+it rewrote it again only "if the file's `id` is still ours", a read and a write with a gap between
+them. The review reproduced a newer run publishing in that gap and being overwritten. A run killed
+during the reload call left a record saying it finished successfully.
+
+**Options considered:**
+- Make the check and the write atomic. Not possible with files alone (no compare-and-swap).
+- **Per-run status files, plus a pointer to the latest run.**
+
+**Decision:**
+- Each run's status lives in `jobs/runs/<id>.json`, written only by that run (and by Job.start just
+  before it launches the run). `jobs/last.json` is now only a pointer, `{"id": "<id>"}`, written
+  once when a run starts. Job.start picks the id, writes the run's "started" status and the
+  pointer *before* launching it, and passes `job=<id>` to `bin/clutch.lua`; a run started by hand
+  makes up its own id and publishes itself. A newer run therefore always publishes after an older
+  one started, and no run ever writes another run's file.
+- Before reloading, a run records `state = "reloading"`; it becomes `finished` with the outcome once
+  the reload call returns. Last Background Run shows a reloading run as "reload pending" and, if it
+  stays that way, says the run was probably interrupted. It no longer reports such a run as a
+  finished success.
+- A run that fails to start, or whose config can't be loaded, records that as a failed run.
+- Job.start and hand-started runs prune `jobs/runs/` to the newest 20 files (by the time at the
+  start of the id), never removing the latest run's.
+- An old-format `last.json` (a full status, from an earlier version) is still shown as is.
+
+**Trade-offs:**
+- If two runs start in the same instant, the pointer names whichever published last, which may
+  not be the one that started last. Both still have their own complete records.
+- A run started by hand while a background run is going takes over Last Background Run, as before.
+- A run killed during its reload shows "reload pending" until the next run; we can't tell a slow
+  reload from a dead process without a heartbeat.
+- Pruning by count keeps 20 records however old.
+
+**Revisit if:** Users want a history view of past runs, or Rex adds a notification call for
+scripts.

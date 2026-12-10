@@ -31,6 +31,7 @@ M.USAGE = table.concat({
   "  reload=false    don't run `rex config reload` after a change",
   "  config=PATH     the Rex config file to read plugin specs from",
   "                  (default: $REX_CONFIG, else $XDG_CONFIG_HOME/rex/init.lua)",
+  "  job=ID          set by background runs: the id their status is recorded under",
 }, "\n")
 
 -- Commands that install missing plugins.
@@ -249,6 +250,9 @@ local function add_shell(lines, res)
   if #names > 0 then
     add(lines, "shell", "hooks need approval: " .. table.concat(names, ", ") .. " (Plugins: Shell Hooks)")
   end
+  if res.shell_error then
+    add(lines, "shell", "loaders not updated: " .. tostring(res.shell_error))
+  end
 end
 
 local formatters = {}
@@ -426,8 +430,10 @@ end
 ---@param res any
 ---@return {reloaded: boolean, error?: string, warnings?: string[], generation?: integer}
 function M.reload_outcome(res)
-  if type(res) ~= "table" then
-    return { reloaded = true }
+  -- The server always answers with `generation` and `diagnostics`. Anything else doesn't say
+  -- whether the config loaded, so it can't count as a successful reload.
+  if type(res) ~= "table" or type(res.generation) ~= "number" then
+    return { reloaded = false, error = "the server's reply to the reload didn't say whether the config loaded" }
   end
   local errors, warnings = {}, {}
   for _, d in ipairs(type(res.diagnostics) == "table" and res.diagnostics or {}) do
@@ -477,21 +483,39 @@ function M.main(args, opts)
     return 2
   end
 
+  local started = os.time()
+  local log = os.getenv("CLUTCH_JOB_LOG")
+  -- This run's status lives in its own file (Job.run_path), which no other run writes. A run
+  -- started by Job.start was given its id and already published as the latest; a run started
+  -- by hand publishes itself.
+  local announced = Job.valid_id(args.job)
+  local id = announced and args.job or Job.new_id()
+  local record = announced or not READ_ONLY[cmd]
+
   local config = M.config_path(args)
   local ok, err = M.load_config(config)
   if not ok then
     out("clutch.rex: " .. tostring(err))
+    if announced then
+      Job.write_run(id, {
+        cmd = cmd,
+        state = "finished",
+        ok = false,
+        started_at = started,
+        finished_at = os.time(),
+        log = log,
+        summary = "  failed     " .. tostring(err),
+      })
+    end
     return 1
   end
 
-  local started = os.time()
-  local log = os.getenv("CLUTCH_JOB_LOG")
-  local record = not READ_ONLY[cmd]
-  -- Identifies this run's status, so the reload's outcome is written only if no later run
-  -- (which the reload itself may start) has taken the status file over.
-  local id = ("%d-%d"):format(started, math.random(100000, 999999))
   if record then
-    Job.write_status({ id = id, cmd = cmd, state = "running", started_at = started, log = log })
+    Job.write_run(id, { cmd = cmd, state = "running", started_at = started, log = log })
+    if not announced then
+      Job.publish(id)
+      Job.prune_runs(id)
+    end
   end
 
   local rok, res = pcall(run, cmd, args)
@@ -513,7 +537,9 @@ function M.main(args, opts)
   local status = {
     id = id,
     cmd = cmd,
-    state = "finished",
+    -- Until the reload's outcome is known, the run isn't finished: if this process dies during
+    -- the reload, Last Background Run shows the reload as pending rather than a success.
+    state = will_reload and "reloading" or "finished",
     ok = not failed,
     changed = changed,
     started_at = started,
@@ -524,10 +550,10 @@ function M.main(args, opts)
     reload = will_reload,
   }
 
-  -- Report before reloading: the reload can start the next background run, which takes over
-  -- the status file and log.
+  -- Report before reloading: the reload can start the next background run, which becomes the
+  -- latest and takes over the log.
   if record then
-    Job.write_status(status)
+    Job.write_run(id, status)
   end
   if args.json ~= true then
     out(("clutch.rex %s (config %s)"):format(cmd, config))
@@ -544,8 +570,9 @@ function M.main(args, opts)
       failed = true
       status.ok = false
     end
+    status.state = "finished"
     if record then
-      Job.update_status(id, status)
+      Job.write_run(id, status)
     end
   end
 

@@ -311,6 +311,8 @@ Approve hooks in **Plugins: Shell Hooks** after an install or update brings them
 
 An approved hook isn't sourced from the plugin's checkout. When clutch.rex writes the loaders, it copies each approved hook to `~/.local/share/rex/clutch/shell/hooks/<sha256>.<shell>`, checks the copy's SHA-256 against your approval, and sources the copy, so the loader runs exactly the bytes you approved even if the hook file is edited afterwards. A hook that changed since approval is left out until you approve it again. Hooks enabled with `shell = true` aren't pinned to a hash and are sourced from the plugin directly.
 
+Approving, revoking, and regenerating the loaders hold the same lock as install and update (see "One operation at a time" under [Security](#security)), so they never interleave with an operation that is writing the loaders. While an operation runs, they fail with "another clutch.rex operation is running"; try again when it finishes. If a loader can't be written, the approval or revocation is reported as failed and the previous snapshots are kept for the loaders that still use them.
+
 ## Security
 
 - **`clutch.lua` sandboxing:** Plugin self-metadata runs in an empty Lua sandbox (no globals, no bytecode) with an explicit allowlist (`name`, `main`, `dependencies`, `opts`, `shell`). Plugins cannot inject `build`, `init`, `config`, `settings`, `keys`, or `actions`. The same rules apply to every dependency it declares, at any depth: those specs are filtered by the same allowlist, never override your own spec for the same plugin, and can't configure clutch.rex itself.
@@ -318,7 +320,7 @@ An approved hook isn't sourced from the plugin's checkout. When clutch.rex write
 - **Shell hooks:** Loaders source snapshots of the approved bytes, named by their SHA-256, never a plugin's live hook file (see [Shell hooks](#shell-hooks)). Hook paths with control characters are refused, and the labels in loader comments are percent-encoded.
 - **Git hardening:** All git commands run with `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.ext.allow=never`; `http://` and `git://` URLs are rejected by default (`security.allow_insecure_urls = false`).
 - **Staged installs:** A plugin is cloned, checked out at its locked or configured revision, and signature-checked in a hidden `.staging-*` directory under the plugin root, then moved into place. The move never replaces or deletes anything already at the plugin's directory (a directory, even an empty one, a file, or a symlink): that install fails with `<dir> already exists; not replacing it` instead. A clone that fails any step leaves nothing behind, so an unverified or wrong-revision checkout is never loaded. Leftover staging directories from an interrupted install or update are removed by the next install or update. clutch.rex's own updates are staged the same way (see [Updating clutch.rex](#updating-clutchrex)).
-- **One operation at a time:** Install, update, clean, restore, sync, and build hold a lock (`<root>/.lock`). A second caller gets a "another clutch.rex operation is running" error instead of racing the first. A lock older than 10 minutes (or three times `git.timeout`), or one whose owner died before recording when it started (after 2 minutes), is treated as abandoned and taken over. Only one process can take over a given stale lock, and a process releases the lock only if it still holds it.
+- **One operation at a time:** Install, update, clean, restore, sync, and build hold a lock (`<root>/.lock`). A second caller gets a "another clutch.rex operation is running" error instead of racing the first. The running operation refreshes the lock while it works; a lock that hasn't been refreshed for 10 minutes (or three times `git.timeout`), or an old-style one whose owner died before recording when it started (after 2 minutes), is treated as abandoned and taken over. Only one process can take over a given stale lock, a live operation's lock is never taken over, and a process removes the lock only if it still holds it.
 - **Lockfile integrity:** `clutch_install` honors exact 40-char SHAs in `clutch-lock.json` by default (`security.lockfile_install = true`). Each entry also records the plugin's URL; a locked commit is ignored if the spec now points at a different URL (except by Restore from Lockfile), and `clutch_verify` reports the mismatch. Set `security.strict_lockfile = true` to refuse loading remote plugins whose `HEAD` or working tree diverges from `clutch-lock.json` (at startup, through `clutch.load`, and when a `require()` would lazy-load the plugin), and `verify_signature = true` (global or per-plugin) to require valid GPG/SSH git signatures.
 
 ## Where files live
@@ -331,7 +333,7 @@ An approved hook isn't sourced from the plugin's checkout. When clutch.rex write
 | `~/.config/rex/clutch-lock.json` | Lockfile |
 | `~/.local/state/rex/clutch/` | Shell hook approvals and other state |
 | `~/.local/state/rex/clutch/builds.json` | Which commit each plugin's `build` last ran for, and whether it worked |
-| `~/.local/state/rex/clutch/jobs/` | Logs and status of background operations |
+| `~/.local/state/rex/clutch/jobs/` | Logs of background operations, each run's status under `runs/` (the newest 20), and `last.json` naming the latest run |
 
 ## Writing a plugin
 
