@@ -19,11 +19,14 @@ function M.get_name(pkg)
   return (name:gsub("[^%w%._%-]+", "_"))
 end
 
---- Directory names under `Config.options.root` that clutch.rex manages itself.
+--- Directory names under `Config.options.root` that clutch.rex manages itself. Its own
+--- directory's name is one only when that directory is in the root: a checkout elsewhere
+--- (`REX_CLUTCH_PATH`, a development copy) takes no name there.
 ---@return table<string, boolean>
 local function reserved_names()
   local reserved = { shell = true, ["clutch.rex"] = true }
-  if Config.me then
+  local root = Config.options and Config.options.root
+  if Config.me and (not root or Util.norm(Util.dirname(Config.me)) == Util.norm(root)) then
     reserved[Util.basename(Config.me)] = true
   end
   return reserved

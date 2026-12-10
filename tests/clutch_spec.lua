@@ -448,6 +448,20 @@ test("spec: plugin names must be a single safe directory under the root", functi
     assert_eq(#ok_msgs, 0, "valid name rejected: " .. good)
     assert_true(spec.plugins[good] ~= nil)
   end
+
+  -- clutch.rex's own directory name is reserved only when that directory is in the plugin
+  -- root, so a checkout elsewhere (here, one named `repo`) doesn't take a plugin's name.
+  local saved_me = Config.me
+  local ok_run, err_run = pcall(function()
+    Config.me = "/somewhere/else/repo"
+    assert_eq(#errors_for({ "owner/repo", name = "repo" }), 0, "a checkout outside the root reserves no name")
+    Config.me = Util.join(Config.options.root, "repo")
+    local in_root = errors_for({ "owner/repo", name = "repo" })
+    assert_eq(#in_root, 1, "a checkout in the root reserves its name")
+    assert_true(in_root[1]:find("reserved", 1, true) ~= nil, in_root[1])
+  end)
+  Config.me = saved_me
+  assert_true(ok_run, tostring(err_run))
 end)
 
 test("spec: unknown fields warn with suggestions, wrong types error", function()
