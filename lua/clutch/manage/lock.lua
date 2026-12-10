@@ -27,6 +27,13 @@ function M.load()
   if content and Util.trim(content) ~= "" then
     local decoded, err = Util.json_decode(content)
     if type(decoded) == "table" then
+      -- An entry that isn't an object becomes one with no commit, which every reader handles
+      -- and `check_entry` rejects, naming what it was.
+      for name, entry in pairs(decoded) do
+        if type(entry) ~= "table" then
+          decoded[name] = { invalid = type(entry) }
+        end
+      end
       M.lock = decoded
     else
       Util.log("warn", "Failed to parse lockfile " .. Config.options.lockfile .. ": " .. tostring(err))
@@ -41,6 +48,31 @@ function M.get(plugin)
   M.load()
   local name = type(plugin) == "string" and plugin or plugin.name
   return M.lock[name]
+end
+
+--- Whether the lockfile entry for `name` can be used: an object whose `commit` is a full SHA
+--- and whose `branch` and `url`, when present, are strings. Install and restore check every
+--- entry they find with this before doing anything with it, and fail the plugin when it isn't.
+---@param name string
+---@param entry any
+---@return boolean ok
+---@return string? err
+function M.check_entry(name, entry)
+  local function bad(why)
+    return false, ("The lockfile entry for %s %s (fix or remove it in %s)"):format(name, why, Config.options.lockfile)
+  end
+  if type(entry) ~= "table" or entry.invalid then
+    return bad("is not an object (it is a " .. tostring(type(entry) == "table" and entry.invalid or type(entry)) .. ")")
+  end
+  if not Git.is_full_sha(entry.commit) then
+    return bad("has no full commit SHA: " .. tostring(entry.commit))
+  end
+  for _, field in ipairs({ "branch", "url" }) do
+    if entry[field] ~= nil and type(entry[field]) ~= "string" then
+      return bad(("has a %s that is not a string"):format(field))
+    end
+  end
+  return true, nil
 end
 
 --- Rewrite `clutch-lock.json` deterministically (matching lazy.nvim's clean diff-friendly format).
@@ -107,14 +139,16 @@ function M.update()
 
   local lines = { "{" }
   for i, name in ipairs(names) do
+    -- An unusable entry that is kept (see above) stays unusable: one that wasn't an object is
+    -- written with an empty commit, which `check_entry` rejects too.
     local entry = M.lock[name]
     local comma = i < #names and "," or ""
-    local url = entry.url and string.format(', "url": %s', Util.json_encode(entry.url)) or ""
+    local url = type(entry.url) == "string" and string.format(', "url": %s', Util.json_encode(entry.url)) or ""
     lines[#lines + 1] = string.format(
       '  %s: { "branch": %s, "commit": %s%s }%s',
       Util.json_encode(name),
-      Util.json_encode(entry.branch or "main"),
-      Util.json_encode(entry.commit or ""),
+      Util.json_encode(type(entry.branch) == "string" and entry.branch or "main"),
+      Util.json_encode(type(entry.commit) == "string" and entry.commit or ""),
       url,
       comma
     )

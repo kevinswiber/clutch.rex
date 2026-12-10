@@ -243,11 +243,17 @@ local function install_unlocked(opts)
       summary.skipped[#summary.skipped + 1] = plugin.name
     else
       local ok_url, uerr = Git.validate_url(plugin.url)
+      local ok_entry, eerr = true, nil
+      if lock[plugin.name] ~= nil then
+        ok_entry, eerr = Lock.check_entry(plugin.name, lock[plugin.name])
+      end
       if not ok_url then
         summary.failed[#summary.failed + 1] = {
           name = plugin.name,
           error = uerr or "Invalid git URL",
         }
+      elseif not ok_entry then
+        summary.failed[#summary.failed + 1] = { name = plugin.name, error = eerr }
       else
         local staged = stage(plugin)
         to_install[#to_install + 1] = { plugin = plugin, staged = staged }
@@ -292,7 +298,8 @@ local function install_unlocked(opts)
         )
         locked_entry = nil
       end
-      if locked_entry and Git.is_full_sha(locked_entry.commit) then
+      -- Every entry here passed `Lock.check_entry` before the clone.
+      if locked_entry then
         local sha = Git.rev_parse(staged.dir, locked_entry.commit)
         if not sha then
           Git.fetch(staged)
@@ -309,8 +316,6 @@ local function install_unlocked(opts)
             ok_ref, ref_err = false, "HEAD does not match locked commit " .. sha .. " after checkout"
           end
         end
-      elseif opts.restore and locked_entry and locked_entry.commit then
-        ok_ref, ref_err = false, "Lockfile entry has no full commit SHA: " .. tostring(locked_entry.commit)
       elseif plugin.commit or plugin.tag or (plugin.version and plugin.version ~= false) then
         local target, terr = Git.resolve_target(staged)
         if not target then
@@ -892,10 +897,15 @@ local function restore_unlocked(opts)
     local entry = lock[plugin.name]
     if fresh[plugin.name] then
       -- Reported above.
-    elseif plugin._.is_local or plugin.virtual or not plugin._.installed or not entry or not entry.commit then
+    elseif plugin._.is_local or plugin.virtual or not plugin._.installed or entry == nil then
       summary.skipped[#summary.skipped + 1] = plugin.name
     else
-      restore_plugin(plugin, entry, summary, opts.force)
+      local ok_entry, eerr = Lock.check_entry(plugin.name, entry)
+      if ok_entry then
+        restore_plugin(plugin, entry, summary, opts.force)
+      else
+        summary.failed[#summary.failed + 1] = { name = plugin.name, error = eerr }
+      end
     end
   end
 
@@ -904,12 +914,17 @@ local function restore_unlocked(opts)
   if me then
     local entry = lock[me.name]
     local ok, reason = Me.manageable(me)
-    if not entry or not entry.commit then
+    if entry == nil then
       Me.skip(summary, "the lockfile has no entry for " .. me.name)
     elseif not ok then
       Me.skip(summary, reason)
     else
-      restore_me(me, entry, summary)
+      local ok_entry, eerr = Lock.check_entry(me.name, entry)
+      if ok_entry then
+        restore_me(me, entry, summary)
+      else
+        summary.failed[#summary.failed + 1] = { name = me.name, error = eerr }
+      end
     end
   end
 
@@ -1427,7 +1442,13 @@ function M.health()
         )
       end
       local locked = lock[plugin.name]
-      if locked and info and info.commit and locked.commit ~= info.commit then
+      local locked_ok, locked_err = true, nil
+      if locked then
+        locked_ok, locked_err = Lock.check_entry(plugin.name, locked)
+      end
+      if not locked_ok then
+        record("warn", plugin.name, locked_err)
+      elseif locked and info and info.commit and locked.commit ~= info.commit then
         record(
           "info",
           plugin.name,
@@ -1461,7 +1482,13 @@ function M.health()
         record("info", me.name, "origin (" .. origin .. ") differs from " .. me.url .. "; the next update switches it")
       end
       local locked = lock[me.name]
-      if locked and info and info.commit and locked.commit ~= info.commit then
+      local locked_ok, locked_err = true, nil
+      if locked then
+        locked_ok, locked_err = Lock.check_entry(me.name, locked)
+      end
+      if not locked_ok then
+        record("warn", me.name, locked_err)
+      elseif locked and info and info.commit and locked.commit ~= info.commit then
         record(
           "info",
           me.name,

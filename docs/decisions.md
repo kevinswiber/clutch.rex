@@ -154,8 +154,19 @@ installed plugins: a commit SHA names the same content in any fork). It used to 
 install, which with `lockfile_install = false` or a mismatched URL checked out the remote tip and
 reported success. A locked commit the clone doesn't have now fails that plugin, naming both URLs.
 
+Revisited a third time 2026-12-10 (external review): an entry with a branch but no commit made
+restore install the remote tip and report success, and an entry that wasn't an object raised
+after the clone and left the staging directory behind. Installed plugins with such an entry were
+skipped, and clutch.rex's own restore accepted a short SHA. Every entry install or restore finds
+is now checked first (`Lock.check_entry`: an object, a full commit SHA, string `branch` and
+`url` when present); one that fails fails its plugin before anything is cloned or checked out,
+for installed plugins and clutch.rex too. Only a missing entry is skipped. `Lock.load` turns an
+entry that isn't an object into one with no commit, so status, verify, health, and
+`strict_lockfile` read it without raising, and health reports it.
+
 **Trade-offs:** Restore compares commits only, so it accepts the locked commit from a fork the
-lockfile didn't name.
+lockfile didn't name. A malformed entry blocks installing its plugin with `lockfile_install` on
+until it is fixed or removed, rather than falling back to the remote tip.
 
 **Revisit if:** Users move plugins between forks often enough that restore should handle it.
 

@@ -1,0 +1,123 @@
+-- A lockfile entry is used only when it is an object with a full commit SHA. An entry that
+-- isn't fails its plugin, before anything is cloned, in install, restore (installed plugins
+-- too), and clutch.rex's own restore, instead of installing the remote tip, being skipped,
+-- or raising halfway through.
+--
+--   rex config check tests/lock_entry_spec.lua
+--   luajit tests/lock_entry_spec.lua
+--   lua5.4 tests/lock_entry_spec.lua
+
+local script_path = debug.getinfo(1, "S").source:gsub("^@", "")
+local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."
+package.path = root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;" .. package.path
+package.path = root_dir .. "/tests/?.lua;" .. package.path
+
+local Config = require("clutch.core.config")
+local Fs = require("clutch.core.fs")
+local Git = require("clutch.manage.git")
+local Util = require("clutch.core.util")
+local clutch = require("clutch")
+local T = require("helpers.build").new("lock_entry")
+local Fixture = require("helpers.me_fixture")
+
+io.stderr:write("Running clutch.rex lockfile entry tests in " .. _VERSION .. "...\n")
+
+local original_me = Config.me
+
+--- Names of staging directories left in the plugin root.
+local function staging_left(opts)
+  local left = {}
+  for _, e in ipairs(Fs.list_dir(opts.root)) do
+    if e.name:sub(1, 9) == ".staging-" then
+      left[#left + 1] = e.name
+    end
+  end
+  return left
+end
+
+local function error_of(res, name)
+  for _, item in ipairs(res.failed or {}) do
+    if item.name == name then
+      return item.error
+    end
+  end
+end
+
+T.test("install and restore fail a plugin whose lockfile entry is unusable, before cloning", function()
+  local repo = T.make_repo("le", "le")
+  local opts = T.options(Util.join(T.tmp, "le"))
+  local spec = { { url = repo.url, name = "le", opts = {} } }
+  local cases = {
+    { label = "branch but no commit", json = '{ "branch": "main" }' },
+    { label = "short commit", json = ('{ "branch": "main", "commit": "%s" }'):format(repo.head():sub(1, 7)) },
+    { label = "a number", json = "42" },
+    { label = "a string", json = '"main"' },
+  }
+  for _, case in ipairs(cases) do
+    for _, op in ipairs({ "install", "restore" }) do
+      Fs.mkdir_p(Util.dirname(opts.lockfile))
+      Fs.write_file(opts.lockfile, '{ "le": ' .. case.json .. " }\n")
+      T.load(spec, opts, { "le" })
+      local ok, res = pcall(clutch[op])
+      T.assert_true(ok, op .. " with " .. case.label .. " raised: " .. tostring(res))
+      local err = error_of(res, "le")
+      T.assert_true(err and err:find("lockfile", 1, true), op .. " with " .. case.label .. ": " .. Util.inspect(res))
+      T.assert_true(not Fs.exists(Config.plugins.le.dir), op .. " with " .. case.label .. " installed something")
+      T.assert_eq(#staging_left(opts), 0, op .. " with " .. case.label .. " left staging")
+    end
+  end
+end)
+
+T.test("restore fails an installed plugin whose lockfile entry is unusable", function()
+  local repo = T.make_repo("li", "li")
+  local opts = T.options(Util.join(T.tmp, "li"))
+  local spec = { { url = repo.url, name = "li", opts = {} } }
+  T.load(spec, opts, { "li" })
+  T.assert_eq(#clutch.install().failed, 0)
+  local dir = Config.plugins.li.dir
+  local first = Git.head_commit(dir)
+  repo.commit("lua/li/extra.lua", "return 1\n")
+  T.assert_eq(#clutch.update().failed, 0)
+  local second = Git.head_commit(dir)
+  T.assert_true(first ~= second)
+
+  for _, json in ipairs({ '{ "branch": "main" }', ('{ "commit": "%s" }'):format(first:sub(1, 10)), "true" }) do
+    Fs.write_file(opts.lockfile, '{ "li": ' .. json .. " }\n")
+    local ok, res = pcall(clutch.restore)
+    T.assert_true(ok, json .. " raised: " .. tostring(res))
+    local err = error_of(res, "li")
+    T.assert_true(err and err:find("lockfile", 1, true), json .. ": " .. Util.inspect(res))
+    T.assert_eq(Git.head_commit(dir), second, json .. " moved the checkout")
+    -- Readers of the lockfile cope with it too.
+    for _, fn in ipairs({ "status", "verify", "health" }) do
+      local rok, rerr = pcall(clutch[fn])
+      T.assert_true(rok, fn .. " with " .. json .. " raised: " .. tostring(rerr))
+    end
+  end
+end)
+
+T.test("clutch.rex's own restore fails on an unusable lockfile entry", function()
+  local fx = Fixture.new(T.tmp)
+  local up = fx.upstream("clutch.rex")
+  local opts = fx.options(Util.join(T.tmp, "me"))
+  local me_dir = fx.clone(up.url, Util.join(opts.root, "clutch.rex"))
+  local second = up.commit("return 2\n", "second")
+  Config.me = me_dir
+  local ok, err = pcall(function()
+    clutch.setup({ { up.url } }, opts)
+    T.assert_eq(#clutch.update().failed, 0)
+    T.assert_eq(fx.head(me_dir), second)
+    for _, json in ipairs({ ('{ "branch": "main", "commit": "%s" }'):format(up.first:sub(1, 12)), "42" }) do
+      Fs.write_file(opts.lockfile, '{ "clutch.rex": ' .. json .. " }\n")
+      local rok, res = pcall(clutch.restore)
+      T.assert_true(rok, json .. " raised: " .. tostring(res))
+      local msg = error_of(res, "clutch.rex")
+      T.assert_true(msg and msg:find("lockfile", 1, true), json .. ": " .. Util.inspect(res))
+      T.assert_eq(fx.head(me_dir), second, json .. " moved clutch.rex")
+    end
+  end)
+  Config.me = original_me
+  T.assert_true(ok, tostring(err))
+end)
+
+T.finish()
