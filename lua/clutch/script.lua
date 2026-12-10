@@ -171,7 +171,7 @@ function M.changed(cmd, res)
   elseif cmd == "clean" then
     return not res.dry_run and n(res.removed) > 0
   elseif cmd == "restore" then
-    return n(res.restored) > 0
+    return n(res.restored) > 0 or n(res.installed) > 0
   elseif cmd == "build" then
     return n(res.built) > 0
   end
@@ -262,9 +262,24 @@ function formatters.install(lines, res)
   add_shell(lines, res)
 end
 
+--- " (discarded local changes, build failed)" for an updated or restored item.
+---@param item table
+---@return string
+local function notes(item)
+  local list = {}
+  if item.discarded then
+    list[#list + 1] = "discarded local changes"
+  end
+  if item.build_failed then
+    list[#list + 1] = "build failed"
+  end
+  return #list > 0 and (" (" .. table.concat(list, ", ") .. ")") or ""
+end
+
 function formatters.update(lines, res)
   for _, item in ipairs(res.updated or {}) do
-    add(lines, "updated", ("%s %s -> %s %s"):format(item.name, tostring(item.from), tostring(item.to), item.subject or ""))
+    add(lines, "updated", ("%s %s -> %s %s%s"):format(
+      item.name, tostring(item.from), tostring(item.to), item.subject or "", notes(item)))
   end
   add_names(lines, "built", res.built)
   add_names(lines, "pinned", res.pinned)
@@ -293,8 +308,11 @@ function formatters.sync(lines, res)
 end
 
 function formatters.restore(lines, res)
+  for _, item in ipairs(res.installed or {}) do
+    add(lines, "installed", item.name .. " " .. tostring(item.tag or item.branch or "") .. " @" .. tostring(item.commit))
+  end
   for _, item in ipairs(res.restored or {}) do
-    add(lines, "restored", ("%s %s -> %s"):format(item.name, tostring(item.from), tostring(item.to)))
+    add(lines, "restored", ("%s %s -> %s%s"):format(item.name, tostring(item.from), tostring(item.to), notes(item)))
   end
   if n(res.unchanged) > 0 then
     add(lines, "unchanged", tostring(#res.unchanged) .. " already at the locked commit")

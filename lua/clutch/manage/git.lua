@@ -342,14 +342,45 @@ function M.rev_parse(dir, ref)
   return nil
 end
 
+--- Where `resolve_target` looks for remote branches and tags. The default is what `fetch`
+--- updates (`origin`'s remote-tracking branches and the repo's tags); `M.CHECK_NS` is the
+--- private namespace `check_fetch_argv` fetches into, so a check never touches either.
+M.CHECK_NS = "refs/clutch/check/"
+
+---@param dir string
+---@param prefix string e.g. "refs/clutch/check/tags/"
+---@return string[]
+local function list_refs(dir, prefix)
+  local res = M.exec({ "for-each-ref", "--format=%(refname)", prefix }, { cwd = dir, timeout = 10 })
+  if not res or not res.ok then
+    return {}
+  end
+  local out = {}
+  for line in res.stdout:gmatch("[^\n]+") do
+    local name = Util.trim(line)
+    if name:sub(1, #prefix) == prefix then
+      out[#out + 1] = name:sub(#prefix + 1)
+    end
+  end
+  return out
+end
+
 --- Determine the desired git target for a plugin.
+---
+--- A `branch` set in the spec must exist on the remote: when it doesn't, this returns an error
+--- rather than falling back to the checkout's HEAD (which reported a misspelled or deleted
+--- branch as up to date). Only the inferred default branch falls back to local refs.
 ---@param plugin table
----@param opts? {commit?: string}
+---@param opts? {commit?: string, ns?: string} `ns`: resolve against the refs `check_fetch_argv` fetched
 ---@return {kind: "commit"|"tag"|"branch", ref: string, commit?: string, branch?: string, tag?: string}?
 ---@return string? err
 function M.resolve_target(plugin, opts)
+  opts = opts or {}
   local dir = plugin.dir
-  if opts and opts.commit then
+  local ns = opts.ns
+  local heads = ns and (ns .. "heads/") or "refs/remotes/origin/"
+  local tag_prefix = ns and (ns .. "tags/") or "refs/tags/"
+  if opts.commit then
     local sha = M.rev_parse(dir, opts.commit)
     if not sha then
       return nil, "Locked commit not found in repo: " .. opts.commit
@@ -366,7 +397,7 @@ function M.resolve_target(plugin, opts)
   end
 
   if type(plugin.tag) == "string" and plugin.tag ~= "" then
-    local sha = M.rev_parse(dir, "refs/tags/" .. plugin.tag) or M.rev_parse(dir, plugin.tag)
+    local sha = M.rev_parse(dir, tag_prefix .. plugin.tag) or (not ns and M.rev_parse(dir, plugin.tag)) or nil
     if not sha then
       return nil, "Specified tag not found: " .. plugin.tag
     end
@@ -375,10 +406,10 @@ function M.resolve_target(plugin, opts)
 
   if plugin.version and plugin.version ~= false then
     local spec = plugin.version == true and "*" or tostring(plugin.version)
-    local tags = M.list_tags(dir)
+    local tags = ns and list_refs(dir, tag_prefix) or M.list_tags(dir)
     local best = Semver.match_tags(spec, tags)
     if best then
-      local sha = M.rev_parse(dir, "refs/tags/" .. best.tag)
+      local sha = M.rev_parse(dir, tag_prefix .. best.tag)
       if sha then
         return { kind = "tag", ref = best.tag, tag = best.tag, commit = sha }, nil
       end
@@ -390,12 +421,16 @@ function M.resolve_target(plugin, opts)
     end
   end
 
+  local explicit = type(plugin.branch) == "string" and plugin.branch ~= ""
   local branch = M.get_branch(plugin)
-  local remote_sha = M.rev_parse(dir, "refs/remotes/origin/" .. branch)
+  local remote_sha = M.rev_parse(dir, heads .. branch)
   if remote_sha then
-    return { kind = "branch", ref = "origin/" .. branch, branch = branch, commit = remote_sha }, nil
+    return { kind = "branch", ref = ns and branch or ("origin/" .. branch), branch = branch, commit = remote_sha }, nil
   end
-  local local_sha = M.rev_parse(dir, "refs/heads/" .. branch) or M.rev_parse(dir, "HEAD")
+  if explicit then
+    return nil, "Branch `" .. branch .. "` not found on the remote"
+  end
+  local local_sha = not ns and (M.rev_parse(dir, "refs/heads/" .. branch) or M.rev_parse(dir, "HEAD")) or nil
   if local_sha then
     return { kind = "branch", ref = branch, branch = branch, commit = local_sha }, nil
   end
@@ -459,17 +494,63 @@ function M.fetch_argv(plugin)
   return argv
 end
 
+--- git fetch argv for `check`: fetches `plugin.url` (which may differ from origin, e.g. after
+--- the spec moved to a fork) into the private namespace `M.CHECK_NS`. Origin, its
+--- remote-tracking branches, the repo's tags, and the git config are left alone.
+---@param plugin table
+---@return string[]
+function M.check_fetch_argv(plugin)
+  local argv = { M.bin() }
+  for i = 1, #GIT_SAFE_FLAGS do
+    argv[#argv + 1] = GIT_SAFE_FLAGS[i]
+  end
+  for _, a in ipairs({ "fetch", "--quiet", "--no-tags", "--prune", "--no-recurse-submodules", "--" }) do
+    argv[#argv + 1] = a
+  end
+  argv[#argv + 1] = plugin.url
+  argv[#argv + 1] = "+refs/heads/*:" .. M.CHECK_NS .. "heads/*"
+  argv[#argv + 1] = "+refs/tags/*:" .. M.CHECK_NS .. "tags/*"
+  return argv
+end
+
+--- Discard uncommitted changes to tracked files, staged or not, keeping HEAD. Untracked files
+--- are left alone.
+---@param dir string
+---@return boolean ok
+---@return string? err
+function M.discard_changes(dir)
+  local res, err = M.exec({ "reset", "--hard", "--quiet", "HEAD" }, { cwd = dir })
+  if not res or not res.ok then
+    return false, err or (res and Util.trim(res.stderr)) or ("git reset --hard failed in " .. dir)
+  end
+  return true, nil
+end
+
 --- Checkout the resolved target for an already-cloned plugin.
+---
+--- Uncommitted changes to tracked files stop the checkout unless `force` is set; then they are
+--- discarded first (`discard_changes`). Untracked files are never removed or overwritten: one
+--- in the way fails the checkout even with `force`. `fresh` is for a new clone with nothing to
+--- lose (a staging directory) and skips the check.
 ---@param plugin table
 ---@param target {kind: string, ref: string, commit?: string, branch?: string, tag?: string}
----@param opts? {force?: boolean}
+---@param opts? {force?: boolean, fresh?: boolean}
 ---@return boolean ok
 ---@return string? err
 function M.checkout(plugin, target, opts)
+  opts = opts or {}
   local dir = plugin.dir
-  local info = M.info(dir)
-  if info and info.dirty and not (opts and opts.force) then
-    return false, "Working tree has uncommitted changes (skipping checkout)"
+  if not opts.fresh then
+    local info = M.info(dir)
+    if info and info.dirty then
+      if not opts.force then
+        return false, "Working tree has uncommitted changes (skipping checkout)"
+      end
+      local ok, err = M.discard_changes(dir)
+      if not ok then
+        return false, err
+      end
+    end
   end
 
   local res, err
