@@ -177,6 +177,18 @@ end)
 
 --- A run record `age` seconds old in state `state` (nil: a bare reservation), with an exit
 --- record when `exit` is set.
+--- The pid of a process that has exited.
+local function dead_pid()
+  local res = Process.exec({ "/bin/sh", "-c", 'echo "$$"' }, { timeout = 5 })
+  return Util.trim(res.stdout)
+end
+
+--- The pid of a process that sleeps for a minute (the caller kills it).
+local function live_pid()
+  local res = Process.exec({ "/bin/sh", "-c", 'sleep 60 </dev/null >/dev/null 2>&1 & echo "$!"' }, { timeout = 5 })
+  return Util.trim(res.stdout)
+end
+
 local function fake_run(age, state, exit)
   Fs.mkdir_p(Job.runs_dir())
   local id = ("%d-%d-1"):format(os.time() - age, math.random(100000, 999999))
@@ -220,12 +232,60 @@ T.test("abandoned reservations and runs are pruned separately (review 4)", funct
   local fresh_reservation = fake_run(5, nil)
   local old_reservation = fake_run(Job.CONFIRM_SECONDS + 10, nil)
   local dead = fake_run(Job.ABANDON_SECONDS + 10, "running")
+  Fs.write_file(Job.pid_path(dead), dead_pid() .. "\n")
   local exited = fake_run(Job.ABANDON_SECONDS + 10, "running", true)
   Job.prune_runs()
   assert_true(Fs.is_dir(Job.run_dir(fresh_reservation)), "a reservation about to record its status is kept")
   assert_true(not Fs.is_dir(Job.run_dir(old_reservation)), "a reservation that never recorded a status goes")
-  assert_true(not Fs.is_dir(Job.run_dir(dead)), "a run that never finished in a day is abandoned")
+  assert_true(not Fs.is_dir(Job.run_dir(dead)), "a run that never finished in a day and whose process is gone goes")
   assert_true(Fs.is_dir(Job.run_dir(exited)), "a run with an exit record is final and within the limit")
+end)
+
+T.test("an unfinished run whose process is alive, or unknown, is never pruned by age (review 5)", function()
+  setup("prune_alive")
+  local pid = live_pid()
+  local ok, err = pcall(function()
+    assert_true(Job.alive(pid), "the sleeping process is alive")
+    assert_true(not Job.alive(tonumber(dead_pid())), "an exited process is not")
+    local slept = fake_run(Job.ABANDON_SECONDS * 3, "running")
+    Fs.write_file(Job.pid_path(slept), pid .. "\n")
+    local started = fake_run(Job.ABANDON_SECONDS * 3, "started")
+    Fs.write_file(Job.pid_path(started), pid .. "\n")
+    local unknown = fake_run(Job.ABANDON_SECONDS * 3, "running")
+    local young_dead = fake_run(60, "running")
+    Fs.write_file(Job.pid_path(young_dead), dead_pid() .. "\n")
+    -- Newer runs own the latest pointer, as in the review's report.
+    local latest = fake_run(0, "finished")
+    Job.publish(latest)
+    Job.prune_runs(latest)
+    assert_true(Fs.is_dir(Job.run_dir(slept)), "a run whose process is alive keeps its status and log")
+    assert_true(Fs.is_dir(Job.run_dir(started)), "so does one that hasn't reported in")
+    assert_true(Fs.is_dir(Job.run_dir(unknown)), "a run with no recorded process is kept")
+    assert_true(Fs.is_dir(Job.run_dir(young_dead)), "a run younger than a day is kept whatever its process")
+  end)
+  Process.exec({ "kill", pid }, { timeout = 5 })
+  assert_true(ok, tostring(err))
+end)
+
+T.test("the launcher records the pid of the run's process (review 5)", function()
+  setup("launcher_pid")
+  local res
+  with_start(run_launcher, "/usr/bin/true", function()
+    res = Job.start("sync")
+  end)
+  assert_true(res.started, Util.inspect(res))
+  local raw = Fs.read_file(Job.pid_path(res.id))
+  assert_true(raw and tonumber(raw:match("^(%d+)")) ~= nil, "pid recorded: " .. tostring(raw))
+  assert_true(Fs.read_file(Job.exit_path(res.id)) == "0\n", "exit still recorded")
+  -- A run started by hand records the rex do process it runs in (only inside Rex).
+  local id = Job.reserve()
+  Job.record_own_pid(id)
+  if type(rex) == "table" then
+    local own = Fs.read_file(Job.pid_path(id))
+    assert_true(own and Job.alive(tonumber(own:match("^(%d+)"))), "the rex do process: " .. tostring(own))
+  else
+    assert_eq(Fs.read_file(Job.pid_path(id)), nil, "not recorded outside Rex")
+  end
 end)
 
 T.finish()

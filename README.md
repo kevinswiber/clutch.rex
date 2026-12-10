@@ -335,7 +335,7 @@ Approving, revoking, and regenerating the loaders hold the same lock as install 
 | `~/.config/rex/clutch-lock.json` | Lockfile |
 | `~/.local/state/rex/clutch/` | Shell hook approvals and other state |
 | `~/.local/state/rex/clutch/builds.json` | Which commit each plugin's `build` last ran for, and whether it worked |
-| `~/.local/state/rex/clutch/jobs/` | One directory per run under `runs/` (the newest 20) with its status and log, and `last.json` naming the latest run |
+| `~/.local/state/rex/clutch/jobs/` | One directory per run under `runs/` (the newest 20 finished runs, plus any run whose process is still going) with its status, log, and process id, and `last.json` naming the latest run |
 
 ## Writing a plugin
 

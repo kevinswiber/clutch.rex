@@ -1048,6 +1048,22 @@ directory A, its loaded config naming B) reserved the child's id in A but passed
 splitting the child's reservation and status across directories again. `Job.start` now passes
 the directory the reservation was made in (`Job.state_dir()`: the pinned one, else the config's).
 
+The same review found that pruning removed a run that hadn't finished after `ABANDON_SECONDS`
+by age alone: a laptop asleep across that day, with a newer run owning the pointer, lost a live
+run's status and open log. Age is now only a precondition. Each run records the pid of the
+process it runs in, `jobs/runs/<id>/pid`: the launcher shell runs `rex do` in the background,
+writes `$!`, and `wait`s for it (so it still records the exit status); a run started by hand
+inside Rex writes its `rex do` process's pid (`$PPID` of a command it starts, one process). An
+unfinished run older than a day is removed only when its pid is recorded and `ps -p` lists no such
+process (`Job.alive`, one process per such run per prune). A run with no pid (an earlier version's,
+a launcher that died before writing it, a hand-started run outside Rex) is never removed while
+unfinished. The 60-second policy for a reservation that never recorded a status is unchanged.
+Trade-offs: a reused pid, or `ps` failing, makes a dead run look alive, which only delays pruning;
+unfinished runs with no pid accumulate until removed by hand (they are a few small files each).
+The launcher's `rex do` now runs as a background job of its shell, so it ignores SIGINT (POSIX
+shells do that for asynchronous commands without job control); nothing sends it one, since the
+run is detached.
+
 ## 24. `strict_lockfile` rechecks a plugin's checkout before reading new modules
 
 **Status:** Active (2026-12-10)
