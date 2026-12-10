@@ -839,7 +839,23 @@ our lock and with someone else's; another run's private directory) and a crash b
 index is published for an added file, an added symlink, a modified and a deleted file, file
 to directory and back, a checkout killed after writing its index, and retries after
 upstream moved on (`tests/force_txn_spec.lua`, `tests/force_recovery_spec.lua`,
-`tests/force_recovery_paths_spec.lua`).
+`tests/force_recovery_paths_spec.lua`, `tests/force_recovery_dirs_spec.lua`).
+
+Revisited 2026-12-10 (Linux run): after the discard put the index and files at the target, the
+real `git checkout` from the old HEAD failed where a directory at HEAD became a file at the
+target: git called the target's file untracked ("would be removed by checkout") and refused.
+This is not a git-version difference: git 2.43 (Ubuntu 24.04), 2.47 (Debian 13), and 2.55
+(Debian sid) all refuse with `core.ignorecase` false, and Apple's git 2.54 refuses too once
+`core.ignorecase` is set to false; with it true (macOS's default on its case-insensitive
+volumes) every one of them succeeds. It hit any forced update across such a change on Linux,
+not only a recovery. Rather than depend on that check, `Git.checkout` now moves HEAD to the
+target with `update-ref --no-deref HEAD` (which touches neither index nor files) right after
+the discard, then runs the usual checkout, which only sets up the branch. A run that stops
+between the two leaves HEAD detached at the target with the record still there; the next
+forced update then goes through the checkout even though HEAD is at the target, so the branch
+is put back. A failure after HEAD moved is reported with `moved`. The file/directory cases run
+with `core.ignorecase` both on and off. The forced discard is tested against git 2.43.0
+(Ubuntu 24.04), the oldest tested, through 2.54 (macOS).
 
 **Trade-offs:** A forced discard runs about a dozen git commands (plus `ln` and a `find` to
 sweep) per plugin with local changes; a failed checkout runs three more to see whether

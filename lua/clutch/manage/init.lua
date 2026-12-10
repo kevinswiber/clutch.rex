@@ -474,6 +474,11 @@ local function apply_update(plugin, summary, force)
     return fail(terr or "Could not resolve update target")
   end
   local same = before.commit and target.commit and before.commit == target.commit
+  -- A forced checkout detaches HEAD at the target before it puts the branch there (see
+  -- Git.checkout); after a run that stopped in between, only the checkout puts it back.
+  if same and pending and target.kind == "branch" then
+    same = false
+  end
   local discard = force and (before.dirty or pending)
   local incomplete = Git.submodules_incomplete(plugin)
   if same and not discard and not incomplete then

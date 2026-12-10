@@ -201,8 +201,12 @@ T.test("a forced update whose own checkout fails after the discard is held back 
   end, function()
     local res = clutch.update({ force = true })
     T.assert_eq(#res.failed, 1, Util.inspect(res))
+    T.assert_eq(#res.updated, 1, "HEAD moved, so it is reported: " .. Util.inspect(res))
   end)
-  assert_recovers(dir, before, target, "ir")
+  -- The discard detached HEAD at the target before the checkout that failed; the next forced
+  -- run puts the branch there.
+  T.assert_true(not pcall(TestGit.run, dir, { "symbolic-ref", "-q", "HEAD" }), "HEAD detached")
+  assert_recovers(dir, before, target, "ir", target)
 end)
 
 T.finish()

@@ -1325,7 +1325,8 @@ function M.checkout(plugin, target, opts)
     end
   end
   -- Whether files may have changed: then a failure keeps the mark, and is reported as a change.
-  local changed = false
+  -- `moved`: HEAD has moved.
+  local changed, moved = false, false
   local function refused(err)
     if new_mark and not changed then
       os.remove(mark)
@@ -1347,6 +1348,18 @@ function M.checkout(plugin, target, opts)
     if not ok then
       return refused(err)
     end
+    -- The index and the files are at the target now, but HEAD isn't. A checkout from there
+    -- isn't reliable: where a directory at HEAD became a file, git with `core.ignorecase`
+    -- unset (Linux, case-sensitive macOS volumes) calls the target's file untracked and
+    -- refuses. So detach HEAD at the target first, touching nothing else; the checkout below
+    -- then only sets up the branch. If the run stops in between, the record still holds the
+    -- plugin back, and the next forced run comes back here (see apply_update).
+    local sha = target.commit or M.rev_parse(dir, target.ref)
+    local res, err = sha and M.exec({ "update-ref", "--no-deref", "-m", "clutch.rex: discard", "HEAD", sha }, { cwd = dir })
+    if not res or not res.ok then
+      return refused(exec_error(res, err, "git update-ref HEAD"))
+    end
+    moved = true
   end
 
   -- `checkout` refuses to overwrite untracked files but by default overwrites ignored ones.
@@ -1361,7 +1374,11 @@ function M.checkout(plugin, target, opts)
   local res, err = M.exec(args, { cwd = dir })
 
   if not res or not res.ok then
-    return refused(err or (res and Util.trim(res.stderr)) or ("git checkout failed for " .. plugin.name))
+    err = err or (res and Util.trim(res.stderr)) or ("git checkout failed for " .. plugin.name)
+    if moved then
+      return false, err, true, true
+    end
+    return refused(err)
   end
 
   -- HEAD has moved: from here on a failure is reported with `moved`. HEAD, the index, and the

@@ -105,10 +105,12 @@ function M.new(T)
 
   --- After an interrupted forced update: held back, an update without force fails and changes
   --- nothing, then a forced update puts the plugin at `target` with nothing left over, and the
-  --- user's edit to the main file is still in the discard ref's history.
-  function F.assert_recovers(dir, before, target, name)
+  --- user's edit to the main file is still in the discard ref's history, and HEAD is on the
+  --- plugin's branch again. `at` is where the interrupted run left HEAD (`before` by default).
+  function F.assert_recovers(dir, before, target, name, at)
     local plugin = Config.plugins[name]
-    T.assert_eq(Git.head_commit(dir), before, "HEAD didn't move")
+    before = at or before
+    T.assert_eq(Git.head_commit(dir), before, "where the interrupted run left HEAD")
     T.assert_eq(Git.incomplete_reason(plugin), Git.DISCARD_INCOMPLETE, "held back")
     local record = Fs.read_file(Util.join(dir, ".git", Git.DISCARD_RECORD))
     local res = clutch.update()
@@ -119,6 +121,7 @@ function M.new(T)
     res = clutch.update({ force = true })
     T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
     T.assert_eq(Git.head_commit(dir), target)
+    T.assert_eq(TestGit.run(dir, { "symbolic-ref", "--short", "HEAD" }), "main", "on the branch")
     T.assert_eq(Util.trim(TestGit.run(dir, { "status", "--porcelain", "--untracked-files=all" })), "")
     T.assert_eq(Git.incomplete_reason(plugin), nil, "no longer held back")
     T.assert_true(not Fs.exists(Util.join(dir, ".git", Git.DISCARD_RECORD)), "record removed")
@@ -136,8 +139,12 @@ function M.new(T)
   --- `F.interrupted_update` by default). The failed run must report a change, so the background
   --- run reloads. `written(dir)` checks the files the checkout wrote. With `move_on(repo)`,
   --- upstream then commits again. Then the plugin must recover to upstream's latest commit.
+  --- `ignorecase` sets the checkout's `core.ignorecase` (git's checks differ with it).
   function F.crash_case(name, opts)
     local repo, dir, file = F.installed(name, opts.extra)
+    if opts.ignorecase ~= nil then
+      TestGit.run(dir, { "config", "core.ignorecase", tostring(opts.ignorecase) })
+    end
     local before = Git.head_commit(dir)
     local target = opts.change(repo)
     Fs.write_file(file, "return 'edit'\n")
