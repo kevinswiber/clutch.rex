@@ -5,14 +5,42 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
-    runs-on: ubuntu-latest
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install LuaJIT and Lua 5.4
+      - name: Install LuaJIT and Lua 5.4 (Linux)
+        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y luajit lua5.4
+
+      - name: Install LuaJIT and Lua 5.4 (macOS)
+        if: runner.os == 'macOS'
+        run: brew install luajit lua
+
+      # The standalone rex CLI binary from the Rex release channel. If the download fails,
+      # the rex-based steps are skipped and the bootstrap test falls back to its Lua shim.
+      - name: Install rex CLI
+        id: rex
+        continue-on-error: true
+        run: tests/ci/install-rex.sh
+
+      - name: Show tool versions
+        run: |
+          git --version
+          luajit -v
+          lua5.4 -v
+          command -v rex || echo "rex: not installed"
 
       - name: Run tests under LuaJIT (Lua 5.1)
         run: |
@@ -23,3 +51,41 @@ jobs:
         run: |
           lua5.4 tests/clutch_spec.lua
           lua5.4 tests/git_spec.lua
+
+      - name: Run tests under Rex (GopherLua)
+        if: steps.rex.outcome == 'success'
+        run: |
+          rex config check tests/clutch_spec.lua
+          rex config check tests/git_spec.lua
+
+      # Runs the README bootstrap under `rex config check` (when rex installed) and under
+      # the interpreter's own Lua shim.
+      - name: Bootstrap E2E test
+        env:
+          CLUTCH_BOOTSTRAP_REQUIRE_REX: ${{ steps.rex.outcome == 'success' && '1' || '0' }}
+        run: |
+          luajit tests/bootstrap_spec.lua
+          lua5.4 tests/bootstrap_spec.lua
+
+  network-smoke:
+    name: network smoke (GitHub)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install LuaJIT
+        run: sudo apt-get update && sudo apt-get install -y luajit
+
+      - name: Install rex CLI
+        id: rex
+        continue-on-error: true
+        run: tests/ci/install-rex.sh
+
+      # README snippet unmodified: clones clutch.rex's default branch from GitHub and
+      # installs kevinswiber/session-names.rex over HTTPS.
+      - name: Bootstrap from GitHub
+        env:
+          CLUTCH_BOOTSTRAP_NETWORK: "1"
+        run: luajit tests/bootstrap_spec.lua

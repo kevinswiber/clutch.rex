@@ -279,10 +279,13 @@ See [AGENTS.md](AGENTS.md) for the code layout and conventions.
 # Inside Rex's GopherLua 5.1 runtime
 rex config check tests/clutch_spec.lua
 rex config check tests/git_spec.lua
+rex config check tests/bootstrap_spec.lua
 
 # Standalone LuaJIT / Lua
-luajit tests/clutch_spec.lua && luajit tests/git_spec.lua
+luajit tests/clutch_spec.lua && luajit tests/git_spec.lua && luajit tests/bootstrap_spec.lua
 ```
+
+`tests/bootstrap_spec.lua` runs the Quick start bootstrap from this README against a local copy of your working tree, under a temporary `HOME`, both with `rex config check` and with plain Lua. The top of that file lists its options.
 
 ## Example plugins
 

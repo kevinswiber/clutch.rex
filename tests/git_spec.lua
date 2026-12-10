@@ -51,25 +51,13 @@ end
 local tmp_root = "/tmp/clutch_rex_git_test_" .. tostring(os.time()) .. "_" .. tostring(math.random(10000, 99999))
 Fs.mkdir_p(tmp_root)
 
+-- Fixture git runs hermetically (see tests/helpers/git.lua).
+package.path = root_dir .. "/tests/?.lua;" .. package.path
+local TestGit = require("helpers.git")
+TestGit.setup(tmp_root)
+
 local function run_git(dir, args)
-  local git = Process.find_git()
-  local argv = { git, "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false" }
-  for _, a in ipairs(args) do
-    argv[#argv + 1] = a
-  end
-  local res, err = Process.exec(argv, {
-    cwd = dir,
-    timeout = 30,
-    env = {
-      GIT_AUTHOR_NAME = "Test",
-      GIT_AUTHOR_EMAIL = "test@example.com",
-      GIT_COMMITTER_NAME = "Test",
-      GIT_COMMITTER_EMAIL = "test@example.com",
-      GIT_TERMINAL_PROMPT = "0",
-    },
-  })
-  assert_true(res and res.ok, "git failed: " .. tostring(err or (res and res.stderr)))
-  return Util.trim(res.stdout)
+  return TestGit.run(dir, args)
 end
 
 local function make_remote_repo(name, files, opts)
