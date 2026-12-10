@@ -1,6 +1,7 @@
 -- Tests for clutch.rex updating itself (lua/clutch/manage/me.lua): the implicit `clutch.rex`
 -- entry, check/update/restore/verify/status/lockfile, and the safety checks. Pinning and
--- `cmd=self-update` are in tests/self_update_pin_spec.lua.
+-- `cmd=self-update` are in tests/self_update_pin_spec.lua; staging and the swap in
+-- tests/self_update_swap_spec.lua.
 --
 --   rex config check tests/self_update_spec.lua
 --   luajit tests/self_update_spec.lua

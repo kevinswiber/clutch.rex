@@ -1,5 +1,6 @@
 -- Tests for pinning clutch.rex and for `bin/clutch.lua cmd=self-update`. The rest of the
--- self-update tests are in tests/self_update_spec.lua.
+-- self-update tests are in tests/self_update_spec.lua and tests/self_update_swap_spec.lua
+-- (which covers verify_signature).
 --
 --   rex config check tests/self_update_pin_spec.lua
 --   luajit tests/self_update_pin_spec.lua
@@ -69,7 +70,7 @@ local plug = fx.upstream("plug-a")
 
 io.stderr:write("Running clutch.rex self-update pin tests in " .. _VERSION .. "...\n")
 
-test("pin, tag, version, commit, and verify_signature apply to clutch.rex", function()
+test("pin, tag, version, and commit apply to clutch.rex", function()
   local opts = fx.options(Util.join(tmp_root, "pins"))
   TestGit.run(up.work, { "tag", "v0.1.0" })
   local v02 = up.commit("return 'v0.2.0'\n", "v0.2.0", "v0.2.0")
@@ -86,10 +87,6 @@ test("pin, tag, version, commit, and verify_signature apply to clutch.rex", func
   assert_true(contains(upd.pinned, "clutch.rex"), Util.inspect(upd))
   assert_true(contains(clutch.check().pinned, "clutch.rex"))
   assert_eq(fx.head(me_dir), v02)
-
-  upd = update_with({ up.url, verify_signature = true })
-  assert_true(upd.failed[1] and upd.failed[1].error:find("Signature verification failed", 1, true), Util.inspect(upd))
-  assert_eq(fx.head(me_dir), v02, "an unsigned update is refused")
 
   upd = update_with({ up.url, tag = "v0.1.0" })
   assert_eq(#upd.failed, 0, Util.inspect(upd.failed))
