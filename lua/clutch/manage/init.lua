@@ -205,6 +205,17 @@ local function sweep_staging()
   Me.recover(entries)
 end
 
+--- The error of a failed `Lock.update()`, for an operation summary's `lock_error`.
+---@param ok boolean
+---@param err? string
+---@return string?
+local function lock_error(ok, err)
+  if ok then
+    return nil
+  end
+  return "could not write " .. tostring(Config.options.lockfile) .. ": " .. tostring(err or "unknown error")
+end
+
 --- Move a finished staging checkout to the plugin's directory. Never replaces or deletes anything
 --- already at `to` (see `Fs.rename_noreplace`); on failure the staging checkout is removed.
 ---@param from string
@@ -395,7 +406,7 @@ local function install_unlocked(opts)
 
   Spec.update_state()
   if opts.lockfile ~= false then
-    Lock.update()
+    summary.lock_error = lock_error(Lock.update())
   end
   local shell_st = Shell.sync_loaders()
   summary.shell_pending = shell_st.pending
@@ -706,7 +717,7 @@ local function update_unlocked(opts)
 
   Spec.update_state()
   if opts.lockfile ~= false then
-    Lock.update()
+    summary.lock_error = lock_error(Lock.update())
   end
   local shell_st = Shell.sync_loaders()
   summary.shell_pending = shell_st.pending
@@ -756,10 +767,11 @@ local function clean_unlocked(opts)
     Builds.forget(summary.removed)
   end
   if not opts.dry_run and opts.lockfile ~= false then
-    Lock.update()
+    summary.lock_error = lock_error(Lock.update())
   end
   if not opts.dry_run then
-    Shell.sync_loaders()
+    local shell_st = Shell.sync_loaders()
+    summary.shell_error = shell_st.error
   end
   return summary
 end

@@ -494,6 +494,13 @@ failed hash of the snapshot copy is a snapshot error (loaders and snapshots left
 error returned); a failed hash of an approved hook gives it state `error` in `status()` (listed in
 `errors`, not `changed`, and reported by health), and regeneration treats it the same way.
 
+The fourth review also found that operations only displayed a failed regeneration: the run's
+result stayed successful, so `bin/clutch.lua` could exit 0 and Last Background Run show success
+with loaders that hadn't changed (clean dropped the error entirely). Install, update, restore, and
+clean now fail when their loaders weren't written ("shell loaders not updated"), and install,
+update, and clean also when the lockfile wasn't (`lock_error`, "lockfile not updated"). The
+checkout change itself is still reported, so the config is still reloaded.
+
 **Trade-offs:**
 - Inside a hook, `$0`, `${BASH_SOURCE[0]}`, and `status filename` name the copy, so a hook can't
   find sibling files next to itself (documented for plugin authors).

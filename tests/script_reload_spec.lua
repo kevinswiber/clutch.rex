@@ -311,6 +311,75 @@ T.test("old finished run records are pruned, and the latest is kept", function()
   end
 end)
 
+--- Run `fn` with `tbl[key]` replaced by `value`.
+local function with_patched(tbl, key, value, fn)
+  local saved = tbl[key]
+  tbl[key] = value
+  local ok, err = pcall(fn)
+  tbl[key] = saved
+  if not ok then
+    error(err, 0)
+  end
+end
+
+--- Script.main(args) with a reload that succeeds; returns the exit status, whether the reload
+--- was asked for, and the printed text.
+local function main_reloading(args)
+  local out, reloaded = {}, false
+  local code = Script.main(args, {
+    print = function(s)
+      out[#out + 1] = s
+    end,
+    reload = function()
+      reloaded = true
+      return { reloaded = true }
+    end,
+  })
+  return code, reloaded, table.concat(out, "\n")
+end
+
+T.test("an operation whose loaders or lockfile weren't written fails, and still reloads (review 4)", function()
+  local Shell = require("clutch.manage.shell")
+  local Lock = require("clutch.manage.lock")
+  local function shell_fails()
+    return { pending = {}, changed = {}, plugins = {}, error = "disk full" }
+  end
+  local function lock_fails()
+    return false, "read-only file system"
+  end
+  local repo = T.make_repo("persist", "persist")
+  local base = Util.join(T.tmp, "persist")
+  local config, paths = make_config(base, ("{ { url = %q, name = 'persist', opts = {} } }"):format(repo.url))
+
+  local cases = {
+    { cmd = "install", tbl = Shell, key = "sync_loaders", value = shell_fails, says = "disk full" },
+    { cmd = "update", tbl = Lock, key = "update", value = lock_fails, says = "read-only", change = true },
+    { cmd = "update", tbl = Shell, key = "sync_loaders", value = shell_fails, says = "disk full", change = true },
+    { cmd = "sync", tbl = Lock, key = "update", value = lock_fails, says = "read-only", change = true },
+    { cmd = "clean", tbl = Shell, key = "sync_loaders", value = shell_fails, says = "disk full", stray = true },
+    { cmd = "clean", tbl = Lock, key = "update", value = lock_fails, says = "read-only", stray = true },
+  }
+  for i, c in ipairs(cases) do
+    if c.change then
+      repo.commit("c" .. i .. ".txt", tostring(i) .. "\n")
+    end
+    if c.stray then
+      Fs.mkdir_p(Util.join(paths.root, "stray" .. i))
+    end
+    local code, reloaded, text
+    with_patched(c.tbl, c.key, c.value, function()
+      code, reloaded, text = main_reloading({ cmd = c.cmd, config = config })
+    end)
+    local what = ("case %d (%s, %s fails)"):format(i, c.cmd, c.key)
+    T.assert_eq(code, 1, what .. ": the run fails\n" .. text)
+    T.assert_true(text:find(c.says, 1, true), what .. ": says why\n" .. text)
+    local last = Job.last()
+    T.assert_eq(last.ok, false, what .. ": recorded as failed")
+    T.assert_eq(last.changed, true, what .. ": the checkout change is kept")
+    T.assert_true(reloaded, what .. ": and the config is still reloaded")
+  end
+end)
+
 --- A state directory that can't be created (its parent is a file), whoever runs the tests.
 local function unwritable_state(name)
   local file = Util.join(T.tmp, name .. "-not-a-dir")

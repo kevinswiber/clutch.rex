@@ -203,7 +203,9 @@ function M.failed(cmd, res)
     end
     return false
   end
-  return n(res.failed) > 0
+  -- The lockfile or the shell loaders not being written is a failure of the operation, even
+  -- when every checkout changed as asked (`changed` still decides the reload).
+  return n(res.failed) > 0 or res.lock_error ~= nil or res.shell_error ~= nil
 end
 
 ---@param lines string[]
@@ -240,6 +242,14 @@ end
 
 ---@param lines string[]
 ---@param res table
+local function add_lock(lines, res)
+  if res.lock_error then
+    add(lines, "FAILED", "lockfile not updated: " .. tostring(res.lock_error))
+  end
+end
+
+---@param lines string[]
+---@param res table
 local function add_shell(lines, res)
   local names = {}
   for _, item in ipairs(res.shell_changed or {}) do
@@ -252,7 +262,7 @@ local function add_shell(lines, res)
     add(lines, "shell", "hooks need approval: " .. table.concat(names, ", ") .. " (Plugins: Shell Hooks)")
   end
   if res.shell_error then
-    add(lines, "shell", "loaders not updated: " .. tostring(res.shell_error))
+    add(lines, "FAILED", "shell loaders not updated: " .. tostring(res.shell_error))
   end
 end
 
@@ -264,6 +274,7 @@ function formatters.install(lines, res)
   end
   add_names(lines, "built", res.built)
   add_failed(lines, res)
+  add_lock(lines, res)
   add_shell(lines, res)
 end
 
@@ -299,6 +310,7 @@ function formatters.update(lines, res)
   end
   add_self_skipped(lines, res)
   add_failed(lines, res)
+  add_lock(lines, res)
   add_shell(lines, res)
 end
 
@@ -307,6 +319,8 @@ formatters["self-update"] = formatters.update
 function formatters.clean(lines, res)
   add_names(lines, res.dry_run and "would rm" or "removed", res.removed)
   add_failed(lines, res)
+  add_lock(lines, res)
+  add_shell(lines, res)
 end
 
 function formatters.sync(lines, res)
