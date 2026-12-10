@@ -327,7 +327,13 @@ else
   test("rex do bin/clutch.lua against a scratch Rex server", function()
     local base = Util.join(tmp_root, "server")
     local url = make_plugin(Util.join(base, "src", "srv.rex"), "srv")
-    local config, paths = make_config(base, ("{ { url = %q, name = 'srv.rex', opts = {} } }"):format(url))
+    -- The server's own config load finds clutch.rex only through package.path; without it the
+    -- reload fails (and the script now says so).
+    local config, paths = make_config(
+      base,
+      ("{ { url = %q, name = 'srv.rex', opts = {} } }"):format(url),
+      ("package.path = %q .. package.path"):format(root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;")
+    )
     local sock = Util.join(base, "rex.sock")
     local env = {
       "/usr/bin/env", "-i",

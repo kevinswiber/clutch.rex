@@ -273,9 +273,12 @@ function M.job_subtitle(last)
   return cmd .. " · " .. (last.ok and "finished" or "FAILED") .. " " .. fmt_time(last.finished_at)
 end
 
---- Show the result of the last background run.
-function M.show_job()
-  local last = Job.last()
+--- The lines **Plugins: Last Background Run** shows for `last`, and whether its summary
+--- mentions shell hooks.
+---@param last table?
+---@return {title: string, subtitle?: string, icon: string}[] lines
+---@return boolean hooks
+function M.job_lines(last)
   local lines = {
     {
       title = M.job_subtitle(last),
@@ -292,11 +295,27 @@ function M.show_job()
     lines[#lines + 1] = { title = trimmed, icon = "circle" }
   end
   if last and last.state == "finished" and last.changed then
-    lines[#lines + 1] = {
-      title = last.reload and "Reloaded the Rex config" or "Rex config not reloaded (reload=false)",
-      icon = "arrow.clockwise",
-    }
+    local title, icon = "Rex config not reloaded (reload=false)", "arrow.clockwise"
+    if last.reload and last.reload_error then
+      title, icon = "Rex config reload FAILED: " .. tostring(last.reload_error), "exclamationmark.triangle"
+    elseif last.reload and last.reloaded == false then
+      title, icon = "Rex config reload FAILED", "exclamationmark.triangle"
+    elseif last.reload and last.reloaded then
+      title = "Reloaded the Rex config"
+    elseif last.reload then
+      title = "Requested a Rex config reload"
+    end
+    lines[#lines + 1] = { title = title, icon = icon }
+    for _, w in ipairs(last.reload_warnings or {}) do
+      lines[#lines + 1] = { title = "Reload warning: " .. tostring(w), icon = "exclamationmark.circle" }
+    end
   end
+  return lines, hooks
+end
+
+--- Show the result of the last background run.
+function M.show_job()
+  local lines, hooks = M.job_lines(Job.last())
   local items = {}
   if hooks then
     items[1] = { id = "shell", title = "Review Shell Hooks", icon = "terminal" }

@@ -88,6 +88,20 @@ function M.write_status(data)
   Fs.write_file(M.status_path(), Util.json_encode(data) .. "\n")
 end
 
+--- Rewrite the status file with `data`, but only while it still belongs to the run `id`: a
+--- run started since (e.g. by the config reload) owns it now.
+---@param id string
+---@param data table
+---@return boolean written
+function M.update_status(id, data)
+  local last = M.last()
+  if not last or last.id ~= id then
+    return false
+  end
+  M.write_status(data)
+  return true
+end
+
 --- The address of the Rex server running this Lua, so the background run talks to it and not
 --- to some other server. Only asks the server inside an action: at config load `rex.call` fails.
 ---@param at_load? boolean

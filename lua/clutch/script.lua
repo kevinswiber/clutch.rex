@@ -388,8 +388,43 @@ function M.format(cmd, res)
   return table.concat(lines, "\n")
 end
 
+---@param d table a `server.config_reload` diagnostic
+---@return string
+local function diagnostic_text(d)
+  local msg = Util.trim(tostring(d.message or "?")):gsub("\n", " ")
+  return (type(d.source) == "string" and d.source ~= "") and (d.source .. ": " .. msg) or msg
+end
+
+--- What a `server.config_reload` response says about the reload. The server answers even when
+--- the config failed to load (it keeps the last config that worked) and reports the failure in
+--- `diagnostics`: a diagnostic with severity `error` means part of the config was skipped, so
+--- the reload failed. Any other severity is a warning.
+---@param res any
+---@return {reloaded: boolean, error?: string, warnings?: string[], generation?: integer}
+function M.reload_outcome(res)
+  if type(res) ~= "table" then
+    return { reloaded = true }
+  end
+  local errors, warnings = {}, {}
+  for _, d in ipairs(type(res.diagnostics) == "table" and res.diagnostics or {}) do
+    if type(d) == "table" then
+      if d.severity == "error" then
+        errors[#errors + 1] = diagnostic_text(d)
+      else
+        warnings[#warnings + 1] = diagnostic_text(d)
+      end
+    end
+  end
+  return {
+    reloaded = #errors == 0,
+    error = #errors > 0 and table.concat(errors, "; ") or nil,
+    warnings = #warnings > 0 and warnings or nil,
+    generation = type(res.generation) == "number" and res.generation or nil,
+  }
+end
+
 --- Ask the Rex server this script talks to for a config reload.
----@return {reloaded: boolean, error?: string}
+---@return {reloaded: boolean, error?: string, warnings?: string[], generation?: integer}
 function M.reload()
   if type(rex) ~= "table" or type(rex.call) ~= "function" then
     return { reloaded = false, error = "not running under `rex do`" }
@@ -401,7 +436,7 @@ function M.reload()
   if res == nil and err ~= nil then
     return { reloaded = false, error = tostring(err) }
   end
-  return { reloaded = true }
+  return M.reload_outcome(res)
 end
 
 --- Run the script. Returns the process exit status.
@@ -428,8 +463,11 @@ function M.main(args, opts)
   local started = os.time()
   local log = os.getenv("CLUTCH_JOB_LOG")
   local record = not READ_ONLY[cmd]
+  -- Identifies this run's status, so the reload's outcome is written only if no later run
+  -- (which the reload itself may start) has taken the status file over.
+  local id = ("%d-%d"):format(started, math.random(100000, 999999))
   if record then
-    Job.write_status({ cmd = cmd, state = "running", started_at = started, log = log })
+    Job.write_status({ id = id, cmd = cmd, state = "running", started_at = started, log = log })
   end
 
   local rok, res = pcall(run, cmd, args)
@@ -449,6 +487,7 @@ function M.main(args, opts)
   end
 
   local status = {
+    id = id,
     cmd = cmd,
     state = "finished",
     ok = not failed,
@@ -474,6 +513,16 @@ function M.main(args, opts)
   local reload
   if will_reload then
     reload = (opts.reload or M.reload)()
+    status.reloaded = reload.reloaded == true
+    status.reload_error = reload.error
+    status.reload_warnings = reload.warnings
+    if not status.reloaded then
+      failed = true
+      status.ok = false
+    end
+    if record then
+      Job.update_status(id, status)
+    end
   end
 
   if args.json == true then
@@ -488,6 +537,9 @@ function M.main(args, opts)
     }, { indent = true }))
   elseif reload then
     out(reload.reloaded and "Reloaded the Rex config." or ("Could not reload the Rex config: " .. tostring(reload.error)))
+    for _, w in ipairs(reload.warnings or {}) do
+      out("  warning    " .. w)
+    end
   elseif changed then
     out("Not reloading the Rex config (reload=false).")
   end
