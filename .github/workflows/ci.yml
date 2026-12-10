@@ -26,7 +26,12 @@ jobs:
 
       - name: Install LuaJIT and Lua 5.4 (macOS)
         if: runner.os == 'macOS'
-        run: brew install luajit lua
+        # Homebrew's `lua` is 5.5 now; `lua@5.4` is keg-only, so expose it as `lua5.4`.
+        run: |
+          brew install luajit lua@5.4
+          mkdir -p "$RUNNER_TEMP/bin"
+          ln -sf "$(brew --prefix lua@5.4)/bin/lua" "$RUNNER_TEMP/bin/lua5.4"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       # The standalone rex CLI binary from the Rex release channel. If the download fails,
       # the rex-based steps are skipped and the bootstrap test falls back to its Lua shim.
