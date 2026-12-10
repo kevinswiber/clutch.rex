@@ -22,7 +22,9 @@
 -- A mode that can't run prints SKIP. If neither can run, the whole test prints SKIP.
 --
 -- Environment knobs:
---   CLUTCH_BOOTSTRAP_MODES=rex,shim   modes to try (default: both)
+--   CLUTCH_BOOTSTRAP_MODES=rex,shim   modes to try (default: both; only `rex` when this file
+--                                     itself runs under `rex config check`, to stay well
+--                                     inside the 5-second config-load limit)
 --   CLUTCH_BOOTSTRAP_REQUIRE_REX=1    fail instead of skipping when `rex` isn't found
 --   CLUTCH_BOOTSTRAP_NETWORK=1        also run the README snippet unmodified against GitHub,
 --                                     installing kevinswiber/session-names.rex (network smoke)
@@ -467,8 +469,12 @@ end
 
 io.stderr:write("Running clutch.rex bootstrap E2E tests in " .. _VERSION .. "...\n")
 
+-- Under `rex config check` this file is itself a config load, capped at 5 seconds, and both
+-- modes together come close to that on a slow machine: run only the Rex mode there by default.
+-- CI runs this file with a standalone interpreter, which runs both.
+local default_modes = type(rex) == "table" and "rex" or "rex,shim"
 local wanted = {}
-for m in (getenv("CLUTCH_BOOTSTRAP_MODES") or "rex,shim"):gmatch("[%w_]+") do
+for m in (getenv("CLUTCH_BOOTSTRAP_MODES") or default_modes):gmatch("[%w_]+") do
   wanted[m] = true
 end
 
