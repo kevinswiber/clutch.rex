@@ -357,42 +357,66 @@ end
 
 --- Copy an approved hook into the snapshot directory, under the name of its SHA-256, and return
 --- the copy's path. The digest is taken of the copy itself, so the bytes the loader sources are
---- exactly the approved ones even if the hook changes while we copy it. Returns nil if the copy
---- doesn't match `digest` (the hook changed since it was approved).
+--- exactly the approved ones even if the hook changes while we copy it.
+---
+--- Without a snapshot, says why: `"changed"` when the copy doesn't match `digest` (the hook
+--- changed since it was approved; it is paused like any changed hook), `"error"` with a message
+--- when the hook couldn't be read or the snapshot couldn't be reserved, written, or renamed into
+--- place. An error is not drift: the caller must not publish loaders without this hook.
 ---@param path string
 ---@param sh "zsh"|"bash"|"fish"
 ---@param digest string
 ---@return string? snapshot
+---@return "changed"|"error"|nil why
+---@return string? err
 local function snapshot(path, sh, digest)
-  local content = Fs.read_file(path)
+  local content, rerr = Fs.read_file(path)
   if not content then
-    return nil
+    return nil, "error", ("could not read %s: %s"):format(path, tostring(rerr))
   end
   local dir = M.hooks_dir()
   Fs.mkdir_p(dir)
   -- Reserve a private temp directory with `mkdir`, which fails if anything is already there, so
   -- the copy is never written into a path someone else created.
-  local reserved
+  local reserved, merr
   for _ = 1, 5 do
     local candidate = Util.join(dir, (".tmp-%d-%d"):format(os.time(), math.random(100000, 999999)))
-    if Fs.mkdir(candidate) then
+    local ok
+    ok, merr = Fs.mkdir(candidate)
+    if ok then
       reserved = candidate
       break
     end
   end
   if not reserved then
-    return nil
+    return nil, "error", ("could not reserve a snapshot directory in %s: %s"):format(dir, tostring(merr))
   end
   local tmp = Util.join(reserved, "hook")
-  local f = io.open(tmp, "wb")
-  local wrote = f and f:write(content)
+  local f, oerr = io.open(tmp, "wb")
+  local wrote, werr = false, oerr
   if f then
-    f:close()
+    wrote, werr = f:write(content)
+    local closed, cerr = f:close()
+    if wrote and not closed then
+      wrote, werr = false, cerr
+    end
+  end
+  if not wrote then
+    Fs.rm_rf(reserved)
+    return nil, "error", ("could not write the snapshot of %s: %s"):format(path, tostring(werr))
+  end
+  if M.sha256(tmp) ~= digest then
+    Fs.rm_rf(reserved)
+    return nil, "changed", nil
   end
   local final = Util.join(dir, digest .. "." .. sh)
-  local ok = wrote and M.sha256(tmp) == digest and os.rename(tmp, final)
+  Oplock.ensure()
+  local renamed, nerr = os.rename(tmp, final)
   Fs.rm_rf(reserved)
-  return ok and final or nil
+  if not renamed then
+    return nil, "error", ("could not publish the snapshot %s: %s"):format(final, tostring(nerr))
+  end
+  return final, nil, nil
 end
 
 --- Remove snapshots no loader refers to any more.
@@ -421,6 +445,7 @@ local function sync_unlocked()
   local active = { zsh = {}, bash = {}, fish = {} }
   local trust = M.load_trust()
   local keep = {}
+  local snapshot_errors = {}
 
   for _, p in ipairs(st.plugins) do
     for _, sh in ipairs(M.SHELLS) do
@@ -430,9 +455,14 @@ local function sync_unlocked()
           source = h.path
         elseif h.state == "approved" then
           local approved = trust[p.name] and trust[p.name][sh] and trust[p.name][sh][h.rel]
-          source = type(approved) == "string" and snapshot(h.path, sh, approved) or nil
+          local why, serr
+          if type(approved) == "string" then
+            source, why, serr = snapshot(h.path, sh, approved)
+          end
           if source then
             keep[Util.norm(source)] = true
+          elseif why == "error" then
+            snapshot_errors[#snapshot_errors + 1] = serr
           else
             -- Changed between the status check and the copy: paused like any changed hook.
             h.state = "changed"
@@ -457,6 +487,16 @@ local function sync_unlocked()
     end
   end
 
+  -- A snapshot that couldn't be published leaves everything as it was: loaders written now
+  -- would silently drop an approved hook, and pruning would remove what the current loaders
+  -- source.
+  if #snapshot_errors > 0 then
+    st.error = "Shell hook snapshots could not be written, loaders left as they were: "
+      .. table.concat(snapshot_errors, "; ")
+    Util.log("warn", st.error)
+    return st
+  end
+
   -- Only create loader files if at least one plugin ships shell hooks or the loader dir already exists.
   if #st.plugins == 0 and not Fs.is_dir(M.loader_dir()) then
     return st
@@ -477,6 +517,7 @@ local function sync_unlocked()
   end
   local errors = {}
   local function publish(shell_name, lines)
+    Oplock.ensure()
     local ok, err = Fs.write_file(M.loader_path(shell_name), table.concat(lines, "\n") .. "\n")
     if not ok then
       errors[#errors + 1] = ("Could not write %s: %s"):format(M.loader_path(shell_name), tostring(err))

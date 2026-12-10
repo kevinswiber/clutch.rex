@@ -449,6 +449,14 @@ Snapshots are pruned only after all three loaders were written; a failed write i
 snapshots stay. A snapshot's temp copy is written inside a directory reserved with `mkdir`, so a
 writer never writes into a temp path it didn't create; leftovers are removed by the next prune.
 
+Revisited again 2026-12-10 (third review): a snapshot that couldn't be reserved, written, or
+renamed into place was treated like a hook whose bytes had drifted, so approve returned success
+while the regenerated loaders left the approved hook out. Now only a digest mismatch counts as a
+changed hook. A read, reserve, write, or rename error makes the regeneration stop before writing
+any loader or pruning any snapshot, so the previous loaders and the snapshots they source stay
+published; the error is returned the same way as a failed loader write (`approve`/`revoke` fail,
+operations show "loaders not updated", `sync` returns it in `error`).
+
 **Trade-offs:**
 - Inside a hook, `$0`, `${BASH_SOURCE[0]}`, and `status filename` name the copy, so a hook can't
   find sibling files next to itself (documented for plugin authors).
