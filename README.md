@@ -222,7 +222,7 @@ rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=self-update
 | --- | --- |
 | `cmd=` | `sync`, `install`, `update`, `self-update`, `clean`, `restore`, `build`, `check`, `status`, `verify`, or `health` |
 | `plugin=NAME` | Only these plugins (comma-separated). `build` builds the plugins you name even if they don't need it |
-| `force=true` | `update`, `restore`, `sync`: discard uncommitted changes to tracked files in plugin checkouts (as `git reset --hard`), even when the checkout is already at its target commit. Untracked files are never removed or overwritten: an untracked file where the new commit has a file still fails that plugin's update (after its tracked edits were discarded). Doesn't apply to clutch.rex itself. `build`: rebuild every plugin, not only those that need it |
+| `force=true` | `update`, `restore`, `sync`: discard uncommitted changes to tracked files in plugin checkouts (as `git reset --hard`), even when the checkout is already at its target commit. Untracked and ignored files, and files you staged as new, are never removed or overwritten: when one is where the current or new commit has a file, that plugin's update or restore fails and nothing in it changes, tracked edits included. Doesn't apply to clutch.rex itself. `build`: rebuild every plugin, not only those that need it |
 | `dry_run=true` | `clean`: list what would be removed |
 | `json=true` | Print the result as JSON |
 | `reload=false` | Don't reload the Rex config after a change |

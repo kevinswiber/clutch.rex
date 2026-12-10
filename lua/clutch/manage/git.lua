@@ -513,15 +513,150 @@ function M.check_fetch_argv(plugin)
   return argv
 end
 
---- Discard uncommitted changes to tracked files, staged or not, keeping HEAD. Untracked files
---- are left alone.
+---@param s string
+---@return string[]
+local function split_z(s)
+  local out = {}
+  for _, item in ipairs(Util.split(s or "", "\0", true)) do
+    if item ~= "" then
+      out[#out + 1] = item
+    end
+  end
+  return out
+end
+
+--- Run a git command that prints NUL-separated paths (`-z`) and return them.
 ---@param dir string
+---@param args string[]
+---@return string[]? paths
+---@return string? err
+local function list_z(dir, args)
+  local res, err = M.exec(args, { cwd = dir, timeout = 30 })
+  if not res or not res.ok then
+    return nil, err or (res and Util.trim(res.stderr)) or ("git " .. args[1] .. " failed in " .. dir)
+  end
+  return split_z(res.stdout), nil
+end
+
+---@param path string
+---@return string?
+local function parent_of(path)
+  return path:match("^(.*)/[^/]+$")
+end
+
+--- Most paths named in an error message.
+local MAX_LISTED = 5
+
+--- Untracked and ignored files, and files staged as new, that discarding tracked changes and
+--- then checking out `commit` would overwrite or delete: they sit at, above, or below a path
+--- HEAD or `commit` tracks. Only reads, so a caller can stop before anything changes.
+---@param dir string
+---@param commit? string defaults to HEAD
+---@return string[]? conflicts sorted; a wholly untracked directory ends in `/`
+---@return string? err
+function M.force_conflicts(dir, commit)
+  -- Untracked and ignored files (no exclude rules: an ignored file is still the user's), with
+  -- wholly untracked directories collapsed to `dir/`. A staged deletion's file is listed here.
+  local others, err = list_z(dir, { "ls-files", "-z", "--others", "--directory", "--no-empty-directory" })
+  if not others then
+    return nil, err
+  end
+  -- Files staged as new, which `reset --hard` would delete.
+  local added
+  added, err = list_z(dir, { "diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD", "--" })
+  if not added then
+    return nil, err
+  end
+  Util.list_extend(others, added)
+  if #others == 0 then
+    return {}, nil
+  end
+
+  -- Paths HEAD and `commit` track, and the directories that hold them.
+  local tracked, tracked_list, holds = {}, {}, {}
+  local revs = { "HEAD" }
+  if commit and commit ~= "HEAD" then
+    revs[2] = commit
+  end
+  for _, rev in ipairs(revs) do
+    local paths
+    paths, err = list_z(dir, { "ls-tree", "-r", "-z", "--name-only", "--full-tree", rev })
+    if not paths then
+      return nil, err
+    end
+    for _, p in ipairs(paths) do
+      if not tracked[p] then
+        tracked[p] = true
+        tracked_list[#tracked_list + 1] = p
+        local parent = parent_of(p)
+        while parent and not holds[parent] do
+          holds[parent] = true
+          parent = parent_of(parent)
+        end
+      end
+    end
+  end
+
+  local conflicts = {}
+  for _, p in ipairs(others) do
+    local collapsed = p:sub(-1) == "/"
+    local path = collapsed and p:sub(1, -2) or p
+    local hit = tracked[path]
+    -- A tracked file where one of this path's parent directories is.
+    local parent = parent_of(path)
+    while not hit and parent do
+      hit = tracked[parent]
+      parent = parent_of(parent)
+    end
+    -- Tracked files inside this path. For a collapsed directory, only those the user has a
+    -- file at count; a checkout fills in the rest without touching anything of theirs.
+    if hit then
+      conflicts[#conflicts + 1] = p
+    elseif holds[path] and not collapsed then
+      conflicts[#conflicts + 1] = p
+    elseif holds[path] then
+      local prefix = path .. "/"
+      for _, t in ipairs(tracked_list) do
+        if t:sub(1, #prefix) == prefix and Fs.exists(Util.join(dir, t)) then
+          conflicts[#conflicts + 1] = t
+        end
+      end
+    end
+  end
+  table.sort(conflicts)
+  return conflicts, nil
+end
+
+--- Discard uncommitted changes to tracked files, staged or not, keeping HEAD. Untracked and
+--- ignored files, and files staged as new, are never deleted or overwritten: when one is in the
+--- way of HEAD or of `commit` (the checkout that follows, if any), nothing changes and this
+--- returns an error naming it.
+---@param dir string
+---@param commit? string the commit a checkout moves to next; defaults to HEAD
 ---@return boolean ok
 ---@return string? err
-function M.discard_changes(dir)
-  local res, err = M.exec({ "reset", "--hard", "--quiet", "HEAD" }, { cwd = dir })
-  if not res or not res.ok then
-    return false, err or (res and Util.trim(res.stderr)) or ("git reset --hard failed in " .. dir)
+function M.discard_changes(dir, commit)
+  local conflicts, cerr = M.force_conflicts(dir, commit)
+  if not conflicts then
+    return false, cerr
+  end
+  if #conflicts > 0 then
+    local shown = {}
+    for i = 1, math.min(#conflicts, MAX_LISTED) do
+      shown[i] = conflicts[i]
+    end
+    local more = #conflicts > MAX_LISTED and (" and " .. (#conflicts - MAX_LISTED) .. " more") or ""
+    return false,
+      "Untracked or ignored files are in the way (nothing changed; move them and retry): "
+        .. table.concat(shown, ", ")
+        .. more
+  end
+  -- Unstage first, so files staged as new become untracked and `reset --hard` leaves them.
+  for _, args in ipairs({ { "reset", "--quiet", "HEAD" }, { "reset", "--hard", "--quiet", "HEAD" } }) do
+    local res, err = M.exec(args, { cwd = dir })
+    if not res or not res.ok then
+      return false, err or (res and Util.trim(res.stderr)) or ("git reset failed in " .. dir)
+    end
   end
   return true, nil
 end
@@ -529,9 +664,10 @@ end
 --- Checkout the resolved target for an already-cloned plugin.
 ---
 --- Uncommitted changes to tracked files stop the checkout unless `force` is set; then they are
---- discarded first (`discard_changes`). Untracked files are never removed or overwritten: one
---- in the way fails the checkout even with `force`. `fresh` is for a new clone with nothing to
---- lose (a staging directory) and skips the check.
+--- discarded first (`discard_changes`). Untracked and ignored files are never removed or
+--- overwritten: one in the way fails the checkout even with `force`, and with `force` that is
+--- found before the tracked edits are discarded, so nothing changes. `fresh` is for a new clone
+--- with nothing to lose (a staging directory) and skips the checks.
 ---@param plugin table
 ---@param target {kind: string, ref: string, commit?: string, branch?: string, tag?: string}
 ---@param opts? {force?: boolean, fresh?: boolean}
@@ -546,21 +682,23 @@ function M.checkout(plugin, target, opts)
       if not opts.force then
         return false, "Working tree has uncommitted changes (skipping checkout)"
       end
-      local ok, err = M.discard_changes(dir)
+      local ok, err = M.discard_changes(dir, target.commit or target.ref)
       if not ok then
         return false, err
       end
     end
   end
 
-  local res, err
+  -- `checkout` refuses to overwrite untracked files but by default overwrites ignored ones.
+  local args = { "checkout", "--no-overwrite-ignore" }
   if target.kind == "branch" then
     local branch = target.branch or M.get_branch(plugin)
     -- Ensure local branch tracks origin/<branch> and fast-forwards/resets cleanly.
-    res, err = M.exec({ "checkout", "-B", branch, target.ref }, { cwd = dir })
+    Util.list_extend(args, { "-B", branch, target.ref })
   else
-    res, err = M.exec({ "checkout", "--detach", target.commit or target.ref }, { cwd = dir })
+    Util.list_extend(args, { "--detach", target.commit or target.ref })
   end
+  local res, err = M.exec(args, { cwd = dir })
 
   if not res or not res.ok then
     return false, err or (res and Util.trim(res.stderr)) or ("git checkout failed for " .. plugin.name)

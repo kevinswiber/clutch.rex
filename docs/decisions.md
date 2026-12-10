@@ -507,7 +507,7 @@ refs cause trouble.
 
 ## 19. `force=true` discards tracked edits, never untracked files
 
-**Status:** Active (2026-12-10) · d2ddd76
+**Status:** Revisited (2026-12-10) · d2ddd76
 
 **Goal:** `force=true` on update, restore, and sync does what the README says: discard local
 changes. Previously it only skipped the dirty-tree check, so a conflicting edit still failed the
@@ -522,8 +522,19 @@ commit (reported as updated/restored with "discarded local changes"). Untracked 
 removed or overwritten; one where the new commit has a file fails that plugin's update. Staging
 checkouts use a separate `fresh` flag. clutch.rex's own checkout is unaffected (see 8).
 
-**Trade-offs:** When an untracked file blocks the checkout, the tracked edits are already gone and
-the plugin stays at its old commit.
+Revisited 2026-12-10: a review found two ways the reset still lost files. `reset --hard`
+overwrites a file left untracked by a staged deletion (and deletes a file staged as new), and
+`checkout` overwrites ignored files by default. Now, before anything changes, `Git.force_conflicts`
+lists untracked and ignored files (`ls-files --others`, no exclude rules) and files staged as new,
+and compares them with the paths HEAD and the target track (same path, a tracked file where a
+parent directory is, or tracked files inside an untracked directory where the user has a file).
+Any hit fails the plugin with nothing changed, tracked edits included. Otherwise the index is
+reset first (so staged new files become untracked and survive), then `reset --hard`. Every
+non-staging checkout passes `--no-overwrite-ignore`, with or without `force`.
+
+**Trade-offs:** The check runs three or four extra git commands per forced plugin with local
+changes. Submodule working trees aren't checked; `submodule update` protects their untracked
+files but not their ignored ones.
 
 **Revisit if:** Users lose work to this, e.g. want edits stashed instead of discarded.
 
