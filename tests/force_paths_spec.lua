@@ -107,6 +107,7 @@ T.test("a forced update blocked by an untracked file keeps tracked edits", funct
   T.assert_eq(Fs.read_file(Util.join(dir, "added.txt")), "my copy\n")
   T.assert_eq(Fs.read_file(file), "return 'edit'\n", "tracked edit kept")
   T.assert_eq(Git.head_commit(dir), before)
+  T.assert_eq(Git.incomplete_reason(Config.plugins.ut), nil, "not held back: nothing changed")
 end)
 
 T.test("a forced update discards tracked edits, keeps unrelated untracked files, and saves the edits", function()

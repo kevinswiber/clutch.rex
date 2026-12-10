@@ -303,7 +303,7 @@ function M.hold_back()
   local held = {}
   for _, plugin in pairs(Config.plugins) do
     if plugin._.installed and not M.exempt(plugin) and Git.submodules_incomplete(plugin) then
-      plugin._.held_back = Git.SUBMODULES_INCOMPLETE
+      plugin._.held_back = Git.incomplete_reason(plugin)
       held[#held + 1] = plugin
     elseif plugin.build then
       local reason = M.needs_build(plugin)

@@ -87,4 +87,126 @@ T.test("an update never overwrites an ignored file the target starts tracking", 
   T.assert_eq(Fs.read_file(Util.join(dir, "x.log")), "upstream\n")
 end)
 
+--- Run `body` with `tbl[key]` replaced by `fn(original)`, restoring it whatever happens.
+local function patched(tbl, key, fn, body)
+  local original = tbl[key]
+  tbl[key] = fn(original)
+  local ok, err = pcall(body)
+  tbl[key] = original
+  if not ok then
+    error(err, 0)
+  end
+end
+
+--- A plugin with a local edit to its main file and an upstream commit that changes another file
+--- and adds a new one.
+local function edited_behind(name)
+  local repo, dir, file = installed(name)
+  local before = Git.head_commit(dir)
+  repo.commit("lua/" .. name .. "/other.lua", "return 'other'\n")
+  local target = repo.commit("lua/" .. name .. "/new.lua", "return 'new'\n")
+  Fs.write_file(file, "return 'edit'\n")
+  return dir, file, before, target
+end
+
+--- After an interrupted forced update: held back, then a second forced update finishes the job.
+local function assert_recovers(dir, before, target, name)
+  local plugin = Config.plugins[name]
+  T.assert_eq(Git.head_commit(dir), before, "HEAD didn't move")
+  T.assert_eq(Git.incomplete_reason(plugin), Git.DISCARD_INCOMPLETE, "held back")
+  local res = clutch.update()
+  T.assert_eq(#res.failed, 1, "an update without force doesn't finish it: " .. Util.inspect(res))
+  T.assert_eq(Git.incomplete_reason(plugin), Git.DISCARD_INCOMPLETE, "still held back")
+  res = clutch.update({ force = true })
+  T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
+  T.assert_eq(Git.head_commit(dir), target)
+  T.assert_eq(Util.trim(TestGit.run(dir, { "status", "--porcelain", "--untracked-files=all" })), "")
+  T.assert_eq(Git.incomplete_reason(plugin), nil, "no longer held back")
+  T.assert_true(not Fs.exists(Util.join(dir, ".git", Git.DISCARD_RECORD)), "record removed")
+  -- The edit is still in the discard ref's history.
+  local kept = false
+  for sha in TestGit.run(dir, { "log", "-g", "--format=%H", Git.DISCARDED_REF }):gmatch("%x+") do
+    local ok, content = pcall(TestGit.run, dir, { "show", sha .. ":lua/" .. name .. "/init.lua" })
+    kept = kept or (ok and content == "return 'edit'")
+  end
+  T.assert_true(kept, "edit kept in " .. Git.DISCARDED_REF)
+end
+
+T.test("a forced update changes nothing while the repo's index is locked", function()
+  local dir, file, before, target = edited_behind("il")
+  local lock = Util.join(dir, ".git", "index.lock")
+  Fs.write_file(lock, "someone else's\n")
+  local res = clutch.update({ force = true })
+  T.assert_eq(#res.failed, 1, Util.inspect(res))
+  T.assert_true(res.failed[1].error:find("index.lock", 1, true), res.failed[1].error)
+  T.assert_eq(Fs.read_file(lock), "someone else's\n", "the lock is left alone")
+  T.assert_eq(Fs.read_file(file), "return 'edit'\n", "tracked edit kept")
+  T.assert_true(not Fs.exists(Util.join(dir, "lua", "il", "new.lua")), "no target file written")
+  T.assert_eq(Git.head_commit(dir), before)
+  T.assert_eq(Git.incomplete_reason(Config.plugins.il), nil, "not held back: nothing changed")
+  os.remove(lock)
+  T.assert_eq(Util.trim(TestGit.run(dir, { "status", "--porcelain" })), "M lua/il/init.lua", "index unchanged")
+  res = clutch.update({ force = true })
+  T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
+  T.assert_eq(Git.head_commit(dir), target)
+end)
+
+T.test("a forced update that can't publish its index is held back and finished by the next one", function()
+  local dir, _, before, target = edited_behind("ip")
+  local private_index = Util.join(dir, ".git", Git.DISCARD_DIR, "index")
+  patched(os, "rename", function(rename)
+    return function(from, to)
+      if from == private_index then
+        return nil, "injected failure"
+      end
+      return rename(from, to)
+    end
+  end, function()
+    local res = clutch.update({ force = true })
+    T.assert_eq(#res.failed, 1, Util.inspect(res))
+    T.assert_true(res.failed[1].error:find("injected failure", 1, true), res.failed[1].error)
+  end)
+  T.assert_eq(Fs.read_file(Util.join(dir, "lua", "ip", "new.lua")), "return 'new'\n", "files were at the target")
+  T.assert_true(not Fs.exists(Util.join(dir, ".git", "index.lock")), "index lock released")
+  assert_recovers(dir, before, target, "ip")
+end)
+
+T.test("a forced update stopped during its checkout is held back and finished by the next one", function()
+  local dir, _, before, target = edited_behind("ic")
+  patched(Git, "exec", function(exec)
+    return function(args, opts)
+      local env = opts and opts.env
+      if args[1] == "checkout" and env and env.GIT_DIR then
+        -- The files change, but the run stops before git writes the index.
+        local saved = Fs.read_file(env.GIT_INDEX_FILE)
+        exec(args, opts)
+        Fs.write_file(env.GIT_INDEX_FILE, saved)
+        return { ok = false, code = 137, stdout = "", stderr = "killed" }
+      end
+      return exec(args, opts)
+    end
+  end, function()
+    local res = clutch.update({ force = true })
+    T.assert_eq(#res.failed, 1, Util.inspect(res))
+  end)
+  T.assert_eq(Fs.read_file(Util.join(dir, "lua", "ic", "new.lua")), "return 'new'\n", "files were at the target")
+  assert_recovers(dir, before, target, "ic")
+end)
+
+T.test("a forced update whose own checkout fails after the discard is held back and finished", function()
+  local dir, _, before, target = edited_behind("ir")
+  patched(Git, "exec", function(exec)
+    return function(args, opts)
+      if args[1] == "checkout" and not (opts and opts.env and opts.env.GIT_DIR) then
+        return { ok = false, code = 128, stdout = "", stderr = "fatal: Unable to create index.lock" }
+      end
+      return exec(args, opts)
+    end
+  end, function()
+    local res = clutch.update({ force = true })
+    T.assert_eq(#res.failed, 1, Util.inspect(res))
+  end)
+  assert_recovers(dir, before, target, "ir")
+end)
+
 T.finish()
