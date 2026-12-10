@@ -129,7 +129,7 @@ release are now ownership-aware; see 14.
 
 ## 5. The lockfile records each plugin's URL
 
-**Status:** Active (2026-12-09) · c97d79c
+**Status:** Revisited (2026-12-10) · c97d79c, ea57c1e
 
 **Goal:** A locked commit is never checked out from a different repository than the one it was
 locked from.
@@ -139,6 +139,11 @@ old commit there). **Commit plus URL.**
 
 **Decision:** Entries record `url`. Install ignores a locked commit whose URL differs from the
 spec, and verify reports the mismatch.
+
+Revisited 2026-12-10: rewriting the lockfile keeps the entry of a configured remote plugin that
+isn't installed (its clone failed, or its directory was removed), so a retry still installs the
+locked commit instead of whatever the remote has now. Only plugins removed from the spec (and not
+disabled or ignored) lose their entries.
 
 **Trade-offs:** Restore compares commits only; a lockfile from a fork with an unknown commit fails
 as "Locked commit not found" rather than explaining the URL mismatch.
@@ -272,7 +277,7 @@ automatically if users hit the second trade-off.
 
 ## 11. Build tracking is per machine, and unbuilt plugins are held back
 
-**Status:** Active (2026-12-09) · c4548b5, 735f232, 000772a
+**Status:** Revisited (2026-12-10) · c4548b5, 735f232, 000772a, a8baeb3, d2ddd76
 
 **Goal:** Know which commit each plugin's build last ran for, and never load a plugin whose build
 hasn't succeeded for its current commit.
@@ -289,6 +294,13 @@ or for a different commit or fingerprint. At load, the current commit is read fr
 without starting git. Plugins loaded from `dir`/`dev`, symlinks, and clutch.rex itself are never
 held back. Existing installs with no record are adopted as built at their current commit.
 `cmd=build` builds only what needs it (`force=true` for everything); sync builds what needs it.
+
+Revisited 2026-12-10: adoption must never pick up a checkout clutch.rex itself just made. Install
+now writes a `pending` record (needs a build: "the build has not run yet") before moving a new
+checkout into place, so a run that dies between the move and the build leaves the plugin held
+back. Update and restore change checkouts that already have a record for the old commit, so a
+missed build there already holds the plugin back. An update whose build fails is still reported
+as an update (and as a failure), so the run reloads and the hold-back takes effect.
 
 **Trade-offs:**
 - A plugin that depends on a held-back plugin still loads without it (as with `cond = false`).
@@ -442,3 +454,99 @@ plugins. That was already the case; restricting it is a separate decision.
 
 **Revisit if:** Users want metadata dependencies to need confirmation before they are installed,
 or to be limited to remote URLs.
+
+## 17. A symlink in the plugin root is a local plugin
+
+**Status:** Active (2026-12-10) · b95e4bb
+
+**Goal:** Let users point a plugin at their own checkout by symlinking it into the plugin root,
+without clutch.rex changing that checkout.
+
+**What we found:** `update_state` recorded such a plugin as a symlink but classified it as
+managed, so update followed the link, pointed the external checkout's `origin` at the spec URL,
+and moved its HEAD. Build tracking already exempted symlinks.
+
+**Options considered:** Check `is_symlink` in every operation. Refuse symlinks. **Classify them
+as local (`is_local`), like `dir` and `dev`.**
+
+**Decision:** As in the last option. They load, but update, restore, check, origin sync, clean,
+the lockfile, verify, health's git checks, and build tracking skip them.
+
+**Trade-offs:** A symlink can't be used to have clutch.rex manage a checkout stored elsewhere;
+use the plugin root (or `root`) for that.
+
+**Revisit if:** Users want managed checkouts outside the plugin root.
+
+## 18. `check` fetches into a private ref namespace
+
+**Status:** Active (2026-12-10) · d2ddd76
+
+**Goal:** Check for Updates changes nothing an operation relies on. It runs without the operation
+lock, so it must not race an update or leave state a later lockfile write misreads.
+
+**What we found:** Check called `sync_origin` and fetched `origin`. For a spec moved to a fork,
+that pointed `origin` at the fork while HEAD stayed put; the next lockfile write then recorded the
+old commit with the fork's URL.
+
+**Options considered:**
+- `git ls-remote`. Rejected: no objects, so "N commits behind" can't be counted, and tag peeling
+  and semver matching need more code.
+- Take the operation lock. Rejected: check would then fail whenever a sync runs.
+- **Fetch the spec URL by URL into `refs/clutch/check/{heads,tags}/*` (`--no-tags --prune`) and
+  resolve the target there.**
+
+**Decision:** As in the last option. With no `branch` in the spec, the default branch is still
+read from the local `origin/HEAD`, which is what update would use. An explicit `branch` missing
+on the remote is an error (for update too), not a fallback to HEAD.
+
+**Trade-offs:** The namespace keeps fetched objects alive in each plugin repo until the next check
+prunes it. Fetching a different URL into a partial clone downloads full blobs for new commits.
+
+**Revisit if:** git offers a cheap way to count commits from `ls-remote` results, or the extra
+refs cause trouble.
+
+## 19. `force=true` discards tracked edits, never untracked files
+
+**Status:** Active (2026-12-10) · d2ddd76
+
+**Goal:** `force=true` on update, restore, and sync does what the README says: discard local
+changes. Previously it only skipped the dirty-tree check, so a conflicting edit still failed the
+checkout and a restore at the locked commit kept the edits.
+
+**Options considered:**
+- `git checkout --force`. Rejected: it also overwrites untracked files in the way.
+- **`git reset --hard HEAD` when the tree is dirty, then a normal checkout.**
+
+**Decision:** As in the last option, also when the checkout is already at the target or locked
+commit (reported as updated/restored with "discarded local changes"). Untracked files are never
+removed or overwritten; one where the new commit has a file fails that plugin's update. Staging
+checkouts use a separate `fresh` flag. clutch.rex's own checkout is unaffected (see 8).
+
+**Trade-offs:** When an untracked file blocks the checkout, the tracked edits are already gone and
+the plugin stays at its old commit.
+
+**Revisit if:** Users lose work to this, e.g. want edits stashed instead of discarded.
+
+## 20. A config reload with errors fails the run
+
+**Status:** Active (2026-12-10) · 3705a45
+
+**Goal:** A background run reports whether its config reload worked, not only that it asked.
+
+**What we found:** `server.config_reload` succeeds even when the config fails to load (the server
+keeps the last good config) and reports the problem in `diagnostics`. Script.reload treated any
+answer as success, and `jobs/last.json` recorded only the intent to reload. The scratch-server test
+had been passing against a config that couldn't `require("clutch")`.
+
+**Decision:** A diagnostic with severity `error` fails the reload; other severities are warnings.
+A failed reload makes the script exit 1 and sets `ok = false`, `reloaded = false`, and
+`reload_error` in `jobs/last.json`, which **Plugins: Last Background Run** shows. The status file
+is rewritten after the reload only while its `id` is still this run's, since the reload can start
+another background run that takes the file over.
+
+**Trade-offs:** A config error unrelated to plugins (say, a typo elsewhere in `init.lua`) now fails
+the run that triggered the reload. If the reload starts another run, this run's reload outcome is
+only in its own output and log.
+
+**Revisit if:** Rex gives scripts a way to tell plugin-caused diagnostics from others, or a
+notification call to report reload failures directly.

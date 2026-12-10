@@ -222,13 +222,13 @@ rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=self-update
 | --- | --- |
 | `cmd=` | `sync`, `install`, `update`, `self-update`, `clean`, `restore`, `build`, `check`, `status`, `verify`, or `health` |
 | `plugin=NAME` | Only these plugins (comma-separated). `build` builds the plugins you name even if they don't need it |
-| `force=true` | `update`, `restore`, `sync`: discard local changes in plugin checkouts. `build`: rebuild every plugin, not only those that need it |
+| `force=true` | `update`, `restore`, `sync`: discard uncommitted changes to tracked files in plugin checkouts (as `git reset --hard`), even when the checkout is already at its target commit. Untracked files are never removed or overwritten: an untracked file where the new commit has a file still fails that plugin's update (after its tracked edits were discarded). Doesn't apply to clutch.rex itself. `build`: rebuild every plugin, not only those that need it |
 | `dry_run=true` | `clean`: list what would be removed |
 | `json=true` | Print the result as JSON |
 | `reload=false` | Don't reload the Rex config after a change |
 | `config=PATH` | The Rex config file to read plugin specs from. Default: `$REX_CONFIG`, else `~/.config/rex/init.lua` |
 
-The script reads your plugin specs by running your Rex config file: when the config calls `require("clutch").setup()`, clutch.rex reads the spec and options from that call and stops the config there, before any plugin loads. Specs and options therefore match what Rex loads, including `root`, `lockfile`, and spec functions. The script exits with status 1 when an operation fails (2 for a usage error), and runs `rex config reload` against the server it is connected to when plugins changed.
+The script reads your plugin specs by running your Rex config file: when the config calls `require("clutch").setup()`, clutch.rex reads the spec and options from that call and stops the config there, before any plugin loads. Specs and options therefore match what Rex loads, including `root`, `lockfile`, and spec functions. The script exits with status 1 when an operation fails (2 for a usage error), and runs `rex config reload` against the server it is connected to when plugins changed. A reload whose diagnostics include an error (the config failed to load, and Rex kept the previous one) counts as a failure: the script prints the diagnostic, exits with status 1, and **Plugins: Last Background Run** shows it.
 
 ## Time limits
 
@@ -242,9 +242,10 @@ Cloning and updating plugins over the network, and running their `build` steps, 
 
 ## Keeping plugins up to date
 
-- **Plugins: Check for Updates** shows what would change without touching anything.
-- **Plugins: Update** fetches and checks out new commits for plugins that aren't pinned, then rewrites the lockfile.
-- Commit `clutch-lock.json` with your Rex config. On another machine, **Plugins: Restore from Lockfile** checks out exactly those commits.
+- **Plugins: Check for Updates** shows what would change without touching anything. It fetches each plugin's spec URL into a private ref namespace (`refs/clutch/check/*`), so it never changes `origin`, its remote-tracking branches, tags, or the checkout, even when the spec now points at a fork. A `branch` that doesn't exist on the remote is reported as an error.
+- **Plugins: Update** fetches and checks out new commits for plugins that aren't pinned, then rewrites the lockfile. When a spec's URL changed, update points `origin` at the new URL first. If a plugin's `build` fails after its checkout moved, the run reports both the update and the failure, exits with status 1, and still reloads the config, so the plugin is held back until it builds.
+- Commit `clutch-lock.json` with your Rex config. On another machine, **Plugins: Restore from Lockfile** installs missing plugins and checks out exactly those commits, checking signatures first where `verify_signature` is on. A lockfile entry is kept while its plugin is configured but not installed (say, its clone failed), so a retry still gets the locked commit.
+- A symlink in the plugin root named after a configured plugin is treated like a `dir` plugin: clutch.rex loads it but never updates, restores, checks, cleans, locks, or tracks builds for the checkout it points to.
 - clutch.rex updates itself along with your plugins. See below.
 
 ### Updating clutch.rex
@@ -296,7 +297,7 @@ Exceptions:
 
 - Plugins from a local directory (`dir`, `dev`) and symlinks in the plugin root are never held back. clutch.rex doesn't manage their checkouts, so their builds are up to you.
 - clutch.rex itself has no `build` and is never held back.
-- A plugin with no build record at all, such as one installed before clutch.rex tracked builds, counts as built at the commit it is on. The next operation (sync, install, update, restore, clean, or build) records that commit, and from then on the rules above apply.
+- A plugin with no build record at all, such as one installed before clutch.rex tracked builds, counts as built at the commit it is on. The next operation (sync, install, update, restore, clean, or build) records that commit, and from then on the rules above apply. An install records a new plugin as not yet built before moving its checkout into place, so an install interrupted before the build leaves the plugin held back rather than counted as built.
 
 ## Shell hooks
 
@@ -384,12 +385,16 @@ rex config check tests/self_update_swap_spec.lua
 rex config check tests/build_spec.lua
 rex config check tests/build_load_spec.lua
 rex config check tests/trust_spec.lua
+rex config check tests/restore_spec.lua
+rex config check tests/update_spec.lua
+rex config check tests/state_spec.lua
+rex config check tests/script_reload_spec.lua
 
 # Standalone LuaJIT / Lua
 for t in tests/*_spec.lua; do luajit "$t" && lua5.4 "$t" || break; done
 ```
 
-`tests/bootstrap_spec.lua` runs the Quick start bootstrap from this README against a local copy of your working tree, under a temporary `HOME`, both with `rex config check` and with plain Lua. The top of that file lists its options. `tests/script_spec.lua` tests `bin/clutch.lua`; under plain Lua it also starts a scratch Rex server (temporary socket and directories) and runs the script with `rex do` against it. `tests/self_update_spec.lua`, `tests/self_update_pin_spec.lua`, and `tests/self_update_swap_spec.lua` cover clutch.rex updating itself, using a fake clutch.rex checkout in a temporary plugin root. `tests/trust_spec.lua` covers what plugin metadata may change, `strict_lockfile` on `require()`, the shell hook loaders (running them in whichever of zsh, bash, and fish are installed), and the operation lock.
+`tests/bootstrap_spec.lua` runs the Quick start bootstrap from this README against a local copy of your working tree, under a temporary `HOME`, both with `rex config check` and with plain Lua. The top of that file lists its options. `tests/script_spec.lua` tests `bin/clutch.lua`; under plain Lua it also starts a scratch Rex server (temporary socket and directories) and runs the script with `rex do` against it; `tests/script_reload_spec.lua` does the same with a config that breaks on reload. `tests/self_update_spec.lua`, `tests/self_update_pin_spec.lua`, and `tests/self_update_swap_spec.lua` cover clutch.rex updating itself, using a fake clutch.rex checkout in a temporary plugin root. `tests/trust_spec.lua` covers what plugin metadata may change, `strict_lockfile` on `require()`, the shell hook loaders (running them in whichever of zsh, bash, and fish are installed), and the operation lock.
 
 ## Example plugins
 
