@@ -60,15 +60,74 @@ function M.find_mod_file(dir, modname)
   return nil
 end
 
----@type boolean set once `M.startup` has run, i.e. the config load that verified plugins is over
-M._started = false
+---@type function? the main chunk of the config file that ran `M.startup`
+M._config_chunk = nil
+
+--- Remember the config file's main chunk: the outermost file chunk on the call stack. Rex runs
+--- the config file as a chunk and stops its load after five seconds; actions, keys, and events run
+--- later, from Rex's own loop, with that chunk no longer on the stack. A `rex do` script or a
+--- callback that calls setup records nothing, so all its reads count as after the config load.
+function M.record_config_chunk()
+  local found
+  local level = 2
+  while true do
+    local info = debug.getinfo(level, "Sf")
+    if not info then
+      break
+    end
+    local src = type(info.source) == "string" and info.source:gsub("^@", "") or ""
+    if info.what == "main" and src:find("%.lua$") then
+      found = info.func
+    end
+    level = level + 1
+  end
+  M._config_chunk = found
+end
+
+--- Whether the config load is still running: the config file's main chunk is on the call stack,
+--- so this call happens synchronously inside it (setup, eager loading, or the rest of the
+--- config after setup). False inside a coroutine, which has its own stack.
+---@return boolean
+function M.in_config_load()
+  local chunk = M._config_chunk
+  if not chunk then
+    return false
+  end
+  local level = 2
+  while true do
+    local info = debug.getinfo(level, "f")
+    if not info then
+      return false
+    end
+    if info.func == chunk then
+      return true
+    end
+    level = level + 1
+  end
+end
 
 ---@return boolean
 local function strict_enabled()
   return Config.options.security ~= nil and Config.options.security.strict_lockfile == true
 end
 
---- Verify lockfile integrity before loading when `security.strict_lockfile = true`. On success,
+--- The commit checked out in `dir`: read from `.git` without a process, or from git when the
+--- ref layout is one `Git.head_commit` doesn't read.
+---@param dir string
+---@return string?
+local function head_of(dir)
+  local Git = require("clutch.manage.git")
+  local head = Git.head_commit(dir)
+  if head == nil then
+    local res = Git.exec({ "rev-parse", "--verify", "-q", "HEAD" }, { cwd = dir, timeout = 5 })
+    head = res and res.ok and Util.trim(res.stdout) or nil
+  end
+  return head
+end
+
+--- Verify lockfile integrity before loading when `security.strict_lockfile = true`: HEAD is the
+--- locked commit, no tracked file is modified, and no untracked or ignored `.lua` file (which a
+--- module root, `plugin/`, could reach) is in the checkout. Two git processes. On success,
 --- records the verified commit in `plugin._.lock_verified` for `check_module_read`.
 ---@param plugin table
 ---@return boolean ok
@@ -86,22 +145,33 @@ local function check_strict_lockfile_uncached(plugin)
   if not locked or not Git.is_full_sha(locked.commit) then
     return false, "strict_lockfile: plugin `" .. plugin.name .. "` has no valid locked commit in clutch-lock.json"
   end
-  local info = Git.info(plugin.dir)
-  if not info or not info.commit then
+  local head = Git.is_repo(plugin.dir) and head_of(plugin.dir) or nil
+  if not head then
     return false, "strict_lockfile: plugin `" .. plugin.name .. "` is not a valid git repository"
   end
-  if info.commit ~= locked.commit then
+  if head ~= locked.commit then
     return false,
-      "strict_lockfile: plugin `" .. plugin.name .. "` HEAD (" .. info.commit:sub(1, 7) .. ") does not match lockfile (" .. locked.commit:sub(1, 7) .. ")"
+      "strict_lockfile: plugin `" .. plugin.name .. "` HEAD (" .. head:sub(1, 7) .. ") does not match lockfile (" .. locked.commit:sub(1, 7) .. ")"
   end
   -- `git status` failing says nothing about the working tree: refuse rather than call it clean.
-  if info.dirty == nil then
+  local tracked = Git.exec({ "status", "--porcelain", "--untracked-files=no" }, { cwd = plugin.dir, timeout = 5 })
+  if not tracked or not tracked.ok then
     return false, "strict_lockfile: could not check the working tree of plugin `" .. plugin.name .. "`"
   end
-  if info.dirty then
+  if Util.trim(tracked.stdout) ~= "" then
     return false, "strict_lockfile: plugin `" .. plugin.name .. "` has uncommitted modifications"
   end
-  plugin._.lock_verified = info.commit
+  local lua = Git.exec(
+    { "status", "--porcelain", "--untracked-files=all", "--ignored", "--", ":(glob,icase)**/*.lua" },
+    { cwd = plugin.dir, timeout = 5 }
+  )
+  if not lua or not lua.ok then
+    return false, "strict_lockfile: could not check the working tree of plugin `" .. plugin.name .. "`"
+  end
+  if Util.trim(lua.stdout) ~= "" then
+    return false, "strict_lockfile: plugin `" .. plugin.name .. "` has Lua files that are not in the locked commit"
+  end
+  plugin._.lock_verified = head
   return true, nil
 end
 
@@ -134,12 +204,13 @@ local function check_strict_lockfile(plugin)
   return ok, err
 end
 
---- Under `strict_lockfile`, check a module file that an active (loaded or loading) plugin is about
---- to read for the first time: its checkout may have changed since `check_strict_lockfile`.
---- HEAD is compared with the verified commit on every such read (read from `.git`, no process).
---- Once the config load is over, git also checks that one file: it must be tracked and match
---- HEAD (not modified, untracked, or ignored). Reads during the config load that verified the
---- plugin skip that git call. See docs/decisions.md.
+--- Under `strict_lockfile`, check a module file that a plugin is about to read for the first time
+--- (a module from `require()`, or a `plugin/*.lua` file): its checkout may have changed since
+--- `check_strict_lockfile`. HEAD is compared with the verified commit on every such read (read
+--- from `.git`, no process). Outside the config load (`M.in_config_load`), git also checks that
+--- one file: it must be in the index at that path and unmodified, so a modified, untracked, or
+--- ignored file, or one reached through an untracked directory link, is refused. Reads during the
+--- config load skip that git call. See docs/decisions.md.
 ---@param plugin table
 ---@param file string
 ---@return boolean ok
@@ -158,13 +229,7 @@ local function check_module_read(plugin, file)
     end
   end
   local verified = plugin._.lock_verified
-  local Git = require("clutch.manage.git")
-  local head = Git.head_commit(plugin.dir)
-  if head == nil then
-    -- A ref layout `head_commit` doesn't read: ask git.
-    local res = Git.exec({ "rev-parse", "--verify", "-q", "HEAD" }, { cwd = plugin.dir, timeout = 5 })
-    head = res and res.ok and Util.trim(res.stdout) or nil
-  end
+  local head = head_of(plugin.dir)
   if head ~= verified then
     return reject(
       plugin,
@@ -175,20 +240,24 @@ local function check_module_read(plugin, file)
       )
     )
   end
-  if M._started and not M._loading[plugin.name] then
+  if not M.in_config_load() then
     local prefix = plugin.dir .. "/"
     if file:sub(1, #prefix) ~= prefix then
       return reject(plugin, "strict_lockfile: " .. file .. " is outside plugin `" .. plugin.name .. "`")
     end
     local rel = file:sub(#prefix + 1)
+    -- `-c` lists the index entry (`H`; `-v` tags assume-unchanged ones `h`, which `-m` would
+    -- not compare, and skip-worktree ones `S`), `-m` adds a `C` line if the file differs from
+    -- it. Nothing at all: not in the index.
+    local Git = require("clutch.manage.git")
     local res = Git.exec(
-      { "status", "--porcelain", "--untracked-files=all", "--ignored", "--", ":(literal)" .. rel },
+      { "ls-files", "-z", "-v", "-c", "-m", "--", ":(literal)" .. rel },
       { cwd = plugin.dir, timeout = 5 }
     )
     if not res or not res.ok then
       return reject(plugin, "strict_lockfile: could not check " .. rel .. " in plugin `" .. plugin.name .. "`")
     end
-    if Util.trim(res.stdout) ~= "" then
+    if res.stdout ~= "H " .. rel .. "\0" then
       return reject(plugin, "strict_lockfile: " .. rel .. " in plugin `" .. plugin.name .. "` differs from the locked commit")
     end
   end
@@ -237,7 +306,11 @@ function M.package_loader(modname)
       local file = M.find_mod_file(plugin.dir, modname)
       if file then
         -- The same integrity check as `M.load`: require() must not run what loading refuses.
+        -- Then the module itself, like every module read after it.
         local ok_lock, lock_err = check_strict_lockfile(plugin)
+        if ok_lock then
+          ok_lock, lock_err = check_module_read(plugin, file)
+        end
         if not ok_lock then
           return "\n\t[clutch] " .. lock_err
         end
@@ -372,6 +445,10 @@ local function source_plugin_dir(plugin)
     return
   end
   for _, file in ipairs(Fs.list_files(plugin_dir, "*.lua")) do
+    -- A rejection marks the plugin; its error is already recorded and logged.
+    if not check_module_read(plugin, file) then
+      return
+    end
     Util.try(function()
       local chunk, err = loadfile(file)
       if not chunk then
@@ -564,6 +641,7 @@ end
 
 --- Run startup sequence: init hooks -> lazy triggers -> eager plugins in priority order.
 function M.startup()
+  M.record_config_chunk()
   M.install_package_loader()
   M.hold_back_unbuilt()
 
@@ -600,8 +678,6 @@ function M.startup()
       M.load(plugin, { start = "start" })
     end
   end
-
-  M._started = true
 end
 
 --- Deactivate a plugin and clear its loaded Lua modules from `package.loaded`.
@@ -659,7 +735,7 @@ function M.reload(plugin)
 end
 
 function M.reset()
-  M._started = false
+  M._config_chunk = nil
   M._loading = {}
   M._mod_owners = {}
   M._roots = {}
