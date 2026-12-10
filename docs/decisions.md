@@ -1093,7 +1093,22 @@ LuaJIT, and Lua 5.4.
   recovery (each removal and the rename back), clean, and promote's removal of an old install
   marker. A former owner that paused between publishing loaders and pruning would otherwise
   delete snapshots a new owner's loaders source.
-- Re-entrancy within one Lua state is kept (`sync` holds the lock across install, clean, update).
+- Re-entrancy is kept (`sync` holds the lock across install, clean, update), but it belongs to
+  the `with_lock` call that took the lock, not to the Lua state (fourth review). Rex stops an
+  action at 30 seconds without unwinding its Lua stack, so `with_lock` never released; the
+  state kept a positive depth and a dead helper, and every later action in it re-entered that
+  hold and failed with "lost the operation lock" until the config was reloaded. Now a hold
+  records the function `with_lock` runs the operation in, and code re-enters the hold only
+  while that function is on its stack (the same stack walk as decision 24's config-load test).
+  The next independent acquisition finds a hold that isn't on its stack: if its helper still
+  runs and still holds the lock, that operation is still going (another coroutine) and the
+  caller gets "busy"; otherwise the hold is retired (its helper closed) and the lock is taken
+  anew. A retired hold's function is remembered, so an interrupted operation that resumes is
+  fenced: its `ensure()` and any nested acquisition raise "lost the operation lock". A bare
+  `Oplock.acquire()` (tests) isn't tied to a call and is re-entered by anything in the state
+  until `release()`. `tests/action_timeout_spec.lua` checks this with a real action on a scratch
+  server; it takes about 30 seconds, so it runs only under LuaJIT (the code under test runs in
+  the server's GopherLua either way).
 - The staging sweep removes the directory lock of earlier versions (`.lock`, `.lock-new-*`,
   `.lock-dead-*`, `.lock-stale-*`), which nothing uses any more.
 

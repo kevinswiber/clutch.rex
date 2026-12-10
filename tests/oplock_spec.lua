@@ -291,4 +291,86 @@ T.test("promote fences removing the old install marker (review 4)", function()
   B.release()
 end)
 
+-- Rex can stop an action without unwinding its Lua stack, so with_lock never releases. Staged
+-- here with a coroutine that yields inside with_lock and is resumed only later; its helper is
+-- killed, as Rex kills what a stopped action started. GopherLua can't yield across with_lock's
+-- pcall, so under Rex this runs only in tests/action_timeout_spec.lua, with a real action on a
+-- scratch server.
+local test_interrupted = type(rex) == "table" and function(name)
+  io.stderr:write("  SKIP  " .. name .. ": GopherLua can't yield across pcall (see tests/action_timeout_spec.lua)\n")
+end or T.test
+test_interrupted("a with_lock call that never returned doesn't poison the next one (review 4)", function()
+  local _, lock = lock_setup("interrupted")
+  local after
+  local co = coroutine.create(function()
+    return Oplock.with_lock(function()
+      coroutine.yield("holding")
+      after = "resumed"
+      Oplock.ensure()
+      after = "changed something"
+    end, function(err)
+      return "busy: " .. err
+    end)
+  end)
+  local ok, state = coroutine.resume(co)
+  assert_true(ok and state == "holding", tostring(state))
+  kill_holder(lock)
+  -- The next operation, from another invocation, takes the lock anew.
+  local res = Oplock.with_lock(function()
+    assert_true(Oplock.ensure(), "the new hold is ours")
+    return "acquired"
+  end, function(err)
+    return "busy: " .. err
+  end)
+  assert_eq(res, "acquired")
+  assert_eq(Oplock.held(), false, "and released it")
+  -- The interrupted operation resumes while yet another operation holds the lock: it stops.
+  local B = other_process()
+  assert_true(B.acquire())
+  local rok, rerr = coroutine.resume(co)
+  assert_true(not rok and tostring(rerr):find(Oplock.LOST, 1, true), tostring(rerr))
+  assert_eq(after, "resumed", "it stopped at its fence")
+  assert_true(B.ensure(), "B's lock is untouched")
+  B.release()
+  -- Even with the lock free, a resumed retired operation can't re-enter or start a nested one.
+  local co2 = coroutine.create(function()
+    return Oplock.with_lock(function()
+      coroutine.yield()
+      return Oplock.with_lock(function()
+        return "nested"
+      end, function(err)
+        return "busy: " .. err
+      end)
+    end, function(err)
+      return "busy: " .. err
+    end)
+  end)
+  assert_true(coroutine.resume(co2))
+  kill_holder(lock)
+  assert_eq(Oplock.with_lock(function()
+    return "again"
+  end, function(err)
+    return err
+  end), "again")
+  rok, rerr = coroutine.resume(co2)
+  assert_true(not rok and tostring(rerr):find(Oplock.LOST, 1, true), tostring(rerr))
+end)
+
+T.test("re-entry belongs to the with_lock call: nested operations still re-enter", function()
+  lock_setup("nested")
+  local depth_ok = Oplock.with_lock(function()
+    return Oplock.with_lock(function()
+      return Oplock.ensure() == true and Oplock.held() == false
+    end, function()
+      return false
+    end)
+  end, function()
+    return false
+  end)
+  assert_true(depth_ok, "a nested with_lock re-enters the outer hold")
+  local C = other_process()
+  assert_true(C.acquire(), "and everything was released")
+  C.release()
+end)
+
 T.finish()
