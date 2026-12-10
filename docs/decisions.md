@@ -126,7 +126,7 @@ queued operations instead of refusals.
 **Revisited (2026-12-10):** a lock whose owner died before writing `started` never expired, and
 two processes taking over the same stale lock could delete each other's fresh one. Takeover and
 release are now ownership-aware; see 14 and 22. A live owner writes a heartbeat, so an operation
-that runs longer than the stale threshold is no longer taken over (22). Since 28 the lock is an
+that runs longer than the stale threshold is no longer taken over (22). Since 25 the lock is an
 OS file lock held for the operation's lifetime: it never goes stale and is never taken over, so
 the stale-lock trade-off above no longer applies.
 

@@ -751,7 +751,7 @@ function M.discard_changes(dir, commit)
   if not res or not res.ok then
     return fail(exec_error(res, rerr, "git update-ref"))
   end
-  out, err = run({ "checkout", "--quiet", "--no-overwrite-ignore", "--detach", target })
+  out, err = run({ "checkout", "--quiet", "--no-overwrite-ignore", "--no-recurse-submodules", "--detach", target })
   if not out then
     return fail("Local files are in the way (nothing changed; move them and retry): " .. tostring(err))
   end
