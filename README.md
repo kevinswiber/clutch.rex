@@ -136,7 +136,7 @@ return {
 | `branch` / `tag` / `commit` | string | Track a branch, or check out a tag or commit |
 | `version` | string | Semver range over the repo's tags, e.g. `"^1.0"` or `"*"` |
 | `pin` | boolean | Never update |
-| `submodules` | boolean | Clone submodules and set them up after every update or restore (default true). If that fails after the checkout moved, the run reports the plugin as both changed and failed, and the next update or restore finishes the submodules |
+| `submodules` | boolean | Clone submodules and set them up after every update or restore (default true). If that fails after the checkout moved (or the run stops before it gets there), the run reports the plugin as both changed and failed, the plugin isn't loaded or built until its submodules are set up, and the next update or restore finishes them and then runs its `build` |
 | `build` | string, list, or function | Runs after install and update: a shell command, an argv list, or a Lua function. The plugin doesn't load until its build has succeeded for the commit it's on (see [Build steps](#build-steps)) |
 | `actions` | list or function | Rex actions to register (Command Palette and `rex do`) |
 | `keys` | list or function | Key bindings: `{ "cmd+shift+t", "action_name", args = {...} }` |
@@ -292,6 +292,8 @@ rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=build
 ```
 
 `cmd=build` (and **Plugins: Build**) only builds plugins that need it; add `force=true` to rebuild all of them, or `plugin=NAME` to build one. **Plugins: Sync** builds whatever still needs it after installing and updating. With `install.missing = true`, the config load starts that build in the background for you.
+
+A plugin whose submodules aren't set up for its checkout (an update or restore moved it and then failed to set them up, or stopped before it got that far) is held back the same way, with or without a `build`, and its build doesn't run: not from **Plugins: Build**, nor in **Plugins: Sync**'s final build step. **Plugins: Update** or **Plugins: Restore** sets the submodules up and then builds the plugin.
 
 Exceptions:
 

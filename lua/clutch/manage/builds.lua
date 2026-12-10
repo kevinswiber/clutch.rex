@@ -286,17 +286,23 @@ function M.adopt()
   end
 end
 
---- At config load: mark every plugin that needs a build with `plugin._.needs_build = reason`,
---- so the loader holds it back. Returns the held-back plugins sorted by name.
+--- At config load: mark every plugin that must not load yet with `plugin._.held_back = reason`,
+--- so the loader holds it back: plugins whose submodules aren't set up for their checkout
+--- (`Git.submodules_incomplete`), and plugins that need a build, which also get
+--- `plugin._.needs_build = reason`. Returns the held-back plugins sorted by name.
 ---@return table[]
 function M.hold_back()
   M.reset()
   local held = {}
   for _, plugin in pairs(Config.plugins) do
-    if plugin.build then
+    if plugin._.installed and not M.exempt(plugin) and Git.submodules_incomplete(plugin) then
+      plugin._.held_back = Git.SUBMODULES_INCOMPLETE
+      held[#held + 1] = plugin
+    elseif plugin.build then
       local reason = M.needs_build(plugin)
       if reason then
         plugin._.needs_build = reason
+        plugin._.held_back = reason
         held[#held + 1] = plugin
       end
     end

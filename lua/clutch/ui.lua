@@ -45,6 +45,8 @@ local function plugin_subtitle(p)
     parts[#parts + 1] = "broken symlink"
   elseif not p.installed then
     parts[#parts + 1] = "not installed"
+  elseif p.submodules_incomplete then
+    parts[#parts + 1] = "submodules not set up" .. (p.held_back and ", not loaded" or "")
   elseif p.needs_build then
     parts[#parts + 1] = "needs build" .. (p.held_back and ", not loaded" or "")
   elseif p.loaded then
@@ -82,7 +84,7 @@ local function plugin_subtitle(p)
 end
 
 local function plugin_icon(p)
-  if p.error or p.needs_build then
+  if p.error or p.needs_build or p.submodules_incomplete then
     return "exclamationmark.triangle"
   elseif not p.installed then
     return "arrow.down.circle"

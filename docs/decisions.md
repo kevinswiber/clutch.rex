@@ -651,7 +651,7 @@ notification call to report reload failures directly.
 
 ## 21. A checkout whose submodules failed stays marked until they are set up
 
-**Status:** Active (2026-12-10)
+**Status:** Revisited (2026-12-10)
 
 **Goal:** An update or restore that moved HEAD and then failed to set up submodules is reported as
 a change, so the run reloads, and a retry finishes the job.
@@ -676,12 +676,34 @@ already at the target but the mark present runs `submodule update` (after the si
 when required) and, on success, reports "submodules set up" and builds the plugin if it needs
 it. The mark is read with a file open, no process.
 
-**Trade-offs:** A plugin whose `.git` is a file (a linked worktree) gets no mark, so a retry
-there doesn't finish its submodules. Until a retry succeeds the plugin loads with missing
-submodules unless its build is held back.
+Revisited 2026-12-10 (external review): Sync reported the submodule failure and then ran the
+same plugin's build in its final build pass, with the mark still there. The build recorded
+success at the new commit, so after a retry set up the submodules, nothing rebuilt; and a plugin
+without a `build` loaded with its submodules missing on the reload the failure triggered. Also,
+the mark was written only before `submodule update`, so a run that died between the checkout and
+that step left no mark, and a mark that couldn't be written was ignored. Now:
+- The mark is a hold-back state of its own. At config load, `Builds.hold_back` holds back every
+  managed plugin with the mark (one file open each), with or without a `build`, and sets
+  `plugin._.held_back`, which the loader, the `require` hook, and lazy triggers check (a plugin
+  that needs a build gets it too, along with `plugin._.needs_build`). Status and health show it.
+- No build runs while the mark is there (`run_build` refuses), so no record can claim the
+  incomplete checkout was built. `cmd=build` reports such a plugin as failed; Sync's build step
+  skips it when install or update already reported it.
+- When a later update or restore sets the submodules up, it always runs the plugin's `build`,
+  whatever the record says: a record from before this change may have been made without them.
+- `Git.checkout` writes the mark before anything changes (before a forced discard, too), unless
+  the plugin sets `submodules = false`, and removes it only when `submodule update` succeeds or
+  there are no submodules, or when git refuses the checkout and the mark is the one it wrote.
+  When the mark can't be written, the checkout doesn't happen and the plugin fails.
 
-**Revisit if:** Plugins with submodules become common enough that a failed submodule step
-should hold the plugin back like a failed build.
+**Trade-offs:** A plugin whose `.git` is a file (a linked worktree) gets no mark, so a retry
+there doesn't finish its submodules and the plugin isn't held back. A run that dies after
+writing the mark holds the plugin back even if HEAD never moved, until an update or restore
+removes it (which then rebuilds the plugin). A pinned plugin that is held back this way is fixed
+by Restore, since Update skips pinned plugins.
+
+**Revisit if:** Users find the extra rebuild after a submodule retry costly, or want a held-back
+plugin's dependents held back too.
 
 ## 22. Lock removal claims the lock's generation first
 

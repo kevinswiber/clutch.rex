@@ -230,7 +230,7 @@ function M.package_loader(modname)
       and not plugin.virtual
       and plugin._.installed
       and plugin._.cond ~= false
-      and not plugin._.needs_build
+      and not plugin._.held_back
       and not plugin._.loaded
       and not M._loading[plugin.name]
     then
@@ -458,8 +458,9 @@ function M.load(plugins, reason, opts)
         Util.log("warn", "Plugin `" .. plugin.name .. "` is not installed (run `clutch_install` or `clutch_sync`).")
       elseif plugin._.cond == false and not (opts and opts.force) then
         -- skipped by cond
-      elseif plugin._.needs_build then
-        -- its build hasn't run for this checkout; `M.startup` warned about it
+      elseif plugin._.held_back then
+        -- its build hasn't run for this checkout, or its submodules aren't set up; `M.startup`
+        -- warned about it
       else
         if check_strict_lockfile(plugin) then
           M._load_one(plugin, reason or { manual = true }, opts)
@@ -525,7 +526,7 @@ function M.get_start_plugins()
     if
       plugin._.installed
       and plugin._.cond ~= false
-      and not plugin._.needs_build
+      and not plugin._.held_back
       and not plugin.lazy
       and not plugin._.loaded
     then
@@ -543,21 +544,18 @@ function M.get_start_plugins()
   return list
 end
 
---- Hold back plugins whose build hasn't succeeded for the commit they're on: they don't load
---- at all this time (no init, actions, keys, or setup). Warns once per plugin.
+--- Hold back plugins whose build hasn't succeeded for the commit they're on, or whose
+--- submodules aren't set up for it: they don't load at all this time (no init, actions, keys,
+--- or setup). Warns once per plugin.
 ---@return table[] held
 function M.hold_back_unbuilt()
   local Builds = require("clutch.manage.builds")
   local held = Builds.hold_back()
   for _, plugin in ipairs(held) do
-    Util.log(
-      "warn",
-      ("Not loading `%s`: %s. Run Plugins: Sync or Plugins: Build, or `%s`."):format(
-        plugin.name,
-        plugin._.needs_build,
-        Builds.build_command()
-      )
-    )
+    local fix = plugin._.needs_build
+        and ("Run Plugins: Sync or Plugins: Build, or `%s`"):format(Builds.build_command())
+      or "Run Plugins: Update or Plugins: Restore to finish setting them up"
+    Util.log("warn", ("Not loading `%s`: %s. %s."):format(plugin.name, plugin._.held_back, fix))
   end
   return held
 end
@@ -578,7 +576,7 @@ function M.startup()
     return a.name < b.name
   end)
   for _, plugin in ipairs(all) do
-    if plugin._.cond ~= false and not plugin._.needs_build and type(plugin.init) == "function" then
+    if plugin._.cond ~= false and not plugin._.held_back and type(plugin.init) == "function" then
       Util.try(function()
         plugin.init(plugin)
       end, {

@@ -132,12 +132,17 @@ end
 
 --- Run `plugin.build` and record the result for the commit it ran at. A pending record goes
 --- first, so a build interrupted halfway leaves the plugin unbuilt even when an older record
---- says this commit was built; when that record can't be saved, the build doesn't run.
+--- says this commit was built; when that record can't be saved, the build doesn't run. Nor does
+--- it run while the plugin's submodules aren't set up (`Git.submodules_incomplete`): the
+--- build would see an incomplete checkout, and its record would let the plugin load.
 ---@param plugin table
 ---@param commit? string the checked-out commit, when the caller knows it
 ---@return boolean ok
 ---@return string? err
 local function run_build(plugin, commit)
+  if Git.submodules_incomplete(plugin) then
+    return false, "Not building: " .. Git.SUBMODULES_INCOMPLETE .. " (run Plugins: Update or Plugins: Restore)"
+  end
   commit = commit or Git.head_commit(plugin.dir)
   local pok, perr = Builds.pending(plugin, commit)
   if not pok then
@@ -383,8 +388,9 @@ local function install_unlocked(opts)
 end
 
 --- Finish a checkout whose submodules a previous run failed to set up (see
---- `Git.submodules_incomplete`), and build the plugin if it still needs it. Failures go to
---- `summary.failed`, builds to `summary.built`.
+--- `Git.submodules_incomplete`), then build the plugin if it has a `build`: no build ran while
+--- the submodules were missing, and one recorded before (by an older clutch.rex) saw them
+--- missing. Failures go to `summary.failed`, builds to `summary.built`.
 ---@param plugin table
 ---@param summary table
 ---@return boolean? reconciled nil when there was nothing to do
@@ -397,7 +403,7 @@ local function finish_submodules(plugin, summary)
     summary.failed[#summary.failed + 1] = { name = plugin.name, error = err or "git submodule update failed" }
     return false
   end
-  if plugin.build and Builds.needs_build(plugin) then
+  if plugin.build then
     local bok, berr = run_build(plugin)
     if bok then
       summary.built[#summary.built + 1] = plugin.name
@@ -1026,7 +1032,15 @@ local function sync_unlocked(opts)
   local inst = M.install({ plugins = opts.plugins, lockfile = false })
   local cln = M.clean({ lockfile = false })
   local upd = M.update({ plugins = opts.plugins, lockfile = true, force = opts.force })
-  local bld = M.build({ plugins = opts.plugins, needed = true, skip_attempted = true })
+  -- A plugin whose submodules are missing isn't built; when install or update already reported
+  -- it as failed, the build skips it instead of reporting it again.
+  local reported = {}
+  for _, step in ipairs({ inst, upd }) do
+    for _, item in ipairs(step.failed or {}) do
+      reported[item.name] = true
+    end
+  end
+  local bld = M.build({ plugins = opts.plugins, needed = true, skip_attempted = true, reported = reported })
   return {
     install = inst,
     clean = cln,
@@ -1038,17 +1052,21 @@ end
 --- Run build hooks. By default only for plugins that need a build (see `Builds.needs_build`).
 --- `force` rebuilds every installed plugin with a `build`; so does naming plugins, unless
 --- `needed` is set.
----@param opts? {plugins?: string[]|string, force?: boolean, needed?: boolean, skip_attempted?: boolean}
+--- A plugin whose submodules aren't set up isn't built (see `run_build`): it fails, or is
+--- skipped when `reported` (a set of names) says an earlier step already reported it.
+---@param opts? {plugins?: string[]|string, force?: boolean, needed?: boolean, skip_attempted?: boolean, reported?: table<string, boolean>}
 ---@return {built: string[], up_to_date: string[], skipped: string[], failed: table[]}
 local function build_unlocked(opts)
   opts = opts or {}
   Builds.reset()
-  local all =opts.force == true or (opts.plugins ~= nil and not opts.needed)
+  local all = opts.force == true or (opts.plugins ~= nil and not opts.needed)
   local summary = { built = {}, up_to_date = {}, skipped = {}, failed = {} }
   for _, plugin in ipairs(select_plugins(opts)) do
     if not plugin._.installed or not plugin.build then
       summary.skipped[#summary.skipped + 1] = plugin.name
     elseif opts.skip_attempted and Builds.attempted(plugin.name) then
+      summary.skipped[#summary.skipped + 1] = plugin.name
+    elseif opts.reported and opts.reported[plugin.name] and Git.submodules_incomplete(plugin) then
       summary.skipped[#summary.skipped + 1] = plugin.name
     elseif not all and not Builds.needs_build(plugin) then
       summary.up_to_date[#summary.up_to_date + 1] = plugin.name
@@ -1182,7 +1200,9 @@ function M.status()
       -- Why the plugin's build has to run (nil when it doesn't), and whether that kept it from
       -- loading when the config last loaded.
       needs_build = needs_build,
-      held_back = plugin._.needs_build ~= nil,
+      held_back = plugin._.held_back ~= nil,
+      -- The checkout's submodules aren't set up (see `Git.submodules_incomplete`).
+      submodules_incomplete = plugin._.installed and Git.submodules_incomplete(plugin) or nil,
       build = plugin.build and build_rec and {
         commit = build_rec.commit and build_rec.commit:sub(1, 7) or nil,
         ok = build_rec.ok ~= false,
@@ -1394,6 +1414,9 @@ function M.health()
       local info = Git.info(plugin.dir)
       if info and info.dirty then
         record("warn", plugin.name, "working tree has uncommitted changes")
+      end
+      if Git.submodules_incomplete(plugin) then
+        record("warn", plugin.name, Git.SUBMODULES_INCOMPLETE .. " (not loaded; run clutch_update or clutch_restore)")
       end
       local origin = Git.get_origin(plugin.dir)
       if plugin.url and origin and origin ~= plugin.url then

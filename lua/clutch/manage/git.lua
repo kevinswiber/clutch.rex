@@ -785,6 +785,47 @@ function M.discard_changes(dir, commit)
   return true, nil
 end
 
+--- Name of the file in `.git` that marks a checkout whose submodules aren't set up for HEAD.
+M.SUBMODULE_MARK = "clutch-submodules-incomplete"
+
+--- Why a plugin with the mark is held back and not built.
+M.SUBMODULES_INCOMPLETE = "its submodules are not set up for the checked-out commit"
+
+---@param dir string
+---@return string? path nil when `.git` isn't a directory
+local function submodule_mark(dir)
+  local gitdir = Util.join(dir, ".git")
+  if Fs.fast_file_exists(Util.join(gitdir, "HEAD")) then
+    return Util.join(gitdir, M.SUBMODULE_MARK)
+  end
+  return nil
+end
+
+--- Whether a checkout may have moved HEAD without setting up the plugin's submodules for it:
+--- it failed to set them up, or the run stopped before it got that far, and no later
+--- `update_submodules` has finished the job. Reads one file, so the config load can use it.
+---@param plugin table
+---@return boolean
+function M.submodules_incomplete(plugin)
+  local mark = plugin.dir and submodule_mark(plugin.dir)
+  return mark ~= nil and Fs.fast_file_exists(mark)
+end
+
+--- Write the mark (see `M.submodules_incomplete`) unless it is there already.
+---@param mark string
+---@return boolean ok
+---@return string? err
+local function write_mark(mark)
+  if Fs.fast_file_exists(mark) then
+    return true, nil
+  end
+  local ok, err = Fs.write_file(mark, "HEAD may have moved; submodules not set up yet\n")
+  if not ok then
+    return false, "Could not write " .. mark .. " (nothing changed): " .. tostring(err)
+  end
+  return true, nil
+end
+
 --- Checkout the resolved target for an already-cloned plugin.
 ---
 --- Uncommitted changes to tracked files stop the checkout unless `force` is set; then they are
@@ -792,12 +833,18 @@ end
 --- overwritten: git refuses a checkout with one in the way, and with `force` it refuses the
 --- discard itself, so nothing changes. `fresh` is for a new clone with nothing to lose (a
 --- staging directory) and skips the checks.
----@param plugin table
----@param target {kind: string, ref: string, commit?: string, branch?: string, tag?: string}
+---
+--- Before anything changes, the submodule mark (`M.SUBMODULE_MARK`) goes on disk, unless the
+--- plugin sets `submodules = false`; when it can't be written, nothing changes. It stays until
+--- `update_submodules` succeeds, so a run that dies after the checkout leaves the plugin held
+--- back and a later update or restore finishes the job. A checkout git refuses removes a mark
+--- it wrote.
 ---
 --- When the checkout itself succeeds but setting up submodules fails, this returns false with
 --- `moved` true: HEAD is at the target and the caller must report a change as well as the
---- failure. `submodules_incomplete` tells a later run to finish the submodules.
+--- failure.
+---@param plugin table
+---@param target {kind: string, ref: string, commit?: string, branch?: string, tag?: string}
 ---@param opts? {force?: boolean, fresh?: boolean}
 ---@return boolean ok
 ---@return string? err
@@ -805,16 +852,36 @@ end
 function M.checkout(plugin, target, opts)
   opts = opts or {}
   local dir = plugin.dir
+  local discard = false
   if not opts.fresh then
     local info = M.info(dir)
     if info and info.dirty then
       if not opts.force then
         return false, "Working tree has uncommitted changes (skipping checkout)"
       end
-      local ok, err = M.discard_changes(dir, target.commit or target.ref)
-      if not ok then
-        return false, err
-      end
+      discard = true
+    end
+  end
+
+  local mark = plugin.submodules ~= false and submodule_mark(dir) or nil
+  local new_mark = mark ~= nil and not Fs.fast_file_exists(mark)
+  if new_mark then
+    local ok, err = write_mark(mark)
+    if not ok then
+      return false, err
+    end
+  end
+  local function refused(err)
+    if new_mark then
+      os.remove(mark)
+    end
+    return false, err
+  end
+
+  if discard then
+    local ok, err = M.discard_changes(dir, target.commit or target.ref)
+    if not ok then
+      return refused(err)
     end
   end
 
@@ -830,7 +897,7 @@ function M.checkout(plugin, target, opts)
   local res, err = M.exec(args, { cwd = dir })
 
   if not res or not res.ok then
-    return false, err or (res and Util.trim(res.stderr)) or ("git checkout failed for " .. plugin.name)
+    return refused(err or (res and Util.trim(res.stderr)) or ("git checkout failed for " .. plugin.name))
   end
 
   -- HEAD has moved: from here on a failure is reported with `moved`.
@@ -841,31 +908,11 @@ function M.checkout(plugin, target, opts)
   return true, nil
 end
 
---- Name of the file in `.git` that marks a checkout whose submodules aren't set up for HEAD.
-M.SUBMODULE_MARK = "clutch-submodules-incomplete"
-
----@param dir string
----@return string? path nil when `.git` isn't a directory
-local function submodule_mark(dir)
-  local gitdir = Util.join(dir, ".git")
-  if Fs.fast_file_exists(Util.join(gitdir, "HEAD")) then
-    return Util.join(gitdir, M.SUBMODULE_MARK)
-  end
-  return nil
-end
-
---- Whether a checkout moved HEAD and then failed to set up the plugin's submodules, and no
---- later `update_submodules` has finished the job. Reads one file.
----@param plugin table
----@return boolean
-function M.submodules_incomplete(plugin)
-  local mark = plugin.dir and submodule_mark(plugin.dir)
-  return mark ~= nil and Fs.fast_file_exists(mark)
-end
-
 --- Set up the submodules HEAD records (`submodule update --init --recursive`), when the plugin
---- has any and `submodules` isn't false. A mark in `.git` (`M.SUBMODULE_MARK`) stays until this
---- succeeds, so an update or restore that finds HEAD already at its target still finishes it.
+--- has any and `submodules` isn't false. The mark in `.git` (`M.SUBMODULE_MARK`) is written
+--- first, if it isn't there yet, and removed only when this succeeds, so an update or restore
+--- that finds HEAD already at its target still finishes the job. A mark that can't be written
+--- fails this before anything runs.
 ---@param plugin table
 ---@return boolean ok
 ---@return string? err
@@ -878,8 +925,11 @@ function M.update_submodules(plugin)
     end
     return true, nil
   end
-  if mark and not Fs.fast_file_exists(mark) then
-    Fs.write_file(mark, "HEAD moved; submodules not set up yet\n")
+  if mark then
+    local ok, err = write_mark(mark)
+    if not ok then
+      return false, err
+    end
   end
   local res, err = M.exec({ "submodule", "update", "--init", "--recursive" }, { cwd = dir })
   if not res or not res.ok then
