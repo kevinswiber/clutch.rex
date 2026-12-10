@@ -6,7 +6,7 @@ local Util = require("clutch.core.util")
 ---@class ClutchManageLock
 local M = {}
 
----@type table<string, {branch: string, commit: string}>
+---@type table<string, {branch: string, commit: string, url?: string}>
 M.lock = {}
 M._loaded = false
 
@@ -15,7 +15,7 @@ function M.reset()
   M._loaded = false
 end
 
----@return table<string, {branch: string, commit: string}>
+---@return table<string, {branch: string, commit: string, url?: string}>
 function M.load()
   if M._loaded then
     return M.lock
@@ -35,7 +35,7 @@ function M.load()
 end
 
 ---@param plugin string|table
----@return {branch: string, commit: string}?
+---@return {branch: string, commit: string, url?: string}?
 function M.get(plugin)
   M.load()
   local name = type(plugin) == "string" and plugin or plugin.name
@@ -66,6 +66,7 @@ function M.update()
         M.lock[plugin.name] = {
           branch = info.branch or Git.get_branch(plugin),
           commit = info.commit,
+          url = Git.get_origin(plugin.dir) or plugin.url,
         }
       end
     end
@@ -83,11 +84,13 @@ function M.update()
   for i, name in ipairs(names) do
     local entry = M.lock[name]
     local comma = i < #names and "," or ""
+    local url = entry.url and string.format(', "url": %s', Util.json_encode(entry.url)) or ""
     lines[#lines + 1] = string.format(
-      '  %q: { "branch": %q, "commit": %q }%s',
-      name,
-      entry.branch or "main",
-      entry.commit or "",
+      '  %s: { "branch": %s, "commit": %s%s }%s',
+      Util.json_encode(name),
+      Util.json_encode(entry.branch or "main"),
+      Util.json_encode(entry.commit or ""),
+      url,
       comma
     )
   end

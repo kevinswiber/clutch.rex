@@ -1017,14 +1017,16 @@ function M.update_state()
   local cloning = {}
 
   for _, entry in ipairs(Fs.list_dir(root)) do
-    if entry.type == "directory" or entry.type == "link" then
+    if entry.name:sub(1, 1) == "." then
+      -- clutch.rex's own bookkeeping (`.lock`, `.staging-*`); never a plugin, never cleaned here.
+    elseif entry.type == "directory" or entry.type == "link" then
       installed_dirs[entry.name] = entry.type
     elseif entry.type == "file" and entry.name:sub(-8) == ".cloning" then
       cloning[entry.name:sub(1, -9)] = true
     end
   end
 
-  -- Any directory with a leftover `.cloning` marker is treated as incomplete.
+  -- A leftover `.cloning` marker (written by clutch.rex before installs were staged) means incomplete.
   for name in pairs(cloning) do
     installed_dirs[name] = nil
   end

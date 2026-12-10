@@ -2,6 +2,7 @@ local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
 local Lock = require("clutch.manage.lock")
+local Oplock = require("clutch.manage.oplock")
 local Process = require("clutch.core.process")
 local Runner = require("clutch.manage.runner")
 local Shell = require("clutch.manage.shell")
@@ -118,13 +119,61 @@ local function should_verify_signature(plugin)
   return Config.options.security and Config.options.security.verify_signature == true or false
 end
 
+--- A copy of `plugin` that clones into a private staging directory under the plugin root.
+--- Staging names start with `.`, which no plugin name may, so they never collide with plugins.
+---@param plugin table
+---@return table
+local function stage(plugin)
+  local staged = {}
+  for k, v in pairs(plugin) do
+    staged[k] = v
+  end
+  staged.dir = Util.join(
+    Config.options.root,
+    (".staging-%s-%d-%d"):format(plugin.name, os.time(), math.random(100000, 999999))
+  )
+  return staged
+end
+
+--- Remove staging directories left by an interrupted install. Call only while holding the lock.
+local function sweep_staging()
+  for _, entry in ipairs(Fs.list_dir(Config.options.root)) do
+    if entry.type == "directory" and entry.name:sub(1, 9) == ".staging-" then
+      Fs.rm_rf(entry.path)
+    end
+  end
+end
+
+--- Move a finished staging checkout to the plugin's directory.
+---@param from string
+---@param to string
+---@return boolean ok
+---@return string? err
+local function promote(from, to)
+  if Fs.exists(to) or Fs.is_symlink(to) then
+    local ok, err = Fs.rm_rf(to)
+    if not ok then
+      Fs.rm_rf(from)
+      return false, err
+    end
+  end
+  os.remove(to .. ".cloning")
+  local ok, err = os.rename(from, to)
+  if not ok then
+    Fs.rm_rf(from)
+    return false, "Could not move staged checkout into place: " .. tostring(err)
+  end
+  return true, nil
+end
+
 --- Install missing remote plugins (in parallel), checkout locked/configured refs, run build hooks, update lockfile.
 ---@param opts? {plugins?: string[]|string, lockfile?: boolean, locked?: boolean}
 ---@return {installed: table[], skipped: string[], failed: table[], built: string[]}
-function M.install(opts)
+local function install_unlocked(opts)
   opts = opts or {}
   Spec.update_state()
   Fs.mkdir_p(Config.options.root)
+  sweep_staging()
 
   local use_lock = (opts.locked ~= false)
     and (not Config.options.security or Config.options.security.lockfile_install ~= false)
@@ -147,25 +196,16 @@ function M.install(opts)
           error = uerr or "Invalid git URL",
         }
       else
-        to_install[#to_install + 1] = plugin
-        local marker = plugin.dir .. ".cloning"
+        local staged = stage(plugin)
+        to_install[#to_install + 1] = { plugin = plugin, staged = staged }
         jobs[#jobs + 1] = {
           name = plugin.name,
-          argv = Git.clone_argv(plugin),
+          argv = Git.clone_argv(staged),
           env = GIT_ENV,
           timeout = Config.options.git.timeout or 120,
-          on_before = function()
-            if Fs.exists(plugin.dir) then
-              Fs.rm_rf(plugin.dir)
-            end
-            Fs.write_file(marker, tostring(os.time()) .. "\n")
-          end,
           on_after = function(_, res)
-            if res and res.ok then
-              os.remove(marker)
-            else
-              Fs.rm_rf(plugin.dir)
-              os.remove(marker)
+            if not (res and res.ok) then
+              Fs.rm_rf(staged.dir)
             end
           end,
         }
@@ -175,7 +215,8 @@ function M.install(opts)
 
   local results = Runner.run_parallel(jobs)
 
-  for _, plugin in ipairs(to_install) do
+  for _, item in ipairs(to_install) do
+    local plugin, staged = item.plugin, item.staged
     local r = results[plugin.name]
     if not r or not r.ok then
       summary.failed[#summary.failed + 1] = {
@@ -187,32 +228,53 @@ function M.install(opts)
       local ref_err = nil
       local target_tag = nil
       local locked_entry = lock[plugin.name]
+      if locked_entry and locked_entry.url and plugin.url and locked_entry.url ~= plugin.url then
+        Util.log(
+          "warn",
+          ("Ignoring locked commit for %s: lockfile URL %s differs from spec URL %s"):format(
+            plugin.name,
+            locked_entry.url,
+            plugin.url
+          )
+        )
+        locked_entry = nil
+      end
       if locked_entry and Git.is_full_sha(locked_entry.commit) then
-        local sha = Git.rev_parse(plugin.dir, locked_entry.commit)
+        local sha = Git.rev_parse(staged.dir, locked_entry.commit)
         if not sha then
-          Git.fetch(plugin)
-          sha = Git.rev_parse(plugin.dir, locked_entry.commit)
+          Git.fetch(staged)
+          sha = Git.rev_parse(staged.dir, locked_entry.commit)
         end
         if not sha then
           ok_ref, ref_err = false, "Locked commit not found in repo: " .. locked_entry.commit
         else
-          ok_ref, ref_err = Git.checkout(plugin, { kind = "commit", ref = sha, commit = sha }, { force = true })
+          ok_ref, ref_err = Git.checkout(staged, { kind = "commit", ref = sha, commit = sha }, { force = true })
+          if ok_ref and Git.rev_parse(staged.dir, "HEAD") ~= sha then
+            ok_ref, ref_err = false, "HEAD does not match locked commit " .. sha .. " after checkout"
+          end
         end
       elseif plugin.commit or plugin.tag or (plugin.version and plugin.version ~= false) then
-        local target, terr = Git.resolve_target(plugin)
+        local target, terr = Git.resolve_target(staged)
         if not target then
           ok_ref, ref_err = false, terr
         else
           target_tag = target.tag
-          ok_ref, ref_err = Git.checkout(plugin, target, { force = true })
+          ok_ref, ref_err = Git.checkout(staged, target, { force = true })
         end
       end
 
       if ok_ref and should_verify_signature(plugin) then
-        local sok, serr = Git.verify_signature(plugin.dir, target_tag or "HEAD", target_tag ~= nil)
+        local sok, serr = Git.verify_signature(staged.dir, target_tag or "HEAD", target_tag ~= nil)
         if not sok then
           ok_ref, ref_err = false, "Signature verification failed: " .. tostring(serr)
         end
+      end
+
+      -- Only a clone that checked out and verified cleanly moves into place.
+      if ok_ref then
+        ok_ref, ref_err = promote(staged.dir, plugin.dir)
+      else
+        Fs.rm_rf(staged.dir)
       end
 
       if not ok_ref then
@@ -259,7 +321,7 @@ end
 --- Update installed remote plugins (skipping pinned and local plugins).
 ---@param opts? {plugins?: string[]|string, lockfile?: boolean, force?: boolean}
 ---@return {updated: table[], up_to_date: string[], pinned: string[], skipped: string[], failed: table[], built: string[]}
-function M.update(opts)
+local function update_unlocked(opts)
   opts = opts or {}
   Spec.update_state()
 
@@ -377,7 +439,7 @@ end
 --- Remove unmanaged plugin directories from `Config.options.root`.
 ---@param opts? {dry_run?: boolean, lockfile?: boolean}
 ---@return {removed: string[], failed: table[], dry_run: boolean}
-function M.clean(opts)
+local function clean_unlocked(opts)
   opts = opts or {}
   Spec.update_state()
   local root_prefix = Config.options.root .. "/"
@@ -422,7 +484,7 @@ end
 --- Restore plugins to exact commits recorded in `clutch-lock.json`.
 ---@param opts? {plugins?: string[]|string, force?: boolean}
 ---@return {restored: table[], unchanged: string[], skipped: string[], failed: table[]}
-function M.restore(opts)
+local function restore_unlocked(opts)
   opts = opts or {}
   Lock.reset()
   local lock = Lock.load()
@@ -550,7 +612,7 @@ end
 --- Run `install`, `clean`, and `update` in sequence (mirrors `:Lazy sync`).
 ---@param opts? {plugins?: string[]|string, force?: boolean}
 ---@return {install: table, clean: table, update: table}
-function M.sync(opts)
+local function sync_unlocked(opts)
   opts = opts or {}
   local inst = M.install({ plugins = opts.plugins, lockfile = false })
   local cln = M.clean({ lockfile = false })
@@ -565,7 +627,7 @@ end
 --- Run build hooks for specified or all installed plugins.
 ---@param opts? {plugins?: string[]|string}
 ---@return {built: string[], skipped: string[], failed: table[]}
-function M.build(opts)
+local function build_unlocked(opts)
   local summary = { built = {}, skipped = {}, failed = {} }
   for _, plugin in ipairs(select_plugins(opts)) do
     if not plugin._.installed or not plugin.build then
@@ -584,6 +646,49 @@ function M.build(opts)
   end
   return summary
 end
+
+--- Summaries returned when another process holds the operation lock.
+local function busy(fields)
+  return function(err)
+    local summary = { busy = err, failed = { { name = "clutch.rex", error = err } } }
+    for _, f in ipairs(fields) do
+      if summary[f] == nil then
+        summary[f] = {}
+      end
+    end
+    return summary
+  end
+end
+
+local INSTALL_FIELDS = { "installed", "skipped", "failed", "built" }
+local UPDATE_FIELDS = { "updated", "up_to_date", "pinned", "skipped", "failed", "built" }
+local CLEAN_FIELDS = { "removed", "failed" }
+
+---@param fn function
+---@param fields string[]|fun(err: string): table
+local function locked(fn, fields)
+  local on_busy = type(fields) == "function" and fields or busy(fields)
+  return function(opts)
+    return Oplock.with_lock(function()
+      return fn(opts)
+    end, on_busy)
+  end
+end
+
+--- Install missing remote plugins. See `install_unlocked`.
+M.install = locked(install_unlocked, INSTALL_FIELDS)
+--- Update installed remote plugins. See `update_unlocked`.
+M.update = locked(update_unlocked, UPDATE_FIELDS)
+--- Remove unmanaged plugin directories. See `clean_unlocked`.
+M.clean = locked(clean_unlocked, CLEAN_FIELDS)
+--- Restore plugins to locked commits. See `restore_unlocked`.
+M.restore = locked(restore_unlocked, { "restored", "unchanged", "skipped", "failed" })
+--- Install, clean, and update. See `sync_unlocked`.
+M.sync = locked(sync_unlocked, function(err)
+  return { busy = err, install = busy(INSTALL_FIELDS)(err), clean = busy(CLEAN_FIELDS)(err), update = busy(UPDATE_FIELDS)(err) }
+end)
+--- Re-run build hooks. See `build_unlocked`.
+M.build = locked(build_unlocked, { "built", "skipped", "failed" })
 
 --- Fetch git log entries for one or all installed git plugins.
 ---@param opts? {plugins?: string[]|string, limit?: integer}
@@ -688,6 +793,8 @@ function M.verify(opts)
         local locked = lock[plugin.name]
         if not locked or not Git.is_full_sha(locked.commit) then
           plugin_issues[#plugin_issues + 1] = "missing or invalid full commit SHA in clutch-lock.json"
+        elseif locked.url and plugin.url and locked.url ~= plugin.url then
+          plugin_issues[#plugin_issues + 1] = "lockfile URL (" .. locked.url .. ") differs from spec URL (" .. plugin.url .. ")"
         elseif info.commit ~= locked.commit then
           plugin_issues[#plugin_issues + 1] = "HEAD ("
             .. tostring(info.short_commit or info.commit)
