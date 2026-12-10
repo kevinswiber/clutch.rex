@@ -38,7 +38,7 @@ Notes for anyone, human or agent, changing clutch.rex itself. To use clutch.rex,
 ## Rules that are easy to break
 
 - Plugin names are validated in `core/spec.lua` (`validate_name`). Never build a path under the plugin root from anything else.
-- Entries in the plugin root that start with `.` (`.lock`, `.staging-*`, `.old-clutch.rex-*`) belong to clutch.rex. `update_state` skips them; keep it that way.
+- Entries in the plugin root that start with `.` (`.lock`, `.lock-stale-*`, `.staging-*`, `.old-clutch.rex-*`) belong to clutch.rex. `update_state` skips them; keep it that way.
 - Installs clone into a `.staging-*` directory and are moved into place only after checkout and signature checks pass. Don't check out or build in the final directory before that move. The move (`promote`) goes through `Fs.rename_noreplace`, which never replaces or deletes an existing destination; don't swap it for `os.rename` or remove the destination first.
 - Public operations that change the plugin root go through `Oplock.with_lock` (see the bottom of `manage/init.lua`). New ones should too.
 - Spec fields: when you add one, add it to `SCALAR_FIELDS` or `SPEC_FIELDS` (and `FIELD_TYPES`) in `core/spec.lua`, to `lua/clutch/types.lua`, and to the Fields table in the README. Otherwise users get "unknown field" warnings for it.

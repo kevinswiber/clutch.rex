@@ -314,7 +314,7 @@ Approve hooks in **Plugins: Shell Hooks** after an install or update brings them
 - **Plugin names:** A plugin's `name` (explicit, derived from its URL, or set by its own `clutch.lua`) must be a single directory name of letters, digits, `.`, `_`, and `-`. Names starting with `.`, ending in `.cloning`, or reserved by clutch.rex (`shell`, `clutch.rex`) are rejected, so no spec can place a plugin outside the plugin root. A spec whose repo is named `clutch.rex` configures clutch.rex itself (see [Updating clutch.rex](#updating-clutchrex)); a plugin's `clutch.lua` can't.
 - **Git hardening:** All git commands run with `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.ext.allow=never`; `http://` and `git://` URLs are rejected by default (`security.allow_insecure_urls = false`).
 - **Staged installs:** A plugin is cloned, checked out at its locked or configured revision, and signature-checked in a hidden `.staging-*` directory under the plugin root, then moved into place. The move never replaces or deletes anything already at the plugin's directory (a directory, even an empty one, a file, or a symlink): that install fails with `<dir> already exists; not replacing it` instead. A clone that fails any step leaves nothing behind, so an unverified or wrong-revision checkout is never loaded. Leftover staging directories from an interrupted install or update are removed by the next install or update. clutch.rex's own updates are staged the same way (see [Updating clutch.rex](#updating-clutchrex)).
-- **One operation at a time:** Install, update, clean, restore, sync, and build hold a lock (`<root>/.lock`). A second caller gets a "another clutch.rex operation is running" error instead of racing the first. A lock older than 10 minutes (or three times `git.timeout`) is treated as abandoned and taken over.
+- **One operation at a time:** Install, update, clean, restore, sync, and build hold a lock (`<root>/.lock`). A second caller gets a "another clutch.rex operation is running" error instead of racing the first. A lock older than 10 minutes (or three times `git.timeout`), or one whose owner died before recording when it started (after 2 minutes), is treated as abandoned and taken over. Only one process can take over a given stale lock, and a process releases the lock only if it still holds it.
 - **Lockfile integrity:** `clutch_install` honors exact 40-char SHAs in `clutch-lock.json` by default (`security.lockfile_install = true`). Each entry also records the plugin's URL; a locked commit is ignored if the spec now points at a different URL, and `clutch_verify` reports the mismatch. Set `security.strict_lockfile = true` to refuse loading remote plugins whose `HEAD` or working tree diverges from `clutch-lock.json`, and `verify_signature = true` (global or per-plugin) to require valid GPG/SSH git signatures.
 
 ## Where files live
@@ -380,6 +380,7 @@ rex config check tests/self_update_pin_spec.lua
 rex config check tests/self_update_swap_spec.lua
 rex config check tests/build_spec.lua
 rex config check tests/build_load_spec.lua
+rex config check tests/trust_spec.lua
 
 # Standalone LuaJIT / Lua
 for t in tests/*_spec.lua; do luajit "$t" && lua5.4 "$t" || break; done

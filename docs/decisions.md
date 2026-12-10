@@ -101,7 +101,7 @@ starts, or adds a server-ready event.
 
 ## 4. Installs are staged, and one operation runs at a time
 
-**Status:** Active (2026-12-09) · c97d79c
+**Status:** Revisited (2026-12-10), see 14 · c97d79c
 
 **Goal:** A plugin directory is either absent or a fully checked-out, verified plugin, and two
 operations never change the plugin root at once.
@@ -122,6 +122,10 @@ waiting. A stale-lock takeover could in theory overlap a very slow live operatio
 
 **Revisit if:** Operations routinely run longer than the stale-lock threshold, or users want
 queued operations instead of refusals.
+
+**Revisited (2026-12-10):** a lock whose owner died before writing `started` never expired, and
+two processes taking over the same stale lock could delete each other's fresh one. Takeover and
+release are now ownership-aware; see 14.
 
 ## 5. The lockfile records each plugin's URL
 
@@ -331,3 +335,49 @@ subprocess under Rex). **A hand-kept list, `Me.MODULES`, enforced by a test.**
 **Trade-offs:** Adding a module means updating the list; the test catches it.
 
 **Revisit if:** The list becomes a frequent source of friction.
+
+## 14. The operation lock knows its owner
+
+**Status:** Active (2026-12-10)
+
+**Goal:** A lock left by a process that died always expires, and no process ever deletes a lock
+that another live process holds.
+
+**What we had:** `<root>/.lock` held a `started` time. A process that died between `mkdir` and
+writing it left a lock with no age, which never expired. Two processes that both saw a stale lock
+both ran `rm -rf`; if the first had already taken the lock again, the second deleted the
+first's fresh lock. Release removed whatever lock was there.
+
+**Constraints:** Lua has no `flock`, no `stat`, and no atomic exchange. Rex's `os.rename` (Go's
+`os.Rename`) refuses to replace an existing directory (see 10); plain `rename(2)` replaces an empty
+one.
+
+**Options considered:**
+- A `flock`-held file through a helper process. Rejected: the helper would have to outlive each
+  `rex.exec` call, and `rex config check`/actions kill what they start.
+- A second-level "takeover" lock (`mkdir .lock/takeover`). Rejected: it needs its own staleness
+  rule, and a contender dying mid-takeover blocks the lock for good.
+- **A random token in `started`, and takeover by renaming the stale lock aside.**
+
+**Decision:** The acquirer writes `<time> <token>` to `.lock/started` immediately after `mkdir`,
+opening the file without creating directories, and checks it reads its token back; if the lock
+vanished meanwhile it reports the lock busy. A lock is stale when `started` is older than
+max(600, 3 × `git.timeout`) seconds, or when `started` is missing and the directory is older than
+`Oplock.GRACE` (120) seconds by `find -mmin`. To take over, a process renames `.lock` to a unique
+`.lock-stale-<token>` (atomic: of several contenders each moves a different directory or
+nothing), then compares the moved lock's `started` with what it judged stale. If they match it
+deletes it and takes the lock; otherwise it puts it back with `Fs.rename_noreplace` and reports the
+lock busy. Release deletes `.lock` only if its token is ours.
+
+**Trade-offs:**
+- Locks written by older versions (no token) are never released by a new version that didn't
+  write them, and an older version's release still removes any lock.
+- A crash before `started` is written blocks operations for up to two minutes.
+- In a three-way race (a takeover moving a fresh lock aside while its owner is checking its token,
+  and a third process creating `.lock` in that moment), the fresh lock's owner can give up while
+  its lock is put back, leaving a live-looking lock nobody holds until it goes stale, or a
+  `.lock-stale-*` directory that nothing removes (clutch.rex logs a warning). Both are dot-entries,
+  which `update_state` ignores.
+
+**Revisit if:** Rex's Lua gains `flock`, `stat`, or an atomic no-replace rename, or users report
+stuck locks.
