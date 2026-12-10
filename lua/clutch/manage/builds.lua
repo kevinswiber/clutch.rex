@@ -161,11 +161,15 @@ function M.attempted(name)
   return M._attempted[name] == true
 end
 
---- Record the result of running `plugin.build` at `commit`.
+--- Record the result of running `plugin.build` at `commit`. Returns whether the record was
+--- saved: when it wasn't, the pending record written before the build is still on disk, so the
+--- plugin stays held back, and a successful build must not be reported as one.
 ---@param plugin table
 ---@param commit string?
 ---@param ok boolean
 ---@param err? any
+---@return boolean saved
+---@return string? err
 function M.record(plugin, commit, ok, err)
   M.load()
   M._attempted[plugin.name] = true
@@ -178,8 +182,9 @@ function M.record(plugin, commit, ok, err)
   }
   local sok, serr = M.save()
   if not sok then
-    Util.log("warn", "Could not write build records " .. M.path() .. ": " .. tostring(serr))
+    return false, "Could not save the build record to " .. M.path() .. ": " .. tostring(serr)
   end
+  return true, nil
 end
 
 --- Record that `plugin` is about to be checked out or built at `commit` and hasn't been built
@@ -286,17 +291,23 @@ function M.adopt()
   end
 end
 
---- At config load: mark every plugin that needs a build with `plugin._.needs_build = reason`,
---- so the loader holds it back. Returns the held-back plugins sorted by name.
+--- At config load: mark every plugin that must not load yet with `plugin._.held_back = reason`,
+--- so the loader holds it back: plugins whose submodules aren't set up for their checkout
+--- (`Git.submodules_incomplete`), and plugins that need a build, which also get
+--- `plugin._.needs_build = reason`. Returns the held-back plugins sorted by name.
 ---@return table[]
 function M.hold_back()
   M.reset()
   local held = {}
   for _, plugin in pairs(Config.plugins) do
-    if plugin.build then
+    if plugin._.installed and not M.exempt(plugin) and Git.submodules_incomplete(plugin) then
+      plugin._.held_back = Git.SUBMODULES_INCOMPLETE
+      held[#held + 1] = plugin
+    elseif plugin.build then
       local reason = M.needs_build(plugin)
       if reason then
         plugin._.needs_build = reason
+        plugin._.held_back = reason
         held[#held + 1] = plugin
       end
     end

@@ -176,7 +176,7 @@ end
 ---@param loader table
 function M.setup(loader)
   for _, plugin in pairs(Config.plugins) do
-    if plugin._.cond ~= false and plugin._.installed and not plugin._.needs_build and plugin.lazy then
+    if plugin._.cond ~= false and plugin._.installed and not plugin._.held_back and plugin.lazy then
       M.register_actions(plugin, loader, true)
       M.register_keys(plugin, loader, true)
     end

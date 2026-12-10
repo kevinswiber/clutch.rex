@@ -132,12 +132,17 @@ end
 
 --- Run `plugin.build` and record the result for the commit it ran at. A pending record goes
 --- first, so a build interrupted halfway leaves the plugin unbuilt even when an older record
---- says this commit was built; when that record can't be saved, the build doesn't run.
+--- says this commit was built; when that record can't be saved, the build doesn't run. Nor does
+--- it run while the plugin's submodules aren't set up (`Git.submodules_incomplete`): the
+--- build would see an incomplete checkout, and its record would let the plugin load.
 ---@param plugin table
 ---@param commit? string the checked-out commit, when the caller knows it
 ---@return boolean ok
 ---@return string? err
 local function run_build(plugin, commit)
+  if Git.submodules_incomplete(plugin) then
+    return false, "Not building: " .. Git.SUBMODULES_INCOMPLETE .. " (run Plugins: Update or Plugins: Restore)"
+  end
   commit = commit or Git.head_commit(plugin.dir)
   local pok, perr = Builds.pending(plugin, commit)
   if not pok then
@@ -145,8 +150,13 @@ local function run_build(plugin, commit)
   end
   Oplock.heartbeat()
   local ok, err = M.build_plugin(plugin)
-  Builds.record(plugin, commit, ok, err)
+  local sok, serr = Builds.record(plugin, commit, ok, err)
   Oplock.heartbeat()
+  if not sok then
+    -- The pending record stays, so the plugin is held back: report that, not a success.
+    return false, ok and ("The build succeeded, but " .. serr:sub(1, 1):lower() .. serr:sub(2))
+      or (tostring(err) .. " (and " .. serr:sub(1, 1):lower() .. serr:sub(2) .. ")")
+  end
   return ok, err
 end
 
@@ -238,11 +248,17 @@ local function install_unlocked(opts)
       summary.skipped[#summary.skipped + 1] = plugin.name
     else
       local ok_url, uerr = Git.validate_url(plugin.url)
+      local ok_entry, eerr = true, nil
+      if lock[plugin.name] ~= nil then
+        ok_entry, eerr = Lock.check_entry(plugin.name, lock[plugin.name])
+      end
       if not ok_url then
         summary.failed[#summary.failed + 1] = {
           name = plugin.name,
           error = uerr or "Invalid git URL",
         }
+      elseif not ok_entry then
+        summary.failed[#summary.failed + 1] = { name = plugin.name, error = eerr }
       else
         local staged = stage(plugin)
         to_install[#to_install + 1] = { plugin = plugin, staged = staged }
@@ -287,7 +303,8 @@ local function install_unlocked(opts)
         )
         locked_entry = nil
       end
-      if locked_entry and Git.is_full_sha(locked_entry.commit) then
+      -- Every entry here passed `Lock.check_entry` before the clone.
+      if locked_entry then
         local sha = Git.rev_parse(staged.dir, locked_entry.commit)
         if not sha then
           Git.fetch(staged)
@@ -304,8 +321,6 @@ local function install_unlocked(opts)
             ok_ref, ref_err = false, "HEAD does not match locked commit " .. sha .. " after checkout"
           end
         end
-      elseif opts.restore and locked_entry and locked_entry.commit then
-        ok_ref, ref_err = false, "Lockfile entry has no full commit SHA: " .. tostring(locked_entry.commit)
       elseif plugin.commit or plugin.tag or (plugin.version and plugin.version ~= false) then
         local target, terr = Git.resolve_target(staged)
         if not target then
@@ -383,8 +398,9 @@ local function install_unlocked(opts)
 end
 
 --- Finish a checkout whose submodules a previous run failed to set up (see
---- `Git.submodules_incomplete`), and build the plugin if it still needs it. Failures go to
---- `summary.failed`, builds to `summary.built`.
+--- `Git.submodules_incomplete`), then build the plugin if it has a `build`: no build ran while
+--- the submodules were missing, and one recorded before (by an older clutch.rex) saw them
+--- missing. Failures go to `summary.failed`, builds to `summary.built`.
 ---@param plugin table
 ---@param summary table
 ---@return boolean? reconciled nil when there was nothing to do
@@ -397,7 +413,7 @@ local function finish_submodules(plugin, summary)
     summary.failed[#summary.failed + 1] = { name = plugin.name, error = err or "git submodule update failed" }
     return false
   end
-  if plugin.build and Builds.needs_build(plugin) then
+  if plugin.build then
     local bok, berr = run_build(plugin)
     if bok then
       summary.built[#summary.built + 1] = plugin.name
@@ -886,10 +902,15 @@ local function restore_unlocked(opts)
     local entry = lock[plugin.name]
     if fresh[plugin.name] then
       -- Reported above.
-    elseif plugin._.is_local or plugin.virtual or not plugin._.installed or not entry or not entry.commit then
+    elseif plugin._.is_local or plugin.virtual or not plugin._.installed or entry == nil then
       summary.skipped[#summary.skipped + 1] = plugin.name
     else
-      restore_plugin(plugin, entry, summary, opts.force)
+      local ok_entry, eerr = Lock.check_entry(plugin.name, entry)
+      if ok_entry then
+        restore_plugin(plugin, entry, summary, opts.force)
+      else
+        summary.failed[#summary.failed + 1] = { name = plugin.name, error = eerr }
+      end
     end
   end
 
@@ -898,12 +919,17 @@ local function restore_unlocked(opts)
   if me then
     local entry = lock[me.name]
     local ok, reason = Me.manageable(me)
-    if not entry or not entry.commit then
+    if entry == nil then
       Me.skip(summary, "the lockfile has no entry for " .. me.name)
     elseif not ok then
       Me.skip(summary, reason)
     else
-      restore_me(me, entry, summary)
+      local ok_entry, eerr = Lock.check_entry(me.name, entry)
+      if ok_entry then
+        restore_me(me, entry, summary)
+      else
+        summary.failed[#summary.failed + 1] = { name = me.name, error = eerr }
+      end
     end
   end
 
@@ -1026,7 +1052,15 @@ local function sync_unlocked(opts)
   local inst = M.install({ plugins = opts.plugins, lockfile = false })
   local cln = M.clean({ lockfile = false })
   local upd = M.update({ plugins = opts.plugins, lockfile = true, force = opts.force })
-  local bld = M.build({ plugins = opts.plugins, needed = true, skip_attempted = true })
+  -- A plugin whose submodules are missing isn't built; when install or update already reported
+  -- it as failed, the build skips it instead of reporting it again.
+  local reported = {}
+  for _, step in ipairs({ inst, upd }) do
+    for _, item in ipairs(step.failed or {}) do
+      reported[item.name] = true
+    end
+  end
+  local bld = M.build({ plugins = opts.plugins, needed = true, skip_attempted = true, reported = reported })
   return {
     install = inst,
     clean = cln,
@@ -1038,17 +1072,21 @@ end
 --- Run build hooks. By default only for plugins that need a build (see `Builds.needs_build`).
 --- `force` rebuilds every installed plugin with a `build`; so does naming plugins, unless
 --- `needed` is set.
----@param opts? {plugins?: string[]|string, force?: boolean, needed?: boolean, skip_attempted?: boolean}
+--- A plugin whose submodules aren't set up isn't built (see `run_build`): it fails, or is
+--- skipped when `reported` (a set of names) says an earlier step already reported it.
+---@param opts? {plugins?: string[]|string, force?: boolean, needed?: boolean, skip_attempted?: boolean, reported?: table<string, boolean>}
 ---@return {built: string[], up_to_date: string[], skipped: string[], failed: table[]}
 local function build_unlocked(opts)
   opts = opts or {}
   Builds.reset()
-  local all =opts.force == true or (opts.plugins ~= nil and not opts.needed)
+  local all = opts.force == true or (opts.plugins ~= nil and not opts.needed)
   local summary = { built = {}, up_to_date = {}, skipped = {}, failed = {} }
   for _, plugin in ipairs(select_plugins(opts)) do
     if not plugin._.installed or not plugin.build then
       summary.skipped[#summary.skipped + 1] = plugin.name
     elseif opts.skip_attempted and Builds.attempted(plugin.name) then
+      summary.skipped[#summary.skipped + 1] = plugin.name
+    elseif opts.reported and opts.reported[plugin.name] and Git.submodules_incomplete(plugin) then
       summary.skipped[#summary.skipped + 1] = plugin.name
     elseif not all and not Builds.needs_build(plugin) then
       summary.up_to_date[#summary.up_to_date + 1] = plugin.name
@@ -1182,7 +1220,9 @@ function M.status()
       -- Why the plugin's build has to run (nil when it doesn't), and whether that kept it from
       -- loading when the config last loaded.
       needs_build = needs_build,
-      held_back = plugin._.needs_build ~= nil,
+      held_back = plugin._.held_back ~= nil,
+      -- The checkout's submodules aren't set up (see `Git.submodules_incomplete`).
+      submodules_incomplete = plugin._.installed and Git.submodules_incomplete(plugin) or nil,
       build = plugin.build and build_rec and {
         commit = build_rec.commit and build_rec.commit:sub(1, 7) or nil,
         ok = build_rec.ok ~= false,
@@ -1395,6 +1435,9 @@ function M.health()
       if info and info.dirty then
         record("warn", plugin.name, "working tree has uncommitted changes")
       end
+      if Git.submodules_incomplete(plugin) then
+        record("warn", plugin.name, Git.SUBMODULES_INCOMPLETE .. " (not loaded; run clutch_update or clutch_restore)")
+      end
       local origin = Git.get_origin(plugin.dir)
       if plugin.url and origin and origin ~= plugin.url then
         record(
@@ -1404,7 +1447,13 @@ function M.health()
         )
       end
       local locked = lock[plugin.name]
-      if locked and info and info.commit and locked.commit ~= info.commit then
+      local locked_ok, locked_err = true, nil
+      if locked then
+        locked_ok, locked_err = Lock.check_entry(plugin.name, locked)
+      end
+      if not locked_ok then
+        record("warn", plugin.name, locked_err)
+      elseif locked and info and info.commit and locked.commit ~= info.commit then
         record(
           "info",
           plugin.name,
@@ -1438,7 +1487,13 @@ function M.health()
         record("info", me.name, "origin (" .. origin .. ") differs from " .. me.url .. "; the next update switches it")
       end
       local locked = lock[me.name]
-      if locked and info and info.commit and locked.commit ~= info.commit then
+      local locked_ok, locked_err = true, nil
+      if locked then
+        locked_ok, locked_err = Lock.check_entry(me.name, locked)
+      end
+      if not locked_ok then
+        record("warn", me.name, locked_err)
+      elseif locked and info and info.commit and locked.commit ~= info.commit then
         record(
           "info",
           me.name,

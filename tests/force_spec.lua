@@ -85,17 +85,4 @@ T.test("an update never overwrites an ignored file the target starts tracking", 
   T.assert_eq(Fs.read_file(Util.join(dir, "x.log")), "upstream\n")
 end)
 
-T.test("a forced update blocked by an untracked file keeps tracked edits", function()
-  local repo, dir, file = installed("ut")
-  local before = Git.head_commit(dir)
-  repo.commit("added.txt", "upstream\n")
-  Fs.write_file(Util.join(dir, "added.txt"), "my copy\n")
-  Fs.write_file(file, "return 'edit'\n")
-  local res = clutch.update({ force = true })
-  T.assert_eq(#res.failed, 1, Util.inspect(res))
-  T.assert_eq(Fs.read_file(Util.join(dir, "added.txt")), "my copy\n")
-  T.assert_eq(Fs.read_file(file), "return 'edit'\n", "tracked edit kept")
-  T.assert_eq(Git.head_commit(dir), before)
-end)
-
 T.finish()

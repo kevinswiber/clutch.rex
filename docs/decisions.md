@@ -154,8 +154,19 @@ installed plugins: a commit SHA names the same content in any fork). It used to 
 install, which with `lockfile_install = false` or a mismatched URL checked out the remote tip and
 reported success. A locked commit the clone doesn't have now fails that plugin, naming both URLs.
 
+Revisited a third time 2026-12-10 (external review): an entry with a branch but no commit made
+restore install the remote tip and report success, and an entry that wasn't an object raised
+after the clone and left the staging directory behind. Installed plugins with such an entry were
+skipped, and clutch.rex's own restore accepted a short SHA. Every entry install or restore finds
+is now checked first (`Lock.check_entry`: an object, a full commit SHA, string `branch` and
+`url` when present); one that fails fails its plugin before anything is cloned or checked out,
+for installed plugins and clutch.rex too. Only a missing entry is skipped. `Lock.load` turns an
+entry that isn't an object into one with no commit, so status, verify, health, and
+`strict_lockfile` read it without raising, and health reports it.
+
 **Trade-offs:** Restore compares commits only, so it accepts the locked commit from a fork the
-lockfile didn't name.
+lockfile didn't name. A malformed entry blocks installing its plugin with `lockfile_install` on
+until it is fixed or removed, rather than falling back to the remote tip.
 
 **Revisit if:** Users move plugins between forks often enough that restore should handle it.
 
@@ -316,6 +327,12 @@ it can't be saved (say, an unwritable state directory), install now fails the pl
 the checkout in staging instead of moving it into place as an untracked "legacy" install. Every
 build, not only an install's, now writes a pending record first and doesn't run when that fails,
 so a rebuild at the same commit that is interrupted can't leave half-written output marked built.
+
+Revisited a third time 2026-12-10 (external review): a build that succeeded but whose result
+couldn't be saved was reported as built, while the next config load read the pending record
+still on disk and held the plugin back. `Builds.record` now returns whether it saved, and
+`run_build` reports a failed save as a failed build ("The build succeeded, but could not save
+the build record ..."), so the run's result matches what the next load will do.
 
 **Trade-offs:**
 - A plugin that depends on a held-back plugin still loads without it (as with `cond = false`).
@@ -550,15 +567,27 @@ ones may belong to a check still running and are kept. We also considered a thro
 per check (with the plugin's objects as alternates) and rejected it: it doesn't carry a partial
 clone's promisor settings, so fetching into it could fail or download far more.
 
+Revisited again 2026-12-10 (external review): taking a namespace's age as proof that its check
+died was wrong. A check that is paused, or still working through a long list of plugins, can
+resume after another check deleted the refs it fetched and then resolve the wrong target (or
+fail). Cleanup now removes only the run's own namespace and the old shared one
+(`refs/clutch/check/heads/*` and `tags/*`), in the same single `fetch --prune`, which also
+saves the `for-each-ref` it ran before. We considered reclaiming abandoned namespaces while
+holding the operation lock, but checks don't take that lock (see above), so holding it proves
+nothing about them; recording each check's liveness (a heartbeat file per namespace) would cost
+a write per plugin and still need a staleness guess.
+
 **Trade-offs:** Fetched objects are no longer kept alive by refs, so each check downloads new
 commits again until an update fetches them, and gc can drop them in between. Fetching a different
 URL into a partial clone downloads full blobs for new commits. Without a `branch`, a spec moved to
 a fork with a different default branch is still checked (and updated) against the old default's
-name.
+name. A check that dies (killed, or Rex stopping an action) leaves its namespace behind for good:
+a few refs per plugin, which keep the commits they point to from being garbage collected.
+`git for-each-ref refs/clutch/check/` lists them and `git update-ref -d` removes them.
 
-**Revisit if:** git offers a cheap way to count commits from `ls-remote` results, or users want
+**Revisit if:** git offers a cheap way to count commits from `ls-remote` results, users want
 the default branch re-read from the new remote (that needs a network call per plugin in update
-too).
+too), or leftover check namespaces pile up enough to matter (then track liveness).
 
 ## 19. `force=true` discards tracked edits, never untracked files
 
@@ -587,11 +616,36 @@ Any hit fails the plugin with nothing changed, tracked edits included. Otherwise
 reset first (so staged new files become untracked and survive), then `reset --hard`. Every
 non-staging checkout passes `--no-overwrite-ignore`, with or without `force`.
 
-**Trade-offs:** The check runs three or four extra git commands per forced plugin with local
-changes. Submodule working trees aren't checked; `submodule update` protects their untracked
-files but not their ignored ones.
+Revisited again 2026-12-10 (external review): the comparison still missed two cases, and both
+lost files. On a case-insensitive file system (`core.ignorecase`), an untracked `docs/guide.txt`
+didn't match HEAD's `docs/Guide.txt` after a staged deletion, and `reset --hard` wrote over it.
+A file staged with `git add -N` was in neither list (`diff --cached` hides intent-to-add
+entries), so `reset --hard` deleted it to put back the file HEAD has where its directory was.
+Rather than make the comparison perfect, git now does the protecting. `Git.discard_changes`
+works in a private git directory inside `.git` (`clutch-discard`, sharing objects and refs
+through `commondir`, as a linked worktree does). Its index starts as a copy of the repo's;
+files HEAD doesn't track (staged new or intent-to-add) are unstaged there, every tracked change
+is staged, and the result is committed as its HEAD. A normal `checkout --no-overwrite-ignore`
+from that commit to the target is then the discard: git refuses it when an untracked or ignored
+file is in the way, with the same rules (and case folding) as any checkout. Only when it
+succeeds does the private index replace the repo's; the real checkout that follows has nothing
+left to change. On refusal the repo is as it was, index included. `reset --hard` and the path
+comparison (`Git.force_conflicts`) are gone. The commit of the changes is kept in
+`refs/clutch/discarded` (written before the checkout, so also when git refuses), with a reflog
+for earlier ones. We considered
+`read-tree -m -u` from the same commit (no private HEAD needed), but since git 2.34 it
+overwrites ignored files, and moving the real HEAD to the commit first would leave the plugin
+on it if the run died.
 
-**Revisit if:** Users lose work to this, e.g. want edits stashed instead of discarded.
+**Trade-offs:** A forced discard runs about seven git commands per plugin with local changes.
+Submodule working trees aren't checked; `submodule update` protects their untracked files but
+not their ignored ones. A plugin whose `.git` is a file (a linked worktree) can't be forced. If
+the run dies after the private checkout but before the index is copied back, the plugin's files
+are at the target while its index and HEAD aren't; the changes are still in
+`refs/clutch/discarded` (or its reflog), and the next forced run finishes the job.
+
+**Revisit if:** Users lose work to this, e.g. want edits stashed instead of discarded, or git
+grows a way to discard tracked changes that refuses to touch untracked files.
 
 ## 20. A config reload with errors fails the run
 
@@ -626,7 +680,7 @@ notification call to report reload failures directly.
 
 ## 21. A checkout whose submodules failed stays marked until they are set up
 
-**Status:** Active (2026-12-10)
+**Status:** Revisited (2026-12-10)
 
 **Goal:** An update or restore that moved HEAD and then failed to set up submodules is reported as
 a change, so the run reloads, and a retry finishes the job.
@@ -651,12 +705,34 @@ already at the target but the mark present runs `submodule update` (after the si
 when required) and, on success, reports "submodules set up" and builds the plugin if it needs
 it. The mark is read with a file open, no process.
 
-**Trade-offs:** A plugin whose `.git` is a file (a linked worktree) gets no mark, so a retry
-there doesn't finish its submodules. Until a retry succeeds the plugin loads with missing
-submodules unless its build is held back.
+Revisited 2026-12-10 (external review): Sync reported the submodule failure and then ran the
+same plugin's build in its final build pass, with the mark still there. The build recorded
+success at the new commit, so after a retry set up the submodules, nothing rebuilt; and a plugin
+without a `build` loaded with its submodules missing on the reload the failure triggered. Also,
+the mark was written only before `submodule update`, so a run that died between the checkout and
+that step left no mark, and a mark that couldn't be written was ignored. Now:
+- The mark is a hold-back state of its own. At config load, `Builds.hold_back` holds back every
+  managed plugin with the mark (one file open each), with or without a `build`, and sets
+  `plugin._.held_back`, which the loader, the `require` hook, and lazy triggers check (a plugin
+  that needs a build gets it too, along with `plugin._.needs_build`). Status and health show it.
+- No build runs while the mark is there (`run_build` refuses), so no record can claim the
+  incomplete checkout was built. `cmd=build` reports such a plugin as failed; Sync's build step
+  skips it when install or update already reported it.
+- When a later update or restore sets the submodules up, it always runs the plugin's `build`,
+  whatever the record says: a record from before this change may have been made without them.
+- `Git.checkout` writes the mark before anything changes (before a forced discard, too), unless
+  the plugin sets `submodules = false`, and removes it only when `submodule update` succeeds or
+  there are no submodules, or when git refuses the checkout and the mark is the one it wrote.
+  When the mark can't be written, the checkout doesn't happen and the plugin fails.
 
-**Revisit if:** Plugins with submodules become common enough that a failed submodule step
-should hold the plugin back like a failed build.
+**Trade-offs:** A plugin whose `.git` is a file (a linked worktree) gets no mark, so a retry
+there doesn't finish its submodules and the plugin isn't held back. A run that dies after
+writing the mark holds the plugin back even if HEAD never moved, until an update or restore
+removes it (which then rebuilds the plugin). A pinned plugin that is held back this way is fixed
+by Restore, since Update skips pinned plugins.
+
+**Revisit if:** Users find the extra rebuild after a submodule retry costly, or want a held-back
+plugin's dependents held back too.
 
 ## 22. Lock removal claims the lock's generation first
 
