@@ -136,13 +136,17 @@ local function stage(plugin)
   return staged
 end
 
---- Remove staging directories left by an interrupted install. Call only while holding the lock.
+--- Remove staging directories left by an interrupted install or update, and put clutch.rex
+--- back if an update stopped halfway through swapping it (see `Me.recover`). Call only while
+--- holding the lock.
 local function sweep_staging()
-  for _, entry in ipairs(Fs.list_dir(Config.options.root)) do
+  local entries = Fs.list_dir(Config.options.root)
+  for _, entry in ipairs(entries) do
     if entry.type == "directory" and entry.name:sub(1, 9) == ".staging-" then
       Fs.rm_rf(entry.path)
     end
   end
+  Me.recover(entries)
 end
 
 --- Move a finished staging checkout to the plugin's directory.
@@ -380,7 +384,84 @@ local function apply_update(plugin, summary, force)
   end
 end
 
---- Update clutch.rex's own checkout in place, when that is safe (see `Me.manageable`).
+--- Prepare a new clutch.rex checkout in a staging directory, leaving the live one untouched:
+--- a local clone of it (sharing its objects) with its git config, `me.url` as origin, checked
+--- out at the target `pick` returns and signature-checked. `pick(staged)` may fetch. If the
+--- target is the commit `unchanged`, nothing is staged and `staged` is nil with no error.
+--- On any failure the staging directory is removed.
+---@param me table
+---@param pick fun(staged: table): table?, string?
+---@param unchanged? string
+---@return table? staged
+---@return table? target
+---@return string? err
+local function stage_me(me, pick, unchanged)
+  local staged = stage(me)
+  local function fail(err)
+    Fs.rm_rf(staged.dir)
+    return nil, nil, err
+  end
+  local ok, err = Git.clone_local(me.dir, staged.dir)
+  if not ok then
+    return fail(err)
+  end
+  -- Keep the live repo's settings: remotes, branch tracking, and for a partial clone (as the
+  -- bootstrap makes) the promisor settings that let git fetch blobs it doesn't have yet.
+  local cfg = Fs.read_file(Util.join(me.dir, ".git", "config"))
+  if cfg then
+    local wok, werr = Fs.write_file(Util.join(staged.dir, ".git", "config"), cfg)
+    if not wok then
+      return fail("Could not copy git config: " .. tostring(werr))
+    end
+  end
+  local _, oerr = Git.sync_origin(staged)
+  if oerr then
+    return fail(oerr)
+  end
+  local target, terr = pick(staged)
+  if not target then
+    return fail(terr or "Could not resolve update target")
+  end
+  if unchanged and target.commit == unchanged then
+    Fs.rm_rf(staged.dir)
+    return nil, target, nil
+  end
+  if should_verify_signature(me) then
+    local sok, serr = Git.verify_signature(staged.dir, target.tag or target.commit, target.tag ~= nil)
+    if not sok then
+      return fail("Signature verification failed (refusing update): " .. tostring(serr))
+    end
+  end
+  -- The clone has no index or files yet, so this is a plain first checkout.
+  local cok, cerr = Git.checkout(staged, target, { force = true })
+  if not cok then
+    return fail(cerr or "Checkout failed")
+  end
+  local head = Git.rev_parse(staged.dir, "HEAD")
+  if not head or head ~= target.commit then
+    return fail("HEAD (" .. tostring(head) .. ") does not match " .. tostring(target.commit) .. " after checkout")
+  end
+  return staged, target, nil
+end
+
+--- Swap a staged checkout in for the live clutch.rex. The live one is renamed aside first and
+--- renamed back if the swap fails; `Me.recover` handles a run that dies between the renames.
+---@param me table
+---@param staged table
+---@return boolean ok
+---@return string? err
+local function swap_me(me, staged)
+  -- Every module is in memory before the files change, so this run never mixes versions.
+  Me.preload()
+  local ok, err = Fs.swap_dir(staged.dir, me.dir, Me.aside_path())
+  if not ok then
+    Fs.rm_rf(staged.dir)
+  end
+  return ok, err
+end
+
+--- Update clutch.rex's own checkout, when that is safe (see `Me.manageable`). The new version is
+--- prepared in a staging directory and swapped in only once it is checked out and verified.
 ---@param me table
 ---@param summary table
 local function update_me(me, summary)
@@ -393,20 +474,37 @@ local function update_me(me, summary)
     summary.pinned[#summary.pinned + 1] = me.name
     return
   end
-  -- Load every module now: after the checkout, a `require` would read the new code.
   Me.preload()
-  local _, oerr = Git.sync_origin(me)
-  if oerr then
-    summary.failed[#summary.failed + 1] = { name = me.name, error = oerr }
+  local before = Git.info(me.dir) or {}
+  local staged, _, err = stage_me(me, function(st)
+    local fok, ferr = Git.fetch(st)
+    if not fok then
+      return nil, ferr or "Fetch failed"
+    end
+    return Git.resolve_target(st)
+  end, before.commit)
+  if err then
+    summary.failed[#summary.failed + 1] = { name = me.name, error = err }
     return
   end
-  local fok, ferr = Git.fetch(me)
-  if not fok then
-    summary.failed[#summary.failed + 1] = { name = me.name, error = ferr or "Fetch failed" }
+  if not staged then
+    summary.up_to_date[#summary.up_to_date + 1] = me.name
     return
   end
-  -- Never forced: manageable() already refused a checkout with local changes.
-  apply_update(me, summary, false)
+  local sok, serr = swap_me(me, staged)
+  if not sok then
+    summary.failed[#summary.failed + 1] = { name = me.name, error = serr }
+    return
+  end
+  local after = Git.info(me.dir) or {}
+  summary.updated[#summary.updated + 1] = {
+    name = me.name,
+    from = before.short_commit or before.commit,
+    to = after.short_commit or after.commit,
+    branch = after.branch,
+    tag = after.tag,
+    subject = after.subject,
+  }
 end
 
 --- Update installed remote plugins (skipping pinned and local plugins).
@@ -414,6 +512,7 @@ end
 ---@return {updated: table[], up_to_date: string[], pinned: string[], skipped: string[], failed: table[], built: string[]}
 local function update_unlocked(opts)
   opts = opts or {}
+  sweep_staging()
   Spec.update_state()
 
   local summary = {
@@ -465,7 +564,7 @@ local function update_unlocked(opts)
     end
   end
 
-  -- clutch.rex last, in place: it is running, so it can't be staged and moved like a plugin.
+  -- clutch.rex last: it is staged and swapped in after every plugin is done (see update_me).
   if me then
     update_me(me, summary)
   end
@@ -525,6 +624,45 @@ local function clean_unlocked(opts)
   return summary
 end
 
+--- Put clutch.rex at its locked commit by staging that commit and swapping it in.
+---@param me table
+---@param entry {commit: string}
+---@param summary table
+local function restore_me(me, entry, summary)
+  local info = Git.info(me.dir) or {}
+  if info.commit == entry.commit then
+    summary.unchanged[#summary.unchanged + 1] = me.name
+    return
+  end
+  Me.preload()
+  local staged, target, err = stage_me(me, function(st)
+    local sha = Git.rev_parse(st.dir, entry.commit)
+    if not sha then
+      Git.fetch(st)
+      sha = Git.rev_parse(st.dir, entry.commit)
+    end
+    if not sha then
+      return nil, "Locked commit not found: " .. entry.commit
+    end
+    return { kind = "commit", ref = sha, commit = sha }
+  end)
+  if not err and staged then
+    local sok, serr = swap_me(me, staged)
+    if not sok then
+      err = serr
+    end
+  end
+  if err or not staged then
+    summary.failed[#summary.failed + 1] = { name = me.name, error = err or "Restore failed" }
+    return
+  end
+  summary.restored[#summary.restored + 1] = {
+    name = me.name,
+    from = info.short_commit,
+    to = target.commit:sub(1, 7),
+  }
+end
+
 --- Restore plugins to exact commits recorded in `clutch-lock.json`.
 ---@param opts? {plugins?: string[]|string, force?: boolean}
 ---@return {restored: table[], unchanged: string[], skipped: string[], failed: table[]}
@@ -538,22 +676,7 @@ local function restore_unlocked(opts)
   M.install({ plugins = opts.plugins, lockfile = false })
   Spec.update_state()
 
-  local plugins = select_plugins(opts)
-  -- clutch.rex last, in place, and only when it may change itself.
-  local me = Me.selected(opts)
-  if me then
-    local entry = lock[me.name]
-    local ok, reason = Me.manageable(me)
-    if not entry or not entry.commit then
-      Me.skip(summary, "the lockfile has no entry for " .. me.name)
-    elseif not ok then
-      Me.skip(summary, reason)
-    else
-      plugins[#plugins + 1] = me
-    end
-  end
-
-  for _, plugin in ipairs(plugins) do
+  for _, plugin in ipairs(select_plugins(opts)) do
     local entry = lock[plugin.name]
     if plugin._.is_local or plugin.virtual or not plugin._.installed or not entry or not entry.commit then
       summary.skipped[#summary.skipped + 1] = plugin.name
@@ -573,11 +696,7 @@ local function restore_unlocked(opts)
             error = "Locked commit not found: " .. entry.commit,
           }
         else
-          if plugin._.me then
-            Me.preload()
-          end
-          local force = opts.force and not plugin._.me
-          local cok, cerr = Git.checkout(plugin, { kind = "commit", ref = sha, commit = sha }, { force = force })
+          local cok, cerr = Git.checkout(plugin, { kind = "commit", ref = sha, commit = sha }, { force = opts.force })
           if not cok then
             summary.failed[#summary.failed + 1] = {
               name = plugin.name,
@@ -595,6 +714,20 @@ local function restore_unlocked(opts)
           end
         end
       end
+    end
+  end
+
+  -- clutch.rex last, staged and swapped like an update, and only when it may change itself.
+  local me = Me.selected(opts)
+  if me then
+    local entry = lock[me.name]
+    local ok, reason = Me.manageable(me)
+    if not entry or not entry.commit then
+      Me.skip(summary, "the lockfile has no entry for " .. me.name)
+    elseif not ok then
+      Me.skip(summary, reason)
+    else
+      restore_me(me, entry, summary)
     end
   end
 

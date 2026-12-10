@@ -150,6 +150,36 @@ function M.rm_rf(path)
   return true, nil
 end
 
+--- Replace `to` with the directory `from` by renaming, never deleting `to` before `from` is in
+--- place: an existing `to` is first renamed to `aside` (a sibling path), and renamed back if
+--- moving `from` fails. On success `aside` is removed. On failure `from` is left where it was.
+--- If the process dies between the two renames, `to` is missing and `aside` holds it.
+---@param from string
+---@param to string
+---@param aside string
+---@return boolean ok
+---@return string? err
+function M.swap_dir(from, to, aside)
+  local had_old = M.exists(to) or M.is_symlink(to)
+  if had_old then
+    local ok, err = os.rename(to, aside)
+    if not ok then
+      return false, "Could not move " .. to .. " aside: " .. tostring(err)
+    end
+  end
+  local ok, err = os.rename(from, to)
+  if not ok then
+    if had_old then
+      os.rename(aside, to)
+    end
+    return false, "Could not move " .. from .. " into place: " .. tostring(err)
+  end
+  if had_old then
+    M.rm_rf(aside)
+  end
+  return true, nil
+end
+
 --- List direct children of a directory with their entry type.
 --- Uses /usr/bin/find so it works identically on macOS and Linux with any filename.
 ---@param dir string

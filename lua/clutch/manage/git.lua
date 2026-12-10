@@ -357,6 +357,20 @@ function M.clone_argv(plugin)
   return argv
 end
 
+--- Clone the local repository `src` into `dst` without checking out files. Objects are
+--- hardlinked where possible, so this is fast and needs little space.
+---@param src string
+---@param dst string
+---@return boolean ok
+---@return string? err
+function M.clone_local(src, dst)
+  local res, err = M.exec({ "clone", "--quiet", "--no-checkout", "--local", "--", src, dst })
+  if not res or not res.ok then
+    return false, err or (res and Util.trim(res.stderr)) or ("git clone of " .. src .. " failed")
+  end
+  return true, nil
+end
+
 --- Build git fetch argv for a plugin.
 ---@param plugin table
 ---@return string[]
