@@ -93,4 +93,42 @@ T.test("after the config load, a module read runs the locked bytes or nothing", 
   T.assert_true(tostring(err):find(want, 1, true), tostring(err) .. "\nwants: " .. tostring(want))
 end)
 
+T.test("after the config load, checked bytes compile the way loadfile compiles the file", function()
+  local line = "return { line = debug.getinfo(1, 'l').currentline }\n"
+  local files = {
+    bom = "\239\187\191" .. line,
+    shebang = "#!/usr/bin/env lua\n\n" .. line,
+    both = "\239\187\191#!/usr/bin/env lua\n" .. line,
+    hash_only = "#",
+    hash_line = "#x\n" .. line,
+    bom_only = "\239\187\191",
+    shebang_error = "#!/usr/bin/env lua\nlocal a = 1\nreturn {\n",
+  }
+  local fixture_files = {}
+  for name, content in pairs(files) do
+    fixture_files["lua/prefix_main/" .. name .. ".lua"] = content
+  end
+  local dir, load, main = T.fixture("prefix", { files = fixture_files })
+  for name in pairs(files) do
+    local file = Util.join(dir, "lua", main, name .. ".lua")
+    local want_chunk, want_err = loadfile(file)
+    local want = want_chunk and want_chunk()
+    if want_chunk and want == nil then
+      want = true -- what require() gives for a module that returns nothing
+    end
+    load()
+    local ok, got = T.at_runtime(require, main .. "." .. name)
+    if want_chunk then
+      T.assert_true(ok, name .. ": loadfile accepts it, so require must: " .. tostring(got))
+      T.assert_eq(type(got), type(want), name)
+      if type(want) == "table" then
+        T.assert_eq(got.line, want.line, name .. ": line numbers match loadfile's")
+      end
+    else
+      T.assert_true(not ok, name .. ": loadfile refuses it, so require must: " .. Util.inspect(got))
+      T.assert_true(tostring(got):find(want_err, 1, true), name .. ": " .. tostring(got) .. "\nwants: " .. want_err)
+    end
+  end
+end)
+
 T.finish()

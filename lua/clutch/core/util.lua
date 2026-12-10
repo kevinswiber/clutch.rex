@@ -379,140 +379,222 @@ local function pure_json_encode(val)
   error("Cannot JSON-encode type: " .. tv, 2)
 end
 
-local function pure_json_decode(str)
+--- The UTF-8 bytes of code point `cp` (0 to 0x10FFFF).
+---@param cp integer
+---@return string
+local function utf8_char(cp)
+  local floor = math.floor
+  if cp < 0x80 then
+    return string.char(cp)
+  elseif cp < 0x800 then
+    return string.char(0xC0 + floor(cp / 0x40), 0x80 + cp % 0x40)
+  elseif cp < 0x10000 then
+    return string.char(0xE0 + floor(cp / 0x1000), 0x80 + floor(cp / 0x40) % 0x40, 0x80 + cp % 0x40)
+  end
+  return string.char(
+    0xF0 + floor(cp / 0x40000),
+    0x80 + floor(cp / 0x1000) % 0x40,
+    0x80 + floor(cp / 0x40) % 0x40,
+    0x80 + cp % 0x40
+  )
+end
+
+--- U+FFFD, which a `\u` escape of a lone surrogate decodes to (as Go's encoding/json does).
+local REPLACEMENT_CHAR = "\239\191\189"
+
+--- What each one-character escape after `\` stands for, by byte.
+local JSON_ESCAPES = {
+  [34] = '"',
+  [92] = "\\",
+  [47] = "/",
+  [98] = "\b",
+  [102] = "\f",
+  [110] = "\n",
+  [114] = "\r",
+  [116] = "\t",
+}
+
+--- Decode `str`. When `members` is a table and the value is an object, it gets each member's value
+--- exactly as written in `str` (whitespace inside it included), by key.
+---@param str string
+---@param members? table<string, string>
+---@return any
+local function pure_json_decode(str, members)
+  local byte, find, sub = string.byte, string.find, string.sub
   local pos = 1
-  local len = #str
+
+  local function fail(what)
+    error(what .. " at " .. pos, 0)
+  end
+
   local function skip_ws()
-    while pos <= len do
-      local c = str:sub(pos, pos)
-      if c == " " or c == "\t" or c == "\r" or c == "\n" then
-        pos = pos + 1
-      else
-        break
-      end
-    end
+    local _, stop = find(str, "^[ \t\r\n]*", pos)
+    pos = stop + 1
   end
-  local parse_value
+
+  --- The value of the four hex digits at `at`, or nil.
+  local function hex4(at)
+    local digits = sub(str, at, at + 3)
+    if not find(digits, "^%x%x%x%x$") then
+      return nil
+    end
+    return tonumber(digits, 16)
+  end
+
   local function parse_string()
-    pos = pos + 1 -- skip opening "
-    local out = {}
-    while pos <= len do
-      local c = str:sub(pos, pos)
-      if c == '"' then
-        pos = pos + 1
-        return table.concat(out)
-      elseif c == "\\" then
-        pos = pos + 1
-        local esc = str:sub(pos, pos)
-        local map = { ['"'] = '"', ["\\"] = "\\", ["/"] = "/", b = "\b", f = "\f", n = "\n", r = "\r", t = "\t" }
-        if map[esc] then
-          out[#out + 1] = map[esc]
-          pos = pos + 1
-        elseif esc == "u" then
-          local hex = str:sub(pos + 1, pos + 4)
-          local code = tonumber(hex, 16)
-          if not code then
-            error("Invalid unicode escape at " .. pos)
-          end
-          out[#out + 1] = code < 128 and string.char(code) or "?"
-          pos = pos + 5
-        else
-          error("Invalid escape \\" .. esc .. " at " .. pos)
+    pos = pos + 1 -- the opening quote
+    local out, n = nil, 0
+    while true do
+      local at = find(str, '["\\]', pos)
+      if not at then
+        fail("Unterminated JSON string")
+      end
+      if byte(str, at) == 34 then
+        local tail = sub(str, pos, at - 1)
+        pos = at + 1
+        if not out then
+          return tail
         end
+        n = n + 1
+        out[n] = tail
+        return table.concat(out, "", 1, n)
+      end
+      out = out or {}
+      n = n + 1
+      out[n] = sub(str, pos, at - 1)
+      local esc = byte(str, at + 1)
+      if esc and JSON_ESCAPES[esc] then
+        n = n + 1
+        out[n] = JSON_ESCAPES[esc]
+        pos = at + 2
+      elseif esc == 117 then -- \u
+        local cp = hex4(at + 2)
+        if not cp then
+          pos = at
+          fail("Invalid unicode escape")
+        end
+        pos = at + 6
+        if cp >= 0xD800 and cp <= 0xDBFF then
+          -- A high surrogate makes one code point with the low surrogate escaped right after it.
+          local low = sub(str, pos, pos + 1) == "\\u" and hex4(pos + 2)
+          if low and low >= 0xDC00 and low <= 0xDFFF then
+            cp = 0x10000 + (cp - 0xD800) * 0x400 + (low - 0xDC00)
+            pos = pos + 6
+          else
+            cp = nil
+          end
+        elseif cp >= 0xDC00 and cp <= 0xDFFF then
+          cp = nil
+        end
+        n = n + 1
+        out[n] = cp and utf8_char(cp) or REPLACEMENT_CHAR
       else
-        out[#out + 1] = c
-        pos = pos + 1
+        pos = at
+        fail("Invalid escape \\" .. (esc and string.char(esc) or ""))
       end
     end
-    error("Unterminated JSON string")
   end
+
+  local parse_value
+
   local function parse_array()
     pos = pos + 1
     skip_ws()
-    local arr = {}
-    if str:sub(pos, pos) == "]" then
+    local arr, n = {}, 0
+    if byte(str, pos) == 93 then -- ]
       pos = pos + 1
       return arr
     end
     while true do
+      n = n + 1
+      arr[n] = parse_value()
       skip_ws()
-      arr[#arr + 1] = parse_value()
-      skip_ws()
-      local c = str:sub(pos, pos)
-      if c == "]" then
+      local c = byte(str, pos)
+      if c == 93 then
         pos = pos + 1
         return arr
-      elseif c == "," then
+      elseif c == 44 then -- ,
         pos = pos + 1
       else
-        error("Expected ',' or ']' at " .. pos)
+        fail("Expected ',' or ']'")
       end
     end
   end
-  local function parse_object()
+
+  local function parse_object(raw)
     pos = pos + 1
     skip_ws()
     local obj = {}
-    if str:sub(pos, pos) == "}" then
+    if byte(str, pos) == 125 then -- }
       pos = pos + 1
       return obj
     end
     while true do
       skip_ws()
-      if str:sub(pos, pos) ~= '"' then
-        error("Expected string key at " .. pos)
+      if byte(str, pos) ~= 34 then
+        fail("Expected string key")
       end
       local key = parse_string()
       skip_ws()
-      if str:sub(pos, pos) ~= ":" then
-        error("Expected ':' at " .. pos)
+      if byte(str, pos) ~= 58 then -- :
+        fail("Expected ':'")
       end
       pos = pos + 1
       skip_ws()
+      local start = pos
       obj[key] = parse_value()
+      if raw then
+        raw[key] = sub(str, start, pos - 1)
+      end
       skip_ws()
-      local c = str:sub(pos, pos)
-      if c == "}" then
+      local c = byte(str, pos)
+      if c == 125 then
         pos = pos + 1
         return obj
-      elseif c == "," then
+      elseif c == 44 then
         pos = pos + 1
       else
-        error("Expected ',' or '}' at " .. pos)
+        fail("Expected ',' or '}'")
       end
     end
   end
-  parse_value = function()
+
+  parse_value = function(raw)
     skip_ws()
-    local c = str:sub(pos, pos)
-    if c == '"' then
+    local c = byte(str, pos)
+    if c == 34 then
       return parse_string()
-    elseif c == "{" then
-      return parse_object()
-    elseif c == "[" then
+    elseif c == 123 then
+      return parse_object(raw)
+    elseif c == 91 then
       return parse_array()
-    elseif str:sub(pos, pos + 3) == "true" then
+    elseif c == 116 and sub(str, pos, pos + 3) == "true" then
       pos = pos + 4
       return true
-    elseif str:sub(pos, pos + 4) == "false" then
+    elseif c == 102 and sub(str, pos, pos + 4) == "false" then
       pos = pos + 5
       return false
-    elseif str:sub(pos, pos + 3) == "null" then
+    elseif c == 110 and sub(str, pos, pos + 3) == "null" then
       pos = pos + 4
       return null_value
-    else
-      local num = str:match("^%-?%d+%.?%d*[eE]?[%+%-]?%d*", pos)
-      if num and #num > 0 then
-        pos = pos + #num
-        return tonumber(num)
-      end
-      error("Unexpected JSON token at " .. pos)
     end
+    local _, stop = find(str, "^%-?%d+", pos)
+    if not stop then
+      fail("Unexpected JSON token")
+    end
+    local _, frac = find(str, "^%.%d+", stop + 1)
+    stop = frac or stop
+    local _, exp = find(str, "^[eE][%+%-]?%d+", stop + 1)
+    stop = exp or stop
+    local num = tonumber(sub(str, pos, stop))
+    pos = stop + 1
+    return num
   end
-  local val = parse_value()
+
+  local val = parse_value(members)
   skip_ws()
-  if pos <= len then
-    error("Trailing characters in JSON at " .. pos)
+  if pos <= #str then
+    fail("Trailing characters in JSON")
   end
   return val
 end
@@ -543,15 +625,17 @@ function M.json_encode(val, opts)
 end
 
 --- JSON `null` decodes as nil, so an object member that is `null` is absent, unless
---- `opts.null` gives a value to stand for it (and Lua's own decoder is used).
+--- `opts.null` gives a value to stand for it. With `opts.members` (a table) and an object, that
+--- table gets each member's value as written in `str`, by key, so it can be written back verbatim.
+--- With either option, Lua's own decoder is used.
 ---@param str string
----@param opts? {null?: any}
+---@param opts? {null?: any, members?: table<string, string>}
 ---@return any
 ---@return string?
 function M.json_decode(str, opts)
-  if opts and opts.null ~= nil then
+  if opts and (opts.null ~= nil or opts.members ~= nil) then
     null_value = opts.null
-    local ok, res = pcall(pure_json_decode, str)
+    local ok, res = pcall(pure_json_decode, str, opts.members)
     null_value = nil
     if ok then
       return res, nil

@@ -561,6 +561,8 @@ main = function(args, opts)
   if record then
     Job.write_run(id, { cmd = cmd, state = "running", started_at = started, log = log })
     if not announced then
+      -- No launcher records this run's pid; it does, so pruning can tell whether it is still going.
+      Job.record_own_pid(id)
       Job.publish(id)
       Job.prune_runs(id)
     end

@@ -157,6 +157,48 @@ T.test("a lazy plugin marked after the config load doesn't load on require()", f
   T.assert_eq(Config.plugins.lz._.held_back, Git.SUBMODULES_INCOMPLETE)
 end)
 
+T.test("a loaded plugin reads no new module once its checkout is marked", function()
+  local repo = T.make_repo("ea", "ea")
+  repo.commit("lua/ea/later.lua", "_G.__ea_later = true\nreturn {}\n")
+  local opts = T.options(Util.join(T.tmp, "ea"))
+  local spec = { { url = repo.url, name = "ea", opts = {} } }
+  T.load(spec, opts, { "ea" })
+  T.assert_eq(#clutch.install().failed, 0)
+  package.loaded["ea.later"] = nil
+  T.load(spec, opts, { "ea" })
+  T.assert_true(_G.__ea, "loaded eagerly")
+  Fs.write_file(Util.join(Config.plugins.ea.dir, ".git", Git.SUBMODULE_MARK), "x\n")
+  T.assert_eq(Git.incomplete_reason(Config.plugins.ea), Git.SUBMODULES_INCOMPLETE)
+  local ok, err = pcall(require, "ea.later")
+  T.assert_true(not ok, "require() of a new module checks the mark on disk")
+  T.assert_true(tostring(err):find(Git.SUBMODULES_INCOMPLETE, 1, true), tostring(err))
+  T.assert_eq(_G.__ea_later, nil, "the module didn't run")
+  T.assert_eq(Config.plugins.ea._.held_back, Git.SUBMODULES_INCOMPLETE)
+  -- A module read before the mark is still cached.
+  T.assert_true(require("ea") ~= nil)
+end)
+
+T.test("a mark written while a plugin loads stops the rest of its reads", function()
+  local repo = T.make_repo("ml", "ml")
+  local mark_code = "local f = assert(io.open(_G.__ml_mark, 'w')); f:write('x\\n'); f:close()\n"
+  repo.commit("plugin/a.lua", mark_code .. "_G.__ml_a = true\n")
+  repo.commit("plugin/b.lua", "_G.__ml_b = true\n")
+  local opts = T.options(Util.join(T.tmp, "ml"))
+  local spec = { { url = repo.url, name = "ml", opts = {} } }
+  T.load(spec, opts, { "ml" })
+  T.assert_eq(#clutch.install().failed, 0)
+  Fs.rm_rf(Util.join(Config.plugins.ml.dir, ".git", Git.SUBMODULE_MARK))
+  _G.__ml_mark = Util.join(Config.plugins.ml.dir, ".git", Git.SUBMODULE_MARK)
+  _G.__ml_a, _G.__ml_b = nil, nil
+  T.load(spec, opts, { "ml" })
+  T.assert_true(_G.__ml_a, "plugin/a.lua ran and wrote the mark")
+  T.assert_eq(_G.__ml_b, nil, "plugin/b.lua isn't read after the mark")
+  T.assert_eq(_G.__ml, nil, "the main module isn't read after the mark")
+  T.assert_eq(Config.plugins.ml._.held_back, Git.SUBMODULES_INCOMPLETE)
+  T.assert_true(Config.plugins.ml._.error ~= nil, "reported")
+  os.remove(_G.__ml_mark)
+end)
+
 --- A plugin with a build, installed and built, whose checkout is marked at the same commit.
 local function marked_with_build(name)
   local repo = T.make_repo(name, name)

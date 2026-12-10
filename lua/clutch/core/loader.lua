@@ -327,9 +327,46 @@ local load_string = loadstring or load
 ---@type string? what goes before a file path to name a chunk the way `loadfile` does
 local file_chunk_prefix
 
+---@type {bom: boolean, comment: boolean}? what this runtime's `loadfile` skips that `load` doesn't
+local file_prefix_skips
+
+--- What `loadfile` skips at the start of a file and the string compiler doesn't: a UTF-8 BOM and
+--- a first line starting with `#` (a shebang). PUC Lua's `loadfile` skips the `#` line, keeping
+--- its newline so line numbers stay right, and (from 5.2) the BOM; its `load` skips neither.
+--- LuaJIT's lexer does the same for files and strings (the BOM, and a first line only when it
+--- starts with `#!`), and GopherLua skips neither either way, so for them there is nothing to do.
+---@return {bom: boolean, comment: boolean}
+local function prefix_skips()
+  if not file_prefix_skips then
+    local puc = rawget(_G, "_GOPHER_LUA_VERSION") == nil
+    file_prefix_skips = {
+      bom = puc and _VERSION ~= "Lua 5.1" and load_string("\239\187\191return") == nil,
+      comment = puc and load_string("#!\nreturn") == nil,
+    }
+  end
+  return file_prefix_skips
+end
+
+--- `bytes` as this runtime's `loadfile` hands them to the compiler (see `prefix_skips`).
+---@param bytes string
+---@return string
+local function as_loadfile_reads(bytes)
+  local skips = prefix_skips()
+  if skips.bom and bytes:sub(1, 3) == "\239\187\191" then
+    bytes = bytes:sub(4)
+  end
+  if skips.comment and bytes:sub(1, 1) == "#" then
+    local nl = bytes:find("\n", 1, true)
+    bytes = nl and bytes:sub(nl) or ""
+  end
+  return bytes
+end
+
 --- Compile a module file: from `bytes` when `check_module_read` verified them, named the way
---- `loadfile` names the file (`@path` in PUC Lua and LuaJIT; GopherLua uses the name as is), so
---- errors, tracebacks, and `M.record_config_chunk` see the same thing. Else from the file itself.
+--- `loadfile` names the file (`@path` in PUC Lua and LuaJIT; GopherLua uses the name as is), and
+--- without what `loadfile` would skip (`as_loadfile_reads`), so the chunk compiles the same way
+--- and errors, line numbers, tracebacks, and `M.record_config_chunk` see the same thing. Else from
+--- the file itself.
 ---@param file string
 ---@param bytes string?
 ---@return function? chunk
@@ -342,7 +379,7 @@ local function compile(file, bytes)
     local _, msg = pcall(load_string("error('x')", "@f"))
     file_chunk_prefix = tostring(msg):sub(1, 2) == "@f" and "" or "@"
   end
-  return load_string(bytes, file_chunk_prefix .. file)
+  return load_string(as_loadfile_reads(bytes), file_chunk_prefix .. file)
 end
 
 --- Custom Lua 5.1 package.loaders entry.
@@ -358,6 +395,10 @@ function M.package_loader(modname)
   for _, plugin in pairs(Config.plugins) do
     if plugin.dir and not plugin.virtual and (plugin._.loaded or M._loading[plugin.name]) then
       local file = M.find_mod_file(plugin.dir, modname)
+      if file and M.held_back_now(plugin) then
+        -- A run started changing its checkout after it loaded (or while it loads): no new reads.
+        return "\n\t[clutch] not reading `" .. modname .. "` from `" .. plugin.name .. "`: " .. plugin._.held_back
+      end
       if file then
         local ok_lock, lock_err, bytes = check_module_read(plugin, file)
         if not ok_lock then
@@ -529,6 +570,12 @@ local function source_plugin_dir(plugin)
     return
   end
   for _, file in ipairs(Fs.list_files(plugin_dir, "*.lua")) do
+    -- A run may have started changing the checkout since this load began: stop reading it.
+    if M.held_back_now(plugin) then
+      plugin._.error = ("Not sourcing %s for plugin `%s`: %s"):format(file, plugin.name, plugin._.held_back)
+      Util.log("error", plugin._.error)
+      return
+    end
     -- A rejection marks the plugin; its error is already recorded and logged.
     local ok_lock, _, bytes = check_module_read(plugin, file)
     if not ok_lock then
@@ -724,7 +771,9 @@ end
 
 --- Whether `plugin` is held back: since the config load (`M.hold_back_unbuilt`), or because a run
 --- has since started changing its checkout (`Git.incomplete_reason`, a file read or two). Checked
---- on every activation, so a lazy plugin doesn't load from a checkout that changed under us.
+--- on every activation, so a lazy plugin doesn't load from a checkout that changed under us, and
+--- before every first read of a module or `plugin/*.lua` file from a plugin that is loaded or
+--- loading, so a plugin already running reads nothing new from it either.
 ---@param plugin table
 ---@return boolean
 function M.held_back_now(plugin)
@@ -739,7 +788,8 @@ function M.held_back_now(plugin)
     return false
   end
   plugin._.held_back = reason
-  Util.log("warn", ("Not loading `%s`: %s."):format(plugin.name, reason))
+  local what = (plugin._.loaded or M._loading[plugin.name]) and "Not reading more modules from" or "Not loading"
+  Util.log("warn", ("%s `%s`: %s."):format(what, plugin.name, reason))
   return true
 end
 

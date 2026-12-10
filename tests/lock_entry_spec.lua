@@ -44,6 +44,13 @@ local function error_of(res, name)
   end
 end
 
+--- The text of `name`'s entry in the lockfile, as written.
+local function entry_text(opts, name)
+  local members = {}
+  Util.json_decode(Fs.read_file(opts.lockfile) or "", { members = members, null = {} })
+  return members[name]
+end
+
 T.test("install and restore fail a plugin whose lockfile entry is unusable, before cloning", function()
   local repo = T.make_repo("le", "le")
   local opts = T.options(Util.join(T.tmp, "le"))
@@ -83,6 +90,9 @@ T.test("a rejected lockfile entry is written back unchanged and keeps failing", 
     ('{ "branch": false, "commit": "%s" }'):format(bad.head()),
     ('{ "branch": null, "commit": "%s" }'):format(bad.head()),
     "null",
+    "[]",
+    ('{ "branch": [], "commit": "%s", "n": 12345678901234567890123, "o": {} }'):format(bad.head()),
+    ('{\n    "branch": null, "commit": "%s",\n    "url": "file://caf\\u00e9\\ud83d\\ude00"\n  }'):format(bad.head()),
   }
   for _, json in ipairs(cases) do
     Fs.rm_rf(opts.root)
@@ -99,8 +109,7 @@ T.test("a rejected lockfile entry is written back unchanged and keeps failing", 
       -- The good plugin's pin was written, and the bad entry is as it was.
       local text = Fs.read_file(opts.lockfile)
       T.assert_true(text:find('"lg"', 1, true), text)
-      local compact = text:gsub("%s", "")
-      T.assert_true(compact:find('"lb":' .. json:gsub("%s", ""), 1, true), json .. " rewritten: " .. text)
+      T.assert_eq(entry_text(opts, "lb"), json, "rewritten: " .. text)
     end
   end
 end)

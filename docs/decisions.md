@@ -176,13 +176,39 @@ rewrote an entry it kept but couldn't use in its normal shape, so a boolean `bra
 `"main"` and the next run accepted the pin. Now `Lock.load` decodes with our own decoder and a
 stand-in value for `null` (`Util.json_decode(s, { null = ... })`); an entry that is `null`
 counts as not an object, and a `null` member is remembered so `check_entry` rejects it. An
-entry `check_entry` rejects that `Lock.update` keeps is written back as it was read (same
-values, compact, keys sorted), never normalized. The lockfile is read by our Lua decoder rather
-than Rex's at config load too (only with `strict_lockfile`); it is small, so that costs little.
+entry `check_entry` rejects that `Lock.update` keeps is written back as it was read, never
+normalized. The lockfile is read by our Lua decoder rather than Rex's at config load too (only
+with `strict_lockfile`); it is small, so that costs little.
+
+Revisited a fifth time 2026-12-10 (external review): our decoder turned every `\u` escape above
+ASCII into `?`, so a URL with `café` no longer matched the spec and install ignored the
+locked commit. And "written back as it was read" re-encoded the decoded value, which turned `[]`
+into `{}` and, under LuaJIT, changed integers beyond 2^53. Now the decoder writes `\u` escapes as
+UTF-8, joins surrogate pairs into one character, and decodes a lone surrogate as U+FFFD (as Go's
+`encoding/json`, and so Rex's decoder, does) rather than failing the whole lockfile. It also hands
+back each top-level member's text exactly as written (`Util.json_decode(s, { members = t })`,
+sliced from the source by the decoder's positions), and a rejected entry is written back as that
+text, whitespace included. The decoder was also rewritten to scan with `string.find` rather than
+a character at a time: 1,000 pins decode in about 4.3 ms inside Rex, against 12.9 ms before.
+
+The same review found that a rejected entry was kept only while its plugin wasn't installed: for an
+installed plugin (or clutch.rex), `Lock.update` read the checkout's commit and replaced the entry,
+so an unrelated Clean turned `null` into a valid pin of the current HEAD. Now an entry that is
+still the one read from the file and that `check_entry` rejects is never replaced from a checkout,
+for installed plugins and clutch.rex alike, except by an explicit repair:
+- editing or removing the entry by hand (the next read takes the new text);
+- removing the plugin from the spec (its entry goes, as before);
+- an Update (or Sync's update step) that brings that plugin to its latest commit, or finds it
+  there, without failing. Update's job is writing new pins, and it never reads the old entry, so
+  recording the commit it chose repairs the entry. Clean, Install, Build, Restore, and an update
+  limited to other plugins write the entry back unchanged.
 
 **Trade-offs:** Restore compares commits only, so it accepts the locked commit from a fork the
 lockfile didn't name. A malformed entry blocks installing its plugin with `lockfile_install` on
-until it is fixed or removed, rather than falling back to the remote tip.
+until it is fixed or removed, rather than falling back to the remote tip. An installed plugin with
+a malformed entry has no usable pin (Restore fails it, `strict_lockfile` refuses it) until it is
+fixed by hand or the plugin is updated; an Update of everything repairs it along with the rest,
+without asking.
 
 **Revisit if:** Users move plugins between forks often enough that restore should handle it.
 
@@ -938,6 +964,15 @@ stays then (it is removed only when nothing changed), as does the discard record
 what holds the plugin back. When the discard raises (the operation lock was lost), the mark is
 removed only if no discard record is on disk, that is, when no file can have changed.
 
+The same review also found that the activation check didn't cover a
+plugin that was already loaded or still loading. Its next new module went straight to the
+`strict_lockfile` check, so an eager plugin read a module from a checkout marked after it loaded.
+Now every first read of a module or `plugin/*.lua` file from a loaded or loading plugin runs
+`Loader.held_back_now` too (the same few file opens). A mark written while a plugin loads stops
+the rest of that load: its remaining `plugin/*.lua` files and modules are refused, the error is
+recorded on the plugin, and it stays held back. Modules it read before the mark stay in
+`package.loaded` and keep working; only new reads are refused.
+
 **Trade-offs:** A plugin whose `.git` is a file (a linked worktree) gets no mark, so a retry
 there doesn't finish its submodules and the plugin isn't held back. A run that dies after
 writing the mark holds the plugin back even if HEAD never moved, until an update or restore
@@ -1111,6 +1146,27 @@ the collision protection). A run started by hand now reserves its id after the c
 background run is told the directory its launcher reserved it in (`job_state=`) and records
 itself there for the whole run (`Job.pin`), including a failed config load.
 
+**Revisited (2026-12-10, fifth review):** a background run that starts another one (pinned to
+directory A, its loaded config naming B) reserved the child's id in A but passed `job_state=B`,
+splitting the child's reservation and status across directories again. `Job.start` now passes
+the directory the reservation was made in (`Job.state_dir()`: the pinned one, else the config's).
+
+The same review found that pruning removed a run that hadn't finished after `ABANDON_SECONDS`
+by age alone: a laptop asleep across that day, with a newer run owning the pointer, lost a live
+run's status and open log. Age is now only a precondition. Each run records the pid of the
+process it runs in, `jobs/runs/<id>/pid`: the launcher shell runs `rex do` in the background,
+writes `$!`, and `wait`s for it (so it still records the exit status); a run started by hand
+inside Rex writes its `rex do` process's pid (`$PPID` of a command it starts, one process). An
+unfinished run older than a day is removed only when its pid is recorded and `ps -p` lists no such
+process (`Job.alive`, one process per such run per prune). A run with no pid (an earlier version's,
+a launcher that died before writing it, a hand-started run outside Rex) is never removed while
+unfinished. The 60-second policy for a reservation that never recorded a status is unchanged.
+Trade-offs: a reused pid, or `ps` failing, makes a dead run look alive, which only delays pruning;
+unfinished runs with no pid accumulate until removed by hand (they are a few small files each).
+The launcher's `rex do` now runs as a background job of its shell, so it ignores SIGINT (POSIX
+shells do that for asynchronous commands without job control); nothing sends it one, since the
+run is detached.
+
 ## 24. `strict_lockfile` rechecks a plugin's checkout before reading new modules
 
 **Status:** Active (2026-12-10)
@@ -1168,7 +1224,11 @@ tree (mode `100644` or `100755`, from one `git ls-tree -r -z --full-tree <commit
 commit, kept since a commit's tree never changes), and the file, read once, must equal that blob
 (`git cat-file blob <oid>`, one process per file). The loader then compiles those same bytes
 (`loadstring`, named the way `loadfile` names the file, so errors and tracebacks are unchanged)
-instead of opening the file again. That refuses modified files whether or not the edit is staged,
+instead of opening the file again. It first drops what that runtime's `loadfile` skips and its
+string compiler doesn't (a fifth review found Lua 5.4 loading a module with a UTF-8 BOM or a `#!`
+line through `loadfile` and refusing the same bytes): under PUC Lua a leading BOM (5.2 and later)
+and a first line starting with `#`, whose newline stays so line numbers don't shift. LuaJIT treats
+files and strings alike, and GopherLua skips neither, so there the bytes go in unchanged. That refuses modified files whether or not the edit is staged,
 untracked and ignored files, files reached through a directory link (tracked or not, since the
 tree lists no path through it), tracked symlinks (mode `120000`), and edits hidden by
 assume-unchanged or skip-worktree; and a change after the check never runs. A file that differs

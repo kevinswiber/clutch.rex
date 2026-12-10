@@ -48,9 +48,15 @@ function M.pin(state_dir)
   pinned = state_dir
 end
 
+--- The state directory runs are recorded under: the pinned one (see `M.pin`), else the config's.
+---@return string
+function M.state_dir()
+  return pinned or Config.options.state_dir
+end
+
 ---@return string
 function M.dir()
-  return Util.join(pinned or Config.options.state_dir, "jobs")
+  return Util.join(M.state_dir(), "jobs")
 end
 
 --- Background runs keep their files in their own directory, `jobs/runs/<id>/`: `status.json`,
@@ -144,6 +150,45 @@ function M.exit_path(id)
   return Util.join(M.run_dir(id), "exit")
 end
 
+--- Where run `id` records the pid of the process it runs in: `rex do`'s, written by the shell that
+--- launched a background run, or by a run started by hand itself (`M.record_own_pid`). Pruning
+--- removes an unfinished run only once that process is gone (`M.prune_runs`).
+---@param id string
+---@return string
+function M.pid_path(id)
+  return Util.join(M.run_dir(id), "pid")
+end
+
+--- Record the pid of the `rex do` process running this script as run `id`'s owner. Inside Rex,
+--- a command started with `rex.exec` is a child of that process, so its `$PPID` is the pid. Not
+--- recorded elsewhere (the tests run the script inside their own interpreter), so such a run is
+--- never pruned before it finishes.
+---@param id string
+function M.record_own_pid(id)
+  if type(rex) ~= "table" or rex.exec == nil then
+    return
+  end
+  local res = Process.exec({ "/bin/sh", "-c", 'echo "$PPID"' }, { timeout = 5 })
+  local pid = res and res.ok and tonumber(Util.trim(res.stdout))
+  if pid and pid > 1 then
+    Fs.write_file(M.pid_path(id), tostring(pid) .. "\n")
+  end
+end
+
+--- Whether process `pid` exists (whoever owns it). Anything other than a clear "no such process"
+--- from `ps` counts as alive, and a reused pid looks alive too: both only delay pruning.
+---@param pid integer
+---@return boolean
+function M.alive(pid)
+  local res = Process.exec({ "ps", "-p", tostring(pid), "-o", "pid=" }, { timeout = 5 })
+  if not res or res.timed_out or res.ok then
+    return true
+  end
+  -- `ps` exits 1 when it lists no process (and for a pid out of range); 127 and the like mean it
+  -- didn't run.
+  return not (res.code == 1 and Util.trim(res.stdout or "") == "")
+end
+
 --- Seconds after which a run that was started but never reported in is shown as unconfirmed.
 M.CONFIRM_SECONDS = 60
 
@@ -221,8 +266,8 @@ function M.last()
   return M.run(data.id)
 end
 
---- Seconds after which a run that never finished is abandoned and may be pruned: its process
---- died without the launcher recording an exit (no background run takes this long).
+--- Seconds after which a run that never finished may be pruned, once its recorded process is
+--- gone too (see `M.prune_runs`): it died without the launcher recording an exit.
 M.ABANDON_SECONDS = 24 * 3600
 
 --- Whether run `id`'s record is final: it finished, its launcher recorded an exit, or it is an
@@ -242,12 +287,23 @@ local function run_final(id, legacy)
   return Fs.fast_file_exists(M.exit_path(id)), data ~= nil
 end
 
+--- Whether the process that owns unfinished run `id` is known to be gone: it recorded a pid
+--- (`M.pid_path`) and no process has it. A run with no pid recorded is never taken for gone.
+---@param id string
+---@return boolean
+local function owner_gone(id)
+  local raw = Fs.read_file(M.pid_path(id))
+  local pid = raw and tonumber(raw:match("^%s*(%d+)"))
+  return pid ~= nil and pid > 1 and not M.alive(pid)
+end
+
 --- Prune run records. The newest `KEEP_RUNS` finished runs are kept (the latest run's and
 --- `keep`'s always), older finished runs are removed. A run that hasn't finished (it may still
---- be running, e.g. a long `check`) is never counted or removed, unless it is abandoned: a
---- reservation that never recorded a status after `CONFIRM_SECONDS`, or a run that hasn't
---- finished after `ABANDON_SECONDS`. Ids start with the time the run was reserved, so they sort
---- by age.
+--- be running, e.g. a long `check`, or its machine slept) is never counted, and is removed only
+--- once abandoned: a reservation that never recorded a status after `CONFIRM_SECONDS`, or a run
+--- that hasn't finished after `ABANDON_SECONDS` and whose process is gone (`owner_gone`; one
+--- `ps` per such run). Age alone never removes a run that recorded a status. Ids start with the
+--- time the run was reserved, so they sort by age.
 ---@param keep? string
 function M.prune_runs(keep)
   local now = os.time()
@@ -270,7 +326,9 @@ function M.prune_runs(keep)
         kept = kept + (done and 1 or 0)
       elseif done then
         final[#final + 1] = { path = entry.path, id = id, time = time }
-      elseif now - time > (recorded and M.ABANDON_SECONDS or M.CONFIRM_SECONDS) then
+      elseif not recorded and now - time > M.CONFIRM_SECONDS then
+        Fs.rm_rf(entry.path)
+      elseif recorded and now - time > M.ABANDON_SECONDS and owner_gone(id) then
         Fs.rm_rf(entry.path)
       end
     end
@@ -420,21 +478,27 @@ function M.start(cmd, args, opts)
   M.write_run(id, { cmd = cmd, state = "started", started_at = started_at, log = log })
   M.publish(id)
   M.prune_runs(id)
-  local script_args = { job = id, job_state = Config.options.state_dir }
+  -- The directory the id was just reserved in, which is the pinned one when this runs inside a
+  -- background run (a nested start), not necessarily the one its config names.
+  local script_args = { job = id, job_state = M.state_dir() }
   for k, v in pairs(args or {}) do
     if k ~= "job" and k ~= "job_state" then
       script_args[k] = v
     end
   end
   -- The shell stays to record `rex do`'s exit status: if it exits before the script reports in
-  -- (say the server went away between launch and connection), the run shows as failed.
+  -- (say the server went away between launch and connection), the run shows as failed. It also
+  -- records `rex do`'s pid, so pruning can tell a run that is still going (however long, say
+  -- across a laptop's sleep) from one whose process died without an exit record.
   local argv = {
     "/bin/sh",
     "-c",
-    'log=$1; exitf=$2; shift 2; "$@" >"$log" 2>&1 </dev/null; printf \'%s\\n\' "$?" >"$exitf"',
+    'log=$1; exitf=$2; pidf=$3; shift 3; "$@" >"$log" 2>&1 </dev/null & pid=$!; '
+      .. 'printf \'%s\\n\' "$pid" >"$pidf"; wait "$pid"; printf \'%s\\n\' "$?" >"$exitf"',
     "sh",
     log,
     M.exit_path(id),
+    M.pid_path(id),
   }
   for _, a in ipairs(M.script_argv(cli, cmd, script_args, server_address(opts.at_load))) do
     argv[#argv + 1] = a
