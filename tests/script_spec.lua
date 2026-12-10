@@ -281,16 +281,20 @@ test("install.missing: starts one background install, never waits, guards agains
     clutch.setup({ { url = url_a, name = "a.rex" }, { url = url_b, name = "b.rex" } }, opts)
     assert_eq(#started, 2, "a different missing set launches again")
 
-    -- An operation in progress (lock held, not stale) also suppresses the launch.
-    Fs.mkdir_p(Util.join(opts.root, ".lock"))
-    Fs.write_file(Util.join(opts.root, ".lock", "started"), tostring(os.time()) .. "\n")
+    -- An operation in progress (lock held) also suppresses the launch.
+    -- Another process holds it: a separate copy of the lock module, with its own helper.
+    local saved_oplock = package.loaded["clutch.manage.oplock"]
+    package.loaded["clutch.manage.oplock"] = nil
+    local other = require("clutch.manage.oplock")
+    package.loaded["clutch.manage.oplock"] = saved_oplock
+    assert_true(other.acquire(), "another process takes the lock")
     Fs.write_file(Util.join(opts.state_dir, "jobs", "install-missing"), "0\nold\n")
     clutch.setup({ { url = url_a, name = "a.rex" } }, opts)
     assert_eq(#started, 2, "lock held: no launch")
     local res = Job.start("sync")
     assert_eq(res.started, false)
     assert_true(res.busy, "busy reported")
-    Fs.rm_rf(Util.join(opts.root, ".lock"))
+    other.release()
 
     -- Off by default.
     Fs.write_file(Util.join(opts.state_dir, "jobs", "install-missing"), "0\nold\n")

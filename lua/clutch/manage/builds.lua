@@ -14,6 +14,7 @@
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
+local Oplock = require("clutch.manage.oplock")
 local Util = require("clutch.core.util")
 
 ---@class ClutchBuildRecord
@@ -75,6 +76,7 @@ function M.save()
   if not encoded then
     return false, err
   end
+  Oplock.ensure()
   return Fs.write_file(M.path(), encoded .. "\n")
 end
 

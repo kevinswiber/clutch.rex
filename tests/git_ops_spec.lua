@@ -126,30 +126,38 @@ test("install staging, operation lock, and lockfile URLs", function()
   assert_true(not Fs.exists(Util.join(plug_root, "plug-bad")), "a failed checkout must not leave a plugin dir")
   assert_true(not Config.plugins["plug-bad"]._.installed)
   for _, entry in ipairs(Fs.list_dir(plug_root)) do
-    assert_true(entry.name:sub(1, 1) ~= ".", "no staging or lock dirs should remain: " .. entry.name)
+    -- `.oplock` is the operation lock's file, which stays (unlocked) between operations.
+    assert_true(entry.name:sub(1, 1) ~= "." or entry.name == ".oplock", "no staging dirs should remain: " .. entry.name)
   end
 
   local lock = Util.json_decode(Fs.read_file(lock_path))
   assert_eq(lock["plug-good"].url, repo.url, "lockfile should record the plugin URL")
   assert_eq(lock["plug-good"].commit, repo.first_commit)
 
-  -- A live lock held by another process blocks changes and says why.
-  local lock_dir = Util.join(plug_root, ".lock")
-  Fs.mkdir_p(lock_dir)
-  Fs.write_file(Util.join(lock_dir, "started"), tostring(os.time()) .. "\n")
+  -- A lock held by another process blocks changes and says why. (A separate copy of the lock
+  -- module plays the other process.)
+  local saved_oplock = package.loaded["clutch.manage.oplock"]
+  package.loaded["clutch.manage.oplock"] = nil
+  local other = require("clutch.manage.oplock")
+  package.loaded["clutch.manage.oplock"] = saved_oplock
+  assert_true(other.acquire(), "another process takes the lock")
   local busy = clutch.install()
   assert_true(busy.busy ~= nil, "install should report the busy lock")
   assert_eq(#busy.installed, 0)
   assert_true(busy.failed[1].error:find("Another clutch.rex operation", 1, true) ~= nil, busy.failed[1].error)
   local busy_sync = clutch.sync()
   assert_true(busy_sync.busy ~= nil and busy_sync.update.updated ~= nil)
-  assert_true(Fs.is_dir(lock_dir), "a busy caller must not remove someone else's lock")
+  assert_true(other.ensure(), "a busy caller leaves the holder's lock alone")
+  other.release()
 
-  -- A stale lock (older than the timeout) is taken over.
-  Fs.write_file(Util.join(lock_dir, "started"), tostring(os.time() - 100000) .. "\n")
+  -- Once it's released, the next operation runs; a leftover lock directory of an earlier
+  -- version (here with a fresh start time) doesn't block it and is swept.
+  local lock_dir = Util.join(plug_root, ".lock")
+  Fs.mkdir_p(lock_dir)
+  Fs.write_file(Util.join(lock_dir, "started"), tostring(os.time()) .. "\n")
   local after = clutch.install()
   assert_true(after.busy == nil, Util.inspect(after.failed))
-  assert_true(not Fs.exists(lock_dir), "lock should be released after the operation")
+  assert_true(not Fs.exists(lock_dir), "the old lock directory is swept")
 end)
 
 test("integrity: verify, strict_lockfile, lockfile-first install, origin drift, log", function()

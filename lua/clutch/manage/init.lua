@@ -143,10 +143,9 @@ local function run_build(plugin, commit)
   if not pok then
     return false, perr
   end
-  Oplock.heartbeat()
+  Oplock.ensure()
   local ok, err = M.build_plugin(plugin)
   Builds.record(plugin, commit, ok, err)
-  Oplock.heartbeat()
   return ok, err
 end
 
@@ -177,13 +176,17 @@ end
 --- back if an update stopped halfway through swapping it (see `Me.recover`). Call only while
 --- holding the lock.
 local function sweep_staging()
+  Oplock.ensure()
   local entries = Fs.list_dir(Config.options.root)
   for _, entry in ipairs(entries) do
     if entry.type == "directory" and entry.name:sub(1, 9) == ".staging-" then
       Fs.rm_rf(entry.path)
-    elseif entry.type == "directory" and (entry.name:sub(1, 10) == ".lock-new-" or entry.name:sub(1, 11) == ".lock-dead-") then
-      -- Left by a process that died while creating or removing the operation lock. We hold
-      -- the lock, so none of them can still become it.
+    elseif
+      entry.type == "directory"
+      and (entry.name == ".lock" or entry.name:sub(1, 6) == ".lock-")
+    then
+      -- The directory lock of earlier versions (`.lock`) and what its takeovers left behind
+      -- (`.lock-new-*`, `.lock-dead-*`, `.lock-stale-*`). The lock is `.oplock` now.
       Fs.rm_rf(entry.path)
     end
   end
@@ -197,6 +200,7 @@ end
 ---@return boolean ok
 ---@return string? err
 local function promote(from, to)
+  Oplock.ensure()
   local ok, err = Fs.rename_noreplace(from, to)
   if not ok then
     Fs.rm_rf(from)
@@ -564,6 +568,7 @@ end
 local function swap_me(me, staged)
   -- Every module is in memory before the files change, so this run never mixes versions.
   Me.preload()
+  Oplock.ensure()
   local ok, err = Fs.swap_dir(staged.dir, me.dir, Me.aside_path())
   if not ok then
     Fs.rm_rf(staged.dir)
@@ -714,6 +719,7 @@ local function clean_unlocked(opts)
     elseif opts.dry_run then
       summary.removed[#summary.removed + 1] = item.name
     else
+      Oplock.ensure()
       local ok, err = Fs.rm_rf(item.dir)
       if ok then
         summary.removed[#summary.removed + 1] = item.name

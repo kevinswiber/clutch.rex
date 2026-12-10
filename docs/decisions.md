@@ -126,7 +126,9 @@ queued operations instead of refusals.
 **Revisited (2026-12-10):** a lock whose owner died before writing `started` never expired, and
 two processes taking over the same stale lock could delete each other's fresh one. Takeover and
 release are now ownership-aware; see 14 and 22. A live owner writes a heartbeat, so an operation
-that runs longer than the stale threshold is no longer taken over (22).
+that runs longer than the stale threshold is no longer taken over (22). Since 28 the lock is an
+OS file lock held for the operation's lifetime: it never goes stale and is never taken over, so
+the stale-lock trade-off above no longer applies.
 
 ## 5. The lockfile records each plugin's URL
 
@@ -365,7 +367,7 @@ subprocess under Rex). **A hand-kept list, `Me.MODULES`, enforced by a test.**
 
 ## 14. The operation lock knows its owner
 
-**Status:** Revisited (2026-12-10), see 22
+**Status:** Superseded by 28 (via 22)
 
 **Goal:** A lock left by a process that died always expires, and no process ever deletes a lock
 that another live process holds.
@@ -398,8 +400,12 @@ external review (2026-12-10) reproduced two failures of that: a stale contender 
 another contender's fresh replacement aside, and a third process then acquired the vacant path
 while the replacement's owner's lock was stranded aside; and release could delete a replacement
 created between its token check and its `rm -rf`. Both come from acting on the path `.lock`
-after checking what was there, with nothing tying the action to the lock that was checked. 24
-replaces the takeover and release protocol.
+after checking what was there, with nothing tying the action to the lock that was checked. 22
+replaced the takeover and release protocol, and 28 the whole directory lock.
+
+The rejected `flock` option above assumed the helper had to outlive each `rex.exec` call. It
+doesn't: `rex.exec.start` with `stdin = true` keeps a helper running for as long as the action or
+script that started it, which is exactly the operation's lifetime (28).
 
 **Trade-offs:** Locks written by older versions (no token) are never released by a new version
 that didn't write them, and an older version's release still removes any lock.
@@ -660,7 +666,7 @@ should hold the plugin back like a failed build.
 
 ## 22. Lock removal claims the lock's generation first
 
-**Status:** Active (2026-12-10)
+**Status:** Superseded by 28
 
 **Goal:** Fix the two interleavings the review reproduced against 14: a stale-lock takeover must
 never displace a live owner's lock, with any number of contenders, and release must never remove
@@ -734,6 +740,14 @@ checked (an ABA problem), and putting a wrongly moved lock back can't be made at
 **Revisit if:** Rex's Lua gains `flock` or an atomic no-replace rename, or an operation step
 legitimately runs longer than the stale threshold without a heartbeat (a long build: add a
 heartbeat around it or a build timeout).
+
+**Superseded (2026-12-10, third review):** the review reproduced the "frozen claimant" window
+above with only this implementation (a superseded claimant resumed, renamed the replacement lock
+away, and a third caller acquired the vacant path while the replacement's owner still ran), and
+showed that five expired claim levels left the lock busy for good with no way to recover. Both
+come from judging liveness by time. 28 replaces the directory lock with an OS file lock held by
+a helper process for the operation's lifetime; none of the claims, heartbeats, or staleness
+rules above remain.
 
 ## 23. Each background run has its own status file
 
@@ -817,3 +831,74 @@ first time after the config load costs one git process.
 
 **Revisit if:** Rex exposes file metadata (mtime) to Lua, which would let the working tree check be
 cached until something changes, or users report the per-module cost after startup.
+
+## 28. The operation lock is an OS file lock held by a helper process
+
+**Status:** Active (2026-12-10)
+
+**Goal:** Exactly one operation changes the plugin root at a time, with no window in which a
+live operation's lock can be taken from it, and a crashed operation's lock is free at once
+without anyone having to clean up after it. Replaces 22 (and the directory lock of 4 and 14).
+
+**What we had:** 22's directory lock with per-generation removal claims. The third review
+reproduced two failures with only that code: a claimant stalled past `CLAIM_GRACE` was
+superseded, then resumed and renamed the replacement lock away, and a third caller acquired the
+vacant path while the replacement's owner was still running; and five expired claim levels left
+the lock "busy" forever. Both follow from inferring liveness from timestamps: any time limit can
+be outlived by a process that is suspended rather than dead.
+
+**Constraints:** Lua has no `flock`. Operations run in separate processes (actions, detached
+`rex do` scripts, terminal scripts). Rex stops the commands an action, handler, timer, or script
+started when it finishes, and kills an action after 30 seconds. Code must run under GopherLua,
+LuaJIT, and Lua 5.4.
+
+**Options considered:**
+- More rename choreography (fencing claimants, unbounded claim levels). Rejected: every variant
+  still infers liveness from time, so a suspended process always has a window.
+- `flock(1)`. Rejected as the primary: not on stock macOS.
+- `shlock(1)` (macOS). Rejected: a PID file, so liveness is again a guess (PID reuse).
+- `lockf(1)` (macOS, BSD). Possible, but not on Linux, and it deletes its lock file unless `-k`.
+- **A `perl` helper that takes `flock(LOCK_EX)` on `<root>/.oplock` and holds it until its
+  standard input closes.** `perl` ships with macOS and nearly every Linux distribution, and its
+  `flock` is the kernel's.
+
+**Decision:**
+- `Oplock.acquire` starts the helper through `Process.hold`: inside Rex, `rex.exec.start` with
+  `stdin = true` (the first output line arrives through the `stdout` callback while `h:wait(0.01)`
+  polls); under LuaJIT and Lua 5.4, `io.popen(..., "w")` with the helper's output sent through a
+  FIFO, so the first line is read with a blocking read. The helper retries a non-blocking lock
+  for 50 ms (to ride over a `held()` probe), prints `busy` and exits 75 if it can't, or writes
+  `<id> <pid>` into `.oplock` and prints `ok <pid>`.
+- The lock is released when the helper exits: `Oplock.release` closes its standard input. If
+  the Lua side dies, or Rex stops the action or script that started the helper, the kernel drops
+  the lock with the helper. Nothing goes stale, nothing is taken over, nothing needs sweeping.
+  `.oplock` is never deleted or renamed (deleting a lock file is the classic `flock` race).
+- `Oplock.held` probes with a shared non-blocking lock in a short-lived `perl` and reports the
+  holder's age from `.oplock`.
+- Fencing: the lock can still be lost if the helper is killed from outside or `.oplock` is
+  replaced. `Oplock.ensure()` checks that the helper still runs (inside Rex, where that is free)
+  and that `.oplock` still names our `<id> <pid>`; if not, it raises an error beginning
+  "clutch.rex lost the operation lock", which aborts the operation. It is called before every
+  git command, before each parallel git job, before a build, in the staging sweep, before
+  promote, the self-update swap, removing a checkout in clean, and writing the lockfile, build
+  records, the shell trust store, snapshots, and loaders, and when an operation re-enters a lock
+  it holds. A new holder writes `.oplock` before it does anything else, so once another process
+  can change anything, the old owner's next `ensure()` fails.
+- Re-entrancy within one Lua state is kept (`sync` holds the lock across install, clean, update).
+- The staging sweep removes the directory lock of earlier versions (`.lock`, `.lock-new-*`,
+  `.lock-dead-*`, `.lock-stale-*`), which nothing uses any more.
+
+**Trade-offs:**
+- clutch.rex needs `perl` to change the plugin root. Without it, operations fail with "clutch.rex
+  needs `perl` for its operation lock" (read-only commands still work).
+- Each acquire starts one `perl` (about 10 ms), and each `held()` probe another.
+- An earlier version running at the same time as this one uses the old `.lock` directory and
+  isn't excluded, and this version's sweep removes that directory. That needs an old-version
+  operation still running after the new code was installed and loaded, i.e. during a self-update.
+- Between an `ensure()` and the change it guards there is still a gap of one call. It matters only
+  if the helper is killed from outside in that gap and another operation starts and acts in it.
+- On a network filesystem the lock is only as good as that filesystem's `flock`.
+
+**Revisit if:** a supported platform lacks `perl` (then add `flock(1)` and `lockf -k` helpers),
+or Rex's Lua gains a file-locking call.
+

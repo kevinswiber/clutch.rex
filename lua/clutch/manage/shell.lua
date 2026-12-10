@@ -157,6 +157,7 @@ function M.save_trust(trust)
   if not encoded then
     return false, err or "Failed to encode shell trust store"
   end
+  Oplock.ensure()
   return Fs.write_file(M.trust_path(), encoded .. "\n")
 end
 
