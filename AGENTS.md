@@ -25,7 +25,7 @@ Notes for anyone, human or agent, changing clutch.rex itself. To use clutch.rex,
 | `lua/clutch/manage/lock.lua` | `clutch-lock.json` |
 | `lua/clutch/manage/oplock.lua` | Cross-process lock around operations that change the plugin root |
 | `lua/clutch/manage/shell.lua` | Shell hook discovery and SHA-256 approvals |
-| `lua/clutch/manage/me.lua` | clutch.rex managing its own checkout: when it is safe to change, `preload()` |
+| `lua/clutch/manage/me.lua` | clutch.rex managing its own checkout: when it is safe to change, `preload()`, recovering an interrupted swap |
 | `lua/clutch/manage/job.lua` | Starting `bin/clutch.lua` in the background, its log and status file, the `install.missing` guard |
 | `lua/clutch/script.lua`, `bin/clutch.lua` | The `rex do bin/clutch.lua cmd=...` script: loads the spec by running the user's config, runs one operation, reloads |
 | `bin/reload` | Finds the `rex` CLI and reloads the config; the README bootstrap runs it after cloning |
@@ -37,14 +37,15 @@ Notes for anyone, human or agent, changing clutch.rex itself. To use clutch.rex,
 ## Rules that are easy to break
 
 - Plugin names are validated in `core/spec.lua` (`validate_name`). Never build a path under the plugin root from anything else.
-- Entries in the plugin root that start with `.` (`.lock`, `.staging-*`) belong to clutch.rex. `update_state` skips them; keep it that way.
+- Entries in the plugin root that start with `.` (`.lock`, `.staging-*`, `.old-clutch.rex-*`) belong to clutch.rex. `update_state` skips them; keep it that way.
 - Installs clone into a `.staging-*` directory and are moved into place only after checkout and signature checks pass. Don't check out or build in the final directory before that move.
 - Public operations that change the plugin root go through `Oplock.with_lock` (see the bottom of `manage/init.lua`). New ones should too.
 - Spec fields: when you add one, add it to `SCALAR_FIELDS` or `SPEC_FIELDS` (and `FIELD_TYPES`) in `core/spec.lua`, to `lua/clutch/types.lua`, and to the Fields table in the README. Otherwise users get "unknown field" warnings for it.
 - `clutch.lua` files inside plugins run in a sandbox with an allowlist (`PKG_ALLOWED_FIELDS`). Don't widen it without a reason.
 - Every git command must go through `git.lua`, which adds the hardening flags.
 - clutch.rex's own entry (`Config.me_plugin`) is never in `Config.plugins`, so it is never loaded, installed, or cleaned. Operations that should include it (update, check, restore, verify, status, health, log, `Lock.update`) add it explicitly, last, and only change it when `Me.manageable` says so.
-- clutch.rex updates its checkout in place while running. A new module under `lua/clutch/` must be added to `Me.MODULES` in `manage/me.lua`, so `Me.preload()` loads it before the checkout changes; `tests/self_update_spec.lua` fails until it is.
+- clutch.rex never checks out over its own running checkout. Updates and restores stage the new version in a `.staging-*` clone, then swap directories with `Fs.swap_dir` (old one aside to `.old-clutch.rex-*`, new one in, old one removed); `Me.recover`, run by the staging sweep at the start of install and update, renames the old one back if a run died between the renames. Keep it that way.
+- A new module under `lua/clutch/` must be added to `Me.MODULES` in `manage/me.lua`, so `Me.preload()` loads it before the swap; `tests/self_update_spec.lua` fails until it is.
 
 ## Tests
 

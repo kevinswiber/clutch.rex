@@ -255,11 +255,13 @@ clutch.rex changes its own checkout only when all of these hold:
 
 - it is a git checkout,
 - it is directly in the plugin root, where the bootstrap clones it (`~/.local/share/rex/clutch/clutch.rex`),
-- it has no uncommitted changes to tracked files. `force=true` doesn't override this.
+- it has no uncommitted changes and no untracked files (an update replaces the whole directory). `force=true` doesn't override this.
 
 Otherwise it is left alone and the results say why, for example "not in the plugin root" for a checkout you picked with `REX_CLUTCH_PATH`. Update that one with git yourself.
 
-It updates in place, after every plugin, and the run reloads your config afterwards so the new version loads. If the new version fails to load, Rex keeps running the previous config. **Plugins: Restore from Lockfile** puts clutch.rex back at the commit in your lockfile; if that can't run, `git -C ~/.local/share/rex/clutch/clutch.rex checkout <commit>` does the same.
+It updates after every plugin. The new version is prepared in a hidden `.staging-*` directory in the plugin root: a local copy of your checkout that keeps its git settings (remotes, branch tracking), fetched, checked out, and signature-checked when you require signatures. If any step fails, the staging directory is removed and your checkout isn't touched. Otherwise the old checkout is renamed to `.old-clutch.rex-*`, the new one is renamed into place, and the old one is removed. If the run stops between those two renames, the next operation renames the old checkout back. Local branches and stashes in the old checkout are not carried over.
+
+The run then reloads your config so the new version loads. If the new version fails to load, Rex keeps running the previous config. **Plugins: Restore from Lockfile** puts clutch.rex back at the commit in your lockfile; if that can't run, `git -C ~/.local/share/rex/clutch/clutch.rex checkout <commit>` does the same.
 
 To pin clutch.rex, add a spec for it in your plugin specs:
 
@@ -287,7 +289,7 @@ Approve hooks in **Plugins: Shell Hooks** after an install or update brings them
 - **`clutch.lua` sandboxing:** Plugin self-metadata runs in an empty Lua sandbox (no globals, no bytecode) with an explicit allowlist (`name`, `main`, `dependencies`, `opts`, `shell`). Plugins cannot inject `build`, `init`, `config`, `settings`, `keys`, or `actions`.
 - **Plugin names:** A plugin's `name` (explicit, derived from its URL, or set by its own `clutch.lua`) must be a single directory name of letters, digits, `.`, `_`, and `-`. Names starting with `.`, ending in `.cloning`, or reserved by clutch.rex (`shell`, `clutch.rex`) are rejected, so no spec can place a plugin outside the plugin root. A spec whose repo is named `clutch.rex` configures clutch.rex itself (see [Updating clutch.rex](#updating-clutchrex)); a plugin's `clutch.lua` can't.
 - **Git hardening:** All git commands run with `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.ext.allow=never`; `http://` and `git://` URLs are rejected by default (`security.allow_insecure_urls = false`).
-- **Staged installs:** A plugin is cloned, checked out at its locked or configured revision, and signature-checked in a hidden `.staging-*` directory under the plugin root, then moved into place. A clone that fails any step leaves nothing behind, so an unverified or wrong-revision checkout is never loaded. Leftover staging directories from an interrupted install are removed on the next install.
+- **Staged installs:** A plugin is cloned, checked out at its locked or configured revision, and signature-checked in a hidden `.staging-*` directory under the plugin root, then moved into place. A clone that fails any step leaves nothing behind, so an unverified or wrong-revision checkout is never loaded. Leftover staging directories from an interrupted install or update are removed by the next install or update. clutch.rex's own updates are staged the same way (see [Updating clutch.rex](#updating-clutchrex)).
 - **One operation at a time:** Install, update, clean, restore, sync, and build hold a lock (`<root>/.lock`). A second caller gets a "another clutch.rex operation is running" error instead of racing the first. A lock older than 10 minutes (or three times `git.timeout`) is treated as abandoned and taken over.
 - **Lockfile integrity:** `clutch_install` honors exact 40-char SHAs in `clutch-lock.json` by default (`security.lockfile_install = true`). Each entry also records the plugin's URL; a locked commit is ignored if the spec now points at a different URL, and `clutch_verify` reports the mismatch. Set `security.strict_lockfile = true` to refuse loading remote plugins whose `HEAD` or working tree diverges from `clutch-lock.json`, and `verify_signature = true` (global or per-plugin) to require valid GPG/SSH git signatures.
 
@@ -346,12 +348,13 @@ rex config check tests/bootstrap_spec.lua
 rex config check tests/script_spec.lua
 rex config check tests/self_update_spec.lua
 rex config check tests/self_update_pin_spec.lua
+rex config check tests/self_update_swap_spec.lua
 
 # Standalone LuaJIT / Lua
 for t in tests/*_spec.lua; do luajit "$t" && lua5.4 "$t" || break; done
 ```
 
-`tests/bootstrap_spec.lua` runs the Quick start bootstrap from this README against a local copy of your working tree, under a temporary `HOME`, both with `rex config check` and with plain Lua. The top of that file lists its options. `tests/script_spec.lua` tests `bin/clutch.lua`; under plain Lua it also starts a scratch Rex server (temporary socket and directories) and runs the script with `rex do` against it. `tests/self_update_spec.lua` and `tests/self_update_pin_spec.lua` cover clutch.rex updating itself, using a fake clutch.rex checkout in a temporary plugin root.
+`tests/bootstrap_spec.lua` runs the Quick start bootstrap from this README against a local copy of your working tree, under a temporary `HOME`, both with `rex config check` and with plain Lua. The top of that file lists its options. `tests/script_spec.lua` tests `bin/clutch.lua`; under plain Lua it also starts a scratch Rex server (temporary socket and directories) and runs the script with `rex do` against it. `tests/self_update_spec.lua`, `tests/self_update_pin_spec.lua`, and `tests/self_update_swap_spec.lua` cover clutch.rex updating itself, using a fake clutch.rex checkout in a temporary plugin root.
 
 ## Example plugins
 
