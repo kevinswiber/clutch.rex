@@ -416,3 +416,29 @@ are percent-encoded so nothing from plugin metadata can start a new line in a lo
 
 **Revisit if:** Plugin authors need hooks that locate their own files (then export the plugin
 directory to the hook), or users want `shell = true` hooks pinned too.
+
+## 16. Plugin metadata keeps its provenance at every depth
+
+**Status:** Active (2026-12-10)
+
+**Goal:** Everything that comes from a plugin's `clutch.lua` is treated as plugin metadata,
+including the dependencies it declares and their dependencies.
+
+**What we had:** The top-level metadata spec was added with `is_pkg`, but its `dependencies` were
+normalized as if the user had written them. A nested `"evil/clutch.rex"` reached clutch.rex's own
+entry and could point self-updates at another repository, and nested specs were merged after the
+user's, so they overrode the user's `opts` and `main` for the same plugin.
+
+**Decision:** `Spec:normalize` takes the provenance and passes it to every fragment and nested
+dependency. Metadata fragments at any depth go before the user's, are never `clutch.rex`'s own
+entry (ignored with a warning), skip field checks (the sandbox already filtered them), and never
+`import`. The top-level metadata fragment stays optional (it only adds to a plugin the user
+declared); a dependency the metadata declares is not optional, so it is still installed as
+`docs/writing-plugins.md` promises.
+
+**Trade-offs:** A plugin's `clutch.lua` can still add new plugins to the install set through
+`dependencies`, including local directories (`"~/x"`, `"/abs/x"`), which then load as `dir`
+plugins. That was already the case; restricting it is a separate decision.
+
+**Revisit if:** Users want metadata dependencies to need confirmation before they are installed,
+or to be limited to remote URLs.

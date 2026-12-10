@@ -108,7 +108,7 @@ return {
 }
 ```
 
-`clutch.lua` runs in an empty sandbox and may only set `name`, `main`, `dependencies`, `opts`, and `shell`; anything else is ignored. User specs are always merged **after** `clutch.lua`, so user `opts` and settings override the plugin's defaults.
+`clutch.lua` runs in an empty sandbox and may only set `name`, `main`, `dependencies`, `opts`, and `shell`; anything else is ignored. User specs are always merged **after** `clutch.lua`, so user `opts` and settings override the plugin's defaults. The same holds for the specs in `dependencies`, at any depth: they're filtered by the same allowlist, a user's own spec for the same plugin overrides them, and they can't name or pin clutch.rex. A dependency you declare is installed, but as a dependency it loads only when your plugin does.
 
 ## Shell Hooks
 

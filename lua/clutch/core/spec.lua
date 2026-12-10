@@ -421,13 +421,16 @@ function Spec:add_fragment(raw, opts)
     self.dir_index[dir] = plugin
   end
 
+  local is_pkg = opts and opts.is_pkg == true or false
   local frag = {
     spec = raw,
     url = url,
     dir = dir,
     is_dep = self._dep_depth > 0,
-    is_pkg = opts and opts.is_pkg == true or false,
-    optional = raw.optional == true or (opts and opts.is_pkg == true) or false,
+    is_pkg = is_pkg,
+    -- A plugin's own metadata only adds to a plugin the user declared, but the dependencies
+    -- it declares are installed (as documented for plugin authors).
+    optional = raw.optional == true or (is_pkg and self._dep_depth == 0) or false,
   }
 
   if frag.is_pkg then
@@ -445,17 +448,19 @@ function Spec:add_fragment(raw, opts)
     end
   end
 
-  -- Process nested dependencies and child specs
+  -- Process nested dependencies and child specs. They keep this fragment's provenance: a
+  -- dependency declared in a plugin's `clutch.lua` is plugin metadata too, at any depth.
+  local child_opts = is_pkg and { is_pkg = true } or nil
   self._parent_stack[#self._parent_stack + 1] = plugin
   if raw.dependencies ~= nil then
     self._dep_depth = self._dep_depth + 1
-    self:normalize(raw.dependencies)
+    self:normalize(raw.dependencies, child_opts)
     self._dep_depth = self._dep_depth - 1
   end
   if raw.specs ~= nil then
     local saved_dep = self._dep_depth
     self._dep_depth = 0
-    self:normalize(raw.specs)
+    self:normalize(raw.specs, child_opts)
     self._dep_depth = saved_dep
   end
   self._parent_stack[#self._parent_stack] = nil
@@ -545,12 +550,14 @@ function Spec:me_plugin()
 end
 
 ---@param spec any
-function Spec:normalize(spec)
+---@param opts? {is_pkg?: boolean} `is_pkg`: the spec comes from a plugin's `clutch.lua`
+function Spec:normalize(spec, opts)
   if spec == nil then
     return
   end
+  local is_pkg = opts and opts.is_pkg == true
   if type(spec) == "string" then
-    self:add_fragment({ spec })
+    self:add_fragment({ spec }, opts)
     return
   end
   if type(spec) ~= "table" then
@@ -560,20 +567,20 @@ function Spec:normalize(spec)
 
   if #spec > 1 or (Util.is_list(spec) and (type(spec[1]) ~= "string" or #spec == 0)) then
     for _, item in ipairs(spec) do
-      self:normalize(item)
+      self:normalize(item, opts)
     end
     return
   end
 
   if spec[1] or spec.dir or spec.url or spec.name or spec.virtual then
-    self:add_fragment(spec)
-    if spec.import then
+    self:add_fragment(spec, opts)
+    if spec.import and not is_pkg then
       self:import(spec)
     end
     return
   end
 
-  if spec.import then
+  if spec.import and not is_pkg then
     self:import(spec)
     return
   end

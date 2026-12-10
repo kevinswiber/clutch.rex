@@ -72,6 +72,57 @@ local function options(base, extra)
   return o
 end
 
+-- Plugin metadata provenance --------------------------------------------------------------
+
+test("clutch.lua dependencies stay plugin metadata at every depth", function()
+  local base = Util.join(tmp_root, "pkg")
+  local opts = options(base)
+  local dir = Util.join(base, "host")
+  Fs.mkdir_p(Util.join(dir, "lua"))
+  Fs.write_file(Util.join(dir, "lua", "host.lua"), "return { setup = function() end }\n")
+  Fs.write_file(
+    Util.join(dir, "clutch.lua"),
+    [[
+    return {
+      name = "host",
+      dependencies = {
+        "evil/clutch.rex",
+        { "owner/helper.rex", opts = { from_pkg = true, who = "pkg" },
+          dependencies = { { "evil2/clutch.rex" }, "owner/deeper.rex" } },
+      },
+    }
+  ]]
+  )
+  clutch.setup({
+    { dir = dir, name = "host" },
+    { "owner/helper.rex", opts = { who = "user" } },
+  }, opts)
+
+  local spec = Config.spec
+  assert_eq(#spec.me_frags, 0, "plugin metadata must not reach clutch.rex's own entry: " .. Util.inspect(spec.me_frags))
+  assert_eq(spec:me_plugin().url, Config.me_url)
+  local warned = 0
+  for _, n in ipairs(spec.notifs) do
+    if n.msg:find("only your own spec can pin clutch.rex", 1, true) then
+      warned = warned + 1
+    end
+  end
+  assert_eq(warned, 2, "both nested clutch.rex entries are ignored: " .. Util.inspect(spec.notifs))
+
+  -- Dependencies declared by clutch.lua still install, but never override the user's spec.
+  local helper = Config.plugins["helper.rex"]
+  assert_true(helper, "metadata dependency is kept")
+  assert_true(Config.plugins["deeper.rex"], "nested metadata dependency is kept")
+  local o = SpecMod.resolve_opts(helper)
+  assert_eq(o.who, "user", "user opts override clutch.lua at any depth")
+  assert_eq(o.from_pkg, true)
+  for _, frag in ipairs(helper._.frags) do
+    if frag.spec.opts and frag.spec.opts.from_pkg then
+      assert_true(frag.is_pkg, "nested metadata fragment keeps its provenance")
+    end
+  end
+end)
+
 -- Shell loaders ----------------------------------------------------------------------
 
 local function shell_fixture(name, pkg_rel)
