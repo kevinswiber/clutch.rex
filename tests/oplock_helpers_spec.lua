@@ -176,13 +176,18 @@ test_plain("the lock goes when its owner exits, even if a child inherited the he
       ("Config.options.root = %q"):format(root),
       "local Oplock = require('clutch.manage.oplock')",
       "assert(Oplock.acquire())",
-      ("os.execute(%q)"):format("sleep 30 >/dev/null 2>&1 & echo $! >'" .. pidfile .. "'"),
+      ("os.execute(%q)"):format("sleep 120 >/dev/null 2>&1 & echo $! >'" .. pidfile .. "'"),
       "os.exit(0)",
       "",
     }, "\n")
   )
-  local res = Process.exec({ interpreter(), owner }, { timeout = 30 })
-  assert_true(res and res.ok, Util.inspect(res))
+  -- The owner's output goes to a file, not to a pipe this process reads to the end, so a
+  -- process that outlives the owner holding its standard output can't stall this run.
+  local out = Util.join(base, "owner.out")
+  local res = Process.exec({
+    "/bin/sh", "-c", '"$1" "$2" >"$3" 2>&1 </dev/null', "sh", interpreter(), owner, out,
+  }, { timeout = 30 })
+  assert_true(res and res.ok, Util.inspect(res) .. (Fs.read_file(out) or ""))
   local child = Util.trim(Fs.read_file(pidfile) or "")
   assert_true(child:match("^%d+$") and alive(child), "the inheriting child runs: " .. child)
   local ok = eventually(5, function()

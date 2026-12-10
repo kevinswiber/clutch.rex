@@ -1191,7 +1191,10 @@ LuaJIT, and Lua 5.4.
   kept the helper, and the lock, after the owner exited (fourth review); and the FIFO open and
   read ignored the timeout. Now the wrapper that runs the helper also starts a watchdog that
   kills the helper and its descendants once the owner (the wrapper's parent) is gone, checked
-  every second, and a timer independent of the wrapper writes `timeout` into the FIFO (kept in a
+  every second. The shell `io.popen` runs `exec`s the wrapper, so the wrapper's parent really is
+  the owner: `dash` (Debian and Ubuntu's `/bin/sh`) otherwise forks it and waits, and that shell
+  outlived the owner for as long as the helper ran, so on Linux the watchdog never fired (CI on
+  ubuntu-latest). And a timer independent of the wrapper writes `timeout` into the FIFO (kept in a
   private directory until the handshake is over) after the timeout, so a lost wrapper or a
   helper that never answers can't block the caller; such a helper is killed. The acquisition is
   acknowledged only after both the helper's `ok` and the wrapper's report that the watchdog runs. The helper retries a non-blocking lock

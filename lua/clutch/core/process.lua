@@ -313,7 +313,11 @@ function M.hold(argv, timeout)
     return nil, nil, "Could not create a FIFO for " .. tostring(argv[1])
   end
   local fifo = dir .. "/f"
-  local parts = { "/bin/sh", "-c", shell_quote(HOLD_WRAPPER), "sh", shell_quote(dir) }
+  -- `exec`, so the wrapper replaces the shell `io.popen` runs and its parent is this process.
+  -- Without it, `dash` (Debian and Ubuntu's `/bin/sh`) forks the wrapper and waits: the
+  -- wrapper's parent is that shell, which outlives this process for as long as the helper runs,
+  -- so the watchdog never saw the owner go.
+  local parts = { "exec", "/bin/sh", "-c", shell_quote(HOLD_WRAPPER), "sh", shell_quote(dir) }
   for i = 1, #argv do
     parts[#parts + 1] = shell_quote(argv[i])
   end
