@@ -1,4 +1,4 @@
--- Git lifecycle, lockfile, verification, and strict_lockfile tests for clutch.rex.
+-- Git lifecycle tests for clutch.rex: install, build, lockfile, check, update, pin, semver, restore, clean.
 -- Runs cleanly under Rex GopherLua 5.1 (`rex config check tests/git_spec.lua`),
 -- LuaJIT (`luajit tests/git_spec.lua`), and Lua 5.4 (`lua tests/git_spec.lua`).
 
@@ -93,7 +93,7 @@ end
 
 io.stderr:write("Running clutch.rex git & security tests in " .. _VERSION .. "...\n")
 
-test("git lifecycle: install, build, lockfile, check, update, pin, semver, restore, clean, verify, origin sync", function()
+test("git lifecycle: install, build, lockfile, check, update, pin, semver, restore, clean", function()
   local repo_a = make_remote_repo("plug-a", {
     ["lua/plug_a.lua"] = "return { version = 1 }\n",
   })
@@ -207,109 +207,8 @@ test("git lifecycle: install, build, lockfile, check, update, pin, semver, resto
   assert_eq(#cln.removed, 1)
   assert_true(not Fs.is_dir(orphan), "clean must delete unmanaged directory")
 
-  -- 6. Integrity verify() + strict_lockfile + lockfile-first install
-  local ver_ok = clutch.verify()
-  assert_true(ver_ok.ok, "verify() should pass on clean locked repos: " .. Util.inspect(ver_ok.issues))
-  assert_eq(#ver_ok.verified, 3)
-
-  local tracked_a = Util.join(Config.plugins["plug-a"].dir, "lua", "plug_a.lua")
-  local orig_a_src = Fs.read_file(tracked_a)
-  Fs.write_file(tracked_a, "return { tampered = true }\n")
-  local ver_dirty = clutch.verify()
-  assert_true(not ver_dirty.ok, "verify() should fail on dirty tracked file")
-
-  local strict_opts = Util.deepcopy(opts)
-  strict_opts.security = { strict_lockfile = true }
-  clutch.setup({ { url = repo_a.url, name = "plug-a" } }, strict_opts)
-  assert_true(Config.plugins["plug-a"]._.loaded == nil, "strict_lockfile must refuse to load dirty plugin")
-  assert_true(Config.plugins["plug-a"]._.error ~= nil)
-
-  Fs.write_file(tracked_a, orig_a_src)
-  Fs.rm_rf(Config.plugins["plug-a"].dir)
-  Fs.write_file(lock_path, saved_lock)
-  clutch.setup({ { url = repo_a.url, name = "plug-a" } }, opts)
-  local inst_locked = clutch.install()
-  assert_eq(#inst_locked.installed, 1)
-  assert_eq(Git.info(Config.plugins["plug-a"].dir).commit, repo_a.first_commit, "install() must honor locked SHA")
-
-  -- 7. Origin URL drift detection + auto-sync on update
-  clutch.setup({ { name = "plug-a", url = repo_b.url } }, opts)
-  local h_drift = clutch.health()
-  local saw_origin_warn = false
-  for _, c in ipairs(h_drift.checks) do
-    if c.label == "plug-a" and c.detail and c.detail:find("origin", 1, true) then
-      saw_origin_warn = true
-    end
-  end
-  assert_true(saw_origin_warn, "health() should flag origin URL drift")
-  local upd_origin = clutch.update({ plugins = "plug-a" })
-  assert_eq(#upd_origin.failed, 0, "update() should sync origin cleanly: " .. Util.inspect(upd_origin.failed))
-  assert_eq(Git.get_origin(Config.plugins["plug-a"].dir), repo_b.url)
-
-  -- 8. Log & profile
-  local logs = clutch.log({ plugins = "plug-a", limit = 5 })
-  assert_true(logs["plug-a"] and #logs["plug-a"] >= 1)
-  local prof = clutch.profile()
-  assert_true(type(prof.setup_ms) == "number")
 end)
 
-test("install staging, operation lock, and lockfile URLs", function()
-  local repo = make_remote_repo("plug-good", { ["lua/plug_good.lua"] = "return {}\n" })
-  local repo_bad = make_remote_repo("plug-bad", { ["lua/plug_bad.lua"] = "return {}\n" })
-  local plug_root = Util.join(tmp_root, "staging_root")
-  local cfg_dir = Util.join(tmp_root, "staging_cfg")
-  local lock_path = Util.join(cfg_dir, "clutch-lock.json")
-
-  clutch.setup({
-    { url = repo.url, name = "plug-good" },
-    -- A tag that does not exist: the clone succeeds but the checkout fails.
-    { url = repo_bad.url, name = "plug-bad", tag = "v9.9.9" },
-  }, {
-    root = plug_root,
-    config_dir = cfg_dir,
-    lockfile = lock_path,
-    git = { filter = false },
-    actions = { enabled = false },
-    install = { missing = false },
-  })
-
-  -- A staging dir left by an interrupted install is swept, never reported as a plugin to clean.
-  local leftover = Util.join(plug_root, ".staging-plug-good-1-1")
-  Fs.mkdir_p(leftover)
-  assert_eq(#clutch.clean({ dry_run = true }).removed, 0, "bookkeeping dirs must not be cleanable")
-
-  local inst = clutch.install()
-  assert_eq(#inst.installed, 1, Util.inspect(inst))
-  assert_eq(#inst.failed, 1)
-  assert_eq(inst.failed[1].name, "plug-bad")
-  assert_true(not Fs.exists(Util.join(plug_root, "plug-bad")), "a failed checkout must not leave a plugin dir")
-  assert_true(not Config.plugins["plug-bad"]._.installed)
-  for _, entry in ipairs(Fs.list_dir(plug_root)) do
-    assert_true(entry.name:sub(1, 1) ~= ".", "no staging or lock dirs should remain: " .. entry.name)
-  end
-
-  local lock = Util.json_decode(Fs.read_file(lock_path))
-  assert_eq(lock["plug-good"].url, repo.url, "lockfile should record the plugin URL")
-  assert_eq(lock["plug-good"].commit, repo.first_commit)
-
-  -- A live lock held by another process blocks changes and says why.
-  local lock_dir = Util.join(plug_root, ".lock")
-  Fs.mkdir_p(lock_dir)
-  Fs.write_file(Util.join(lock_dir, "started"), tostring(os.time()) .. "\n")
-  local busy = clutch.install()
-  assert_true(busy.busy ~= nil, "install should report the busy lock")
-  assert_eq(#busy.installed, 0)
-  assert_true(busy.failed[1].error:find("Another clutch.rex operation", 1, true) ~= nil, busy.failed[1].error)
-  local busy_sync = clutch.sync()
-  assert_true(busy_sync.busy ~= nil and busy_sync.update.updated ~= nil)
-  assert_true(Fs.is_dir(lock_dir), "a busy caller must not remove someone else's lock")
-
-  -- A stale lock (older than the timeout) is taken over.
-  Fs.write_file(Util.join(lock_dir, "started"), tostring(os.time() - 100000) .. "\n")
-  local after = clutch.install()
-  assert_true(after.busy == nil, Util.inspect(after.failed))
-  assert_true(not Fs.exists(lock_dir), "lock should be released after the operation")
-end)
 
 Fs.rm_rf(tmp_root)
 

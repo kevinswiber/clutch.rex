@@ -344,6 +344,7 @@ See [AGENTS.md](AGENTS.md) for the code layout and conventions.
 # Inside Rex's GopherLua 5.1 runtime
 rex config check tests/clutch_spec.lua
 rex config check tests/git_spec.lua
+rex config check tests/git_ops_spec.lua
 rex config check tests/bootstrap_spec.lua
 rex config check tests/script_spec.lua
 rex config check tests/self_update_spec.lua
