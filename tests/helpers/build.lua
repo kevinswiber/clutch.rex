@@ -1,4 +1,5 @@
--- Shared harness and fixtures for the build tracking suites (tests/build_*_spec.lua).
+-- Shared harness and plugin repo fixtures, first written for the build tracking suites and now
+-- used by most tests/*_spec.lua files.
 --
 -- Usage (after the suite has put `<root>/lua` and `<root>/tests` on package.path):
 --

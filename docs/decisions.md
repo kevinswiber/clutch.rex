@@ -345,14 +345,14 @@ the build record ..."), so the run's result matches what the next load will do.
 **Revisit if:** Users hit broken dependents (then hold back dependents too), or want function
 builds fingerprinted (e.g. by `string.dump` where available).
 
-## 12. Every test file stays well under 5 seconds inside Rex
+## 12. Config-load test files stay well under 5 seconds inside Rex
 
-**Status:** Active (2026-12-09) · 7ad648f
+**Status:** Revisited (2026-12-10) · 7ad648f, 2729335, 7445640
 
 **Goal:** Test under Rex's own GopherLua in CI, not only LuaJIT and Lua 5.4.
 
 **Options considered:**
-- `rex do` for tests (no time limit). Rejected for now: needs a running server in CI.
+- `rex do` for tests (no time limit). Rejected at first: needs a running server in CI.
 - **`rex config check` per test file, which is a config load and so has the 5-second limit.**
 
 **Decision:** Each file must finish well under 5 seconds under `rex config check`; split slow
@@ -362,8 +362,17 @@ split into `git_spec.lua` and `git_ops_spec.lua`.
 **Trade-offs:** More, smaller test files with duplicated setup; CI machines are slower than local
 ones, so local timings need headroom (aim for under 3 seconds).
 
+Revisited 2026-12-10: by then the budget was 2 seconds per file and 19 more files had been split
+off only to fit it (2729335), some repeating their partner's install and update. Its trigger
+happened: `tests/run.sh` now starts a scratch Rex server and runs every file not marked
+`-- clutch-test: config-load` as a `rex do` script, with no time limit (7445640). Only the
+config-load files (`strict_load`, `strict_read`, `strict_read_lazy`, `build_load`, `clutch_spec`,
+`script_spec`) keep the 2-second budget and stay split for it. The rest were merged back into one
+file per topic, with repeated setup run once, and should stay under about 15 seconds each so a
+failed file is quick to rerun.
+
 **Revisit if:** Rex adds a way to run a Lua file without the config-load limit and without a
-server, or CI starts a scratch server anyway.
+server, or a config-load file can't be split to fit the budget.
 
 ## 13. Modules to preload before a self-update are listed by hand
 

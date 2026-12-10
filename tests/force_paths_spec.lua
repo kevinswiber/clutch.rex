@@ -1,7 +1,9 @@
--- `force=true` never overwrites or deletes local files, also in the cases a path-by-path
--- comparison misses: a file whose name differs from a tracked one only by case (on a
--- case-insensitive file system), a file staged with `git add -N`, and untracked files in a
--- directory where HEAD has a file. Git itself refuses the checkout, and nothing changes.
+-- `force=true` never overwrites or deletes local files, also in the cases a path-by-path comparison
+-- misses: a file whose name differs from a tracked one only by case (on a case-insensitive file
+-- system), a file staged with `git add -N`, and untracked files in a directory where HEAD has a
+-- file. Git itself refuses the checkout, and nothing changes, tracked edits included. A forced
+-- update that succeeds discards tracked edits, keeps unrelated untracked files, and saves the edits
+-- in refs/clutch/discarded.
 --
 --   tests/run.sh rex tests/force_paths_spec.lua
 --   luajit tests/force_paths_spec.lua
@@ -78,6 +80,53 @@ T.test("a forced restore keeps an intent-to-add file where HEAD has a file", fun
   -- Still staged as intent-to-add: the index is left as it was.
   local st = TestGit.run(dir, { "status", "--porcelain" })
   T.assert_true(st:find("A data/new.txt", 1, true), st)
+end)
+
+T.test("a forced update blocked by an intent-to-add file changes nothing", function()
+  local repo, dir, file = installed("itu")
+  local before = Git.head_commit(dir)
+  repo.commit("added.txt", "upstream\n")
+  Fs.write_file(Util.join(dir, "added.txt"), "mine\n")
+  TestGit.run(dir, { "add", "-N", "added.txt" })
+  Fs.write_file(file, "return 'edit'\n")
+  local res = clutch.update({ force = true })
+  T.assert_eq(#res.failed, 1, Util.inspect(res))
+  T.assert_eq(Fs.read_file(Util.join(dir, "added.txt")), "mine\n")
+  T.assert_eq(Fs.read_file(file), "return 'edit'\n", "tracked edit kept")
+  T.assert_eq(Git.head_commit(dir), before)
+end)
+
+T.test("a forced update blocked by an untracked file keeps tracked edits", function()
+  local repo, dir, file = installed("ut")
+  local before = Git.head_commit(dir)
+  repo.commit("added.txt", "upstream\n")
+  Fs.write_file(Util.join(dir, "added.txt"), "my copy\n")
+  Fs.write_file(file, "return 'edit'\n")
+  local res = clutch.update({ force = true })
+  T.assert_eq(#res.failed, 1, Util.inspect(res))
+  T.assert_eq(Fs.read_file(Util.join(dir, "added.txt")), "my copy\n")
+  T.assert_eq(Fs.read_file(file), "return 'edit'\n", "tracked edit kept")
+  T.assert_eq(Git.head_commit(dir), before)
+end)
+
+T.test("a forced update discards tracked edits, keeps unrelated untracked files, and saves the edits", function()
+  local repo, dir, file = installed("ok")
+  local target = repo.commit("lua/ok/extra.lua", "return 1\n")
+  Fs.write_file(file, "return 'edit'\n")
+  Fs.write_file(Util.join(dir, "notes.txt"), "mine\n")
+  Fs.write_file(Util.join(dir, "fresh.txt"), "staged\n")
+  TestGit.run(dir, { "add", "fresh.txt" })
+  local res = clutch.update({ force = true })
+  T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
+  T.assert_eq(Git.head_commit(dir), target)
+  T.assert_true(Fs.read_file(file) ~= "return 'edit'\n", "tracked edit discarded")
+  T.assert_eq(Fs.read_file(Util.join(dir, "notes.txt")), "mine\n")
+  T.assert_eq(Fs.read_file(Util.join(dir, "fresh.txt")), "staged\n", "staged new file kept, now untracked")
+  T.assert_eq(Util.trim(TestGit.run(dir, { "status", "--porcelain", "--untracked-files=no" })), "")
+  -- The discarded edits are kept in a ref.
+  local saved = TestGit.run(dir, { "show", Git.DISCARDED_REF .. ":lua/ok/init.lua" })
+  T.assert_eq(saved, "return 'edit'")
+  T.assert_true(not Fs.exists(Util.join(dir, ".git", "clutch-discard")), "private git dir removed")
 end)
 
 T.finish()

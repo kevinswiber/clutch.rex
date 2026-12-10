@@ -1,6 +1,6 @@
 -- Plugin-root state that operations must not lose or misread: lockfile entries of plugins whose
--- install failed, and symlinked checkouts. Check and interrupted installs are in
--- tests/state_check_spec.lua.
+-- install failed, symlinked checkouts, check leaving origin alone, and an install interrupted
+-- before its build ran.
 --
 --   tests/run.sh rex tests/state_spec.lua
 --   luajit tests/state_spec.lua
@@ -110,6 +110,64 @@ T.test("a dangling symlink in the plugin root is broken, not installed, and left
   T.assert_true(st and st.installed == false and st.broken ~= nil, Util.inspect(st))
   T.assert_true(Fs.is_symlink(link), "link left in place")
   T.assert_true(not Fs.exists(missing), "target not created")
+end)
+
+T.test("check resolves against the spec URL without changing origin", function()
+  local repo = T.make_repo("chk", "chk")
+  local base = Util.join(T.tmp, "check")
+  local opts = T.options(base)
+  T.load({ { url = repo.url, name = "chk", opts = {} } }, opts, { "chk" })
+  T.assert_eq(#clutch.install().failed, 0)
+  local dir = Config.plugins.chk.dir
+
+  local fork = Util.join(T.tmp, "fork_chk")
+  TestGit.run(T.tmp, { "clone", "-q", repo.url, fork })
+  Fs.write_file(Util.join(fork, "f.txt"), "fork\n")
+  TestGit.run(fork, { "add", "-A" })
+  TestGit.run(fork, { "commit", "-q", "-m", "fork" })
+  local fork_head = TestGit.run(fork, { "rev-parse", "HEAD" })
+
+  T.load({ { url = "file://" .. fork, name = "chk", opts = {} } }, opts, { "chk" })
+  local res = clutch.check()
+  T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
+  T.assert_eq(#res.updates, 1, Util.inspect(res))
+  T.assert_eq(res.updates[1].target, fork_head:sub(1, 7))
+  T.assert_eq(res.updates[1].behind, 1)
+  T.assert_eq(Git.get_origin(dir), repo.url, "origin unchanged")
+  T.assert_true(not Git.rev_parse(dir, "refs/remotes/origin/main") or Git.rev_parse(dir, "refs/remotes/origin/main") ~= fork_head,
+    "origin's refs untouched")
+end)
+
+T.test("an install interrupted before its build ran is not adopted as built", function()
+  local repo = T.make_repo("intr", "intr")
+  local base = Util.join(T.tmp, "intr")
+  local opts = T.options(base)
+  local spec = { { url = repo.url, name = "intr", opts = {}, build = "true" } }
+  T.load(spec, opts, { "intr" })
+  local dir = Config.plugins.intr.dir
+  -- Simulate the process dying right after the checkout moved into place.
+  local saved = Git.info
+  Git.info = function(d)
+    if d == dir then
+      error("interrupted", 0)
+    end
+    return saved(d)
+  end
+  local ok = pcall(clutch.install)
+  Git.info = saved
+  T.assert_true(not ok, "install was interrupted")
+  T.assert_true(Fs.is_dir(dir), "checkout was promoted")
+
+  T.load(spec, opts, { "intr" })
+  T.assert_eq(_G.__intr, nil, "held back")
+  T.assert_true(Config.plugins.intr._.needs_build ~= nil, "needs a build")
+  clutch.status() -- an operation's adopt must not mark it built either
+  clutch.clean()
+  T.load(spec, opts, { "intr" })
+  T.assert_eq(_G.__intr, nil, "still held back after another operation")
+  T.assert_eq(#clutch.build().built, 1)
+  T.load(spec, opts, { "intr" })
+  T.assert_true(_G.__intr, "loads once built")
 end)
 
 T.finish()

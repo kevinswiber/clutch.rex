@@ -376,11 +376,15 @@ See [AGENTS.md](AGENTS.md) for the code layout and conventions.
 ### Running tests
 
 ```sh
-# Inside Rex's GopherLua 5.1 runtime (bootstrap_spec.lua runs its Rex mode only; see below)
-for t in tests/*_spec.lua; do rex config check "$t" || break; done
+# Inside Rex's GopherLua 5.1 runtime: config-load tests with `rex config check`, the rest with
+# `rex do` against a scratch Rex server that the runner starts and stops (see AGENTS.md)
+tests/run.sh rex
 
 # Standalone LuaJIT / Lua
-for t in tests/*_spec.lua; do luajit "$t" && lua5.4 "$t" || break; done
+tests/run.sh luajit && tests/run.sh lua5.4
+
+# One file
+tests/run.sh rex tests/update_spec.lua
 
 # The bootstrap test as CI runs it: both modes, failing if `rex` is missing
 CLUTCH_BOOTSTRAP_REQUIRE_REX=1 luajit tests/bootstrap_spec.lua
