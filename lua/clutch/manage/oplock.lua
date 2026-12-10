@@ -16,7 +16,7 @@
 -- compares that line with ours: if it changed, someone else acquired the lock (our helper was
 -- killed, or the file was replaced behind our back), and `ensure()` raises an error so the
 -- operation stops before its next change to the plugin root. Every destructive step calls it.
--- See docs/decisions.md (4, 14, 22 and 28).
+-- See docs/decisions.md (4, 14, 22 and 25).
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Process = require("clutch.core.process")
