@@ -67,6 +67,7 @@ jobs:
           luajit tests/state_spec.lua
           luajit tests/script_reload_spec.lua
           luajit tests/force_spec.lua
+          luajit tests/force_paths_spec.lua
           luajit tests/restore_lock_spec.lua
           luajit tests/build_record_spec.lua
           luajit tests/lock_spec.lua
@@ -94,6 +95,7 @@ jobs:
           lua5.4 tests/state_spec.lua
           lua5.4 tests/script_reload_spec.lua
           lua5.4 tests/force_spec.lua
+          lua5.4 tests/force_paths_spec.lua
           lua5.4 tests/restore_lock_spec.lua
           lua5.4 tests/build_record_spec.lua
           lua5.4 tests/lock_spec.lua
@@ -122,6 +124,7 @@ jobs:
           rex config check tests/state_spec.lua
           rex config check tests/script_reload_spec.lua
           rex config check tests/force_spec.lua
+          rex config check tests/force_paths_spec.lua
           rex config check tests/restore_lock_spec.lua
           rex config check tests/build_record_spec.lua
           rex config check tests/lock_spec.lua

@@ -587,11 +587,36 @@ Any hit fails the plugin with nothing changed, tracked edits included. Otherwise
 reset first (so staged new files become untracked and survive), then `reset --hard`. Every
 non-staging checkout passes `--no-overwrite-ignore`, with or without `force`.
 
-**Trade-offs:** The check runs three or four extra git commands per forced plugin with local
-changes. Submodule working trees aren't checked; `submodule update` protects their untracked
-files but not their ignored ones.
+Revisited again 2026-12-10 (external review): the comparison still missed two cases, and both
+lost files. On a case-insensitive file system (`core.ignorecase`), an untracked `docs/guide.txt`
+didn't match HEAD's `docs/Guide.txt` after a staged deletion, and `reset --hard` wrote over it.
+A file staged with `git add -N` was in neither list (`diff --cached` hides intent-to-add
+entries), so `reset --hard` deleted it to put back the file HEAD has where its directory was.
+Rather than make the comparison perfect, git now does the protecting. `Git.discard_changes`
+works in a private git directory inside `.git` (`clutch-discard`, sharing objects and refs
+through `commondir`, as a linked worktree does). Its index starts as a copy of the repo's;
+files HEAD doesn't track (staged new or intent-to-add) are unstaged there, every tracked change
+is staged, and the result is committed as its HEAD. A normal `checkout --no-overwrite-ignore`
+from that commit to the target is then the discard: git refuses it when an untracked or ignored
+file is in the way, with the same rules (and case folding) as any checkout. Only when it
+succeeds does the private index replace the repo's; the real checkout that follows has nothing
+left to change. On refusal the repo is as it was, index included. `reset --hard` and the path
+comparison (`Git.force_conflicts`) are gone. The commit of the changes is kept in
+`refs/clutch/discarded` (written before the checkout, so also when git refuses), with a reflog
+for earlier ones. We considered
+`read-tree -m -u` from the same commit (no private HEAD needed), but since git 2.34 it
+overwrites ignored files, and moving the real HEAD to the commit first would leave the plugin
+on it if the run died.
 
-**Revisit if:** Users lose work to this, e.g. want edits stashed instead of discarded.
+**Trade-offs:** A forced discard runs about seven git commands per plugin with local changes.
+Submodule working trees aren't checked; `submodule update` protects their untracked files but
+not their ignored ones. A plugin whose `.git` is a file (a linked worktree) can't be forced. If
+the run dies after the private checkout but before the index is copied back, the plugin's files
+are at the target while its index and HEAD aren't; the changes are still in
+`refs/clutch/discarded` (or its reflog), and the next forced run finishes the job.
+
+**Revisit if:** Users lose work to this, e.g. want edits stashed instead of discarded, or git
+grows a way to discard tracked changes that refuses to touch untracked files.
 
 ## 20. A config reload with errors fails the run
 

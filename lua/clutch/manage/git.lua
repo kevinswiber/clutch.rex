@@ -608,122 +608,180 @@ end
 --- Run a git command that prints NUL-separated paths (`-z`) and return them.
 ---@param dir string
 ---@param args string[]
+---@param env? table
 ---@return string[]? paths
 ---@return string? err
-local function list_z(dir, args)
-  local res, err = M.exec(args, { cwd = dir, timeout = 30 })
+local function list_z(dir, args, env)
+  local res, err = M.exec(args, { cwd = dir, timeout = 30, env = env })
   if not res or not res.ok then
     return nil, err or (res and Util.trim(res.stderr)) or ("git " .. args[1] .. " failed in " .. dir)
   end
   return split_z(res.stdout), nil
 end
 
----@param path string
----@return string?
-local function parent_of(path)
-  return path:match("^(.*)/[^/]+$")
+--- Ref that keeps the tracked changes the latest forced run in a repo set out to discard.
+M.DISCARDED_REF = "refs/clutch/discarded"
+
+--- Private git directory (inside `.git`) that `discard_changes` works in.
+M.DISCARD_DIR = "clutch-discard"
+
+--- Identity for the commit that holds discarded changes; it never leaves the repo.
+local DISCARD_IDENTITY = {
+  GIT_AUTHOR_NAME = "clutch.rex",
+  GIT_AUTHOR_EMAIL = "clutch.rex@localhost",
+  GIT_COMMITTER_NAME = "clutch.rex",
+  GIT_COMMITTER_EMAIL = "clutch.rex@localhost",
+}
+
+---@param res table?
+---@param err string?
+---@param what string
+---@return string
+local function exec_error(res, err, what)
+  if err then
+    return err
+  end
+  if res then
+    local msg = Util.trim(res.stderr ~= "" and res.stderr or res.stdout)
+    if msg ~= "" then
+      return msg
+    end
+  end
+  return what .. " failed"
 end
 
---- Most paths named in an error message.
-local MAX_LISTED = 5
-
---- Untracked and ignored files, and files staged as new, that discarding tracked changes and
---- then checking out `commit` would overwrite or delete: they sit at, above, or below a path
---- HEAD or `commit` tracks. Only reads, so a caller can stop before anything changes.
+--- Discard uncommitted changes to tracked files, staged or not, and put the working tree at
+--- `commit` (HEAD by default). HEAD itself doesn't move: the caller's checkout does that next
+--- and finds nothing left to change. Untracked and ignored files, and files staged as new
+--- (also with `git add -N`), are never deleted or overwritten: staged new files become
+--- untracked, and when any such file is in the way, git refuses and nothing changes at all.
+---
+--- Git does the protecting, so it covers everything git knows about, including what a
+--- path-by-path comparison misses (names that differ only by case where `core.ignorecase` is
+--- set, files below a path that becomes a file). The work happens in a private git directory
+--- in `.git` that shares the repo's objects and refs through `commondir`, as a linked worktree
+--- does. Its index starts as a copy of the repo's and its HEAD is a commit of the tracked
+--- changes, so a normal `checkout --no-overwrite-ignore` from there to `commit` is the discard.
+--- Only when that succeeds does its index replace the repo's. The commit of the changes is kept
+--- in `M.DISCARDED_REF`.
 ---@param dir string
----@param commit? string defaults to HEAD
----@return string[]? conflicts sorted
----@return string? err
-function M.force_conflicts(dir, commit)
-  -- Untracked and ignored files, one by one (no exclude rules: an ignored file is still the
-  -- user's). A staged deletion's file is listed here; a nested repository as `path/`.
-  local others, err = list_z(dir, { "ls-files", "-z", "--others" })
-  if not others then
-    return nil, err
-  end
-  -- Files staged as new, which `reset --hard` would delete.
-  local added
-  added, err = list_z(dir, { "diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD", "--" })
-  if not added then
-    return nil, err
-  end
-  Util.list_extend(others, added)
-  if #others == 0 then
-    return {}, nil
-  end
-
-  -- Paths HEAD and `commit` track, and the directories that hold them.
-  local tracked, holds = {}, {}
-  local revs = { "HEAD" }
-  if commit and commit ~= "HEAD" then
-    revs[2] = commit
-  end
-  for _, rev in ipairs(revs) do
-    local paths
-    paths, err = list_z(dir, { "ls-tree", "-r", "-z", "--name-only", "--full-tree", rev })
-    if not paths then
-      return nil, err
-    end
-    for _, p in ipairs(paths) do
-      tracked[p] = true
-      local parent = parent_of(p)
-      while parent and not holds[parent] do
-        holds[parent] = true
-        parent = parent_of(parent)
-      end
-    end
-  end
-
-  local conflicts = {}
-  for _, p in ipairs(others) do
-    local path = p:sub(-1) == "/" and p:sub(1, -2) or p
-    -- The same path, or a tracked directory's worth of files where this one is.
-    local hit = tracked[path] or holds[path]
-    -- A tracked file where one of this path's parent directories is.
-    local parent = parent_of(path)
-    while not hit and parent do
-      hit = tracked[parent]
-      parent = parent_of(parent)
-    end
-    if hit then
-      conflicts[#conflicts + 1] = p
-    end
-  end
-  table.sort(conflicts)
-  return conflicts, nil
-end
-
---- Discard uncommitted changes to tracked files, staged or not, keeping HEAD. Untracked and
---- ignored files, and files staged as new, are never deleted or overwritten: when one is in the
---- way of HEAD or of `commit` (the checkout that follows, if any), nothing changes and this
---- returns an error naming it.
----@param dir string
----@param commit? string the commit a checkout moves to next; defaults to HEAD
+---@param commit? string the commit the caller checks out next; defaults to HEAD
 ---@return boolean ok
 ---@return string? err
 function M.discard_changes(dir, commit)
-  local conflicts, cerr = M.force_conflicts(dir, commit)
-  if not conflicts then
-    return false, cerr
+  local gitdir = Util.join(dir, ".git")
+  if not Fs.fast_file_exists(Util.join(gitdir, "HEAD")) then
+    return false, "Can't discard local changes: " .. gitdir .. " is not a git directory"
   end
-  if #conflicts > 0 then
-    local shown = {}
-    for i = 1, math.min(#conflicts, MAX_LISTED) do
-      shown[i] = conflicts[i]
+  local head = M.head_commit(dir) or M.rev_parse(dir, "HEAD")
+  local target = commit and (M.is_full_sha(commit) and commit or M.rev_parse(dir, commit)) or head
+  if not head or not target then
+    return false, "Can't discard local changes: could not resolve " .. (head and tostring(commit) or "HEAD")
+  end
+
+  local private = Util.join(gitdir, M.DISCARD_DIR)
+  Fs.rm_rf(private)
+  local ok, err = Fs.mkdir_p(private)
+  if not ok then
+    return false, "Can't discard local changes: " .. tostring(err)
+  end
+  local function fail(msg)
+    Fs.rm_rf(private)
+    return false, msg
+  end
+  local private_index = Util.join(private, "index")
+  local files = {
+    { "commondir", "..\n" },
+    { "index", Fs.read_file(Util.join(gitdir, "index")) },
+    { "HEAD", head .. "\n" },
+  }
+  for _, item in ipairs(files) do
+    if item[2] then
+      ok, err = Fs.write_file(Util.join(private, item[1]), item[2])
+      if not ok then
+        return fail("Can't discard local changes: " .. tostring(err))
+      end
     end
-    local more = #conflicts > MAX_LISTED and (" and " .. (#conflicts - MAX_LISTED) .. " more") or ""
-    return false,
-      "Untracked or ignored files are in the way (nothing changed; move them and retry): "
-        .. table.concat(shown, ", ")
-        .. more
   end
-  -- Unstage first, so files staged as new become untracked and `reset --hard` leaves them.
-  for _, args in ipairs({ { "reset", "--quiet", "HEAD" }, { "reset", "--hard", "--quiet", "HEAD" } }) do
-    local res, err = M.exec(args, { cwd = dir })
+  local env = { GIT_DIR = private, GIT_WORK_TREE = dir, GIT_INDEX_FILE = private_index }
+  local function run(args, extra)
+    local res, rerr = M.exec(args, { cwd = dir, env = extra and Util.tbl_deep_extend("force", env, extra) or env })
     if not res or not res.ok then
-      return false, err or (res and Util.trim(res.stderr)) or ("git reset failed in " .. dir)
+      return nil, exec_error(res, rerr, "git " .. args[1])
+    end
+    return Util.trim(res.stdout), nil
+  end
+
+  -- Unstage files HEAD doesn't track (staged as new, or intent-to-add), so that below they are
+  -- untracked and git protects them like any other untracked file.
+  -- (`--ita-visible-in-index` lists `git add -N` entries, which a plain `diff --cached` hides.)
+  local added, lerr = list_z(dir, {
+    "diff-index",
+    "--cached",
+    "--name-only",
+    "-z",
+    "--no-renames",
+    "--ita-visible-in-index",
+    "--diff-filter=AU",
+    head,
+    "--",
+  }, env)
+  if not added then
+    return fail(lerr)
+  end
+  local out
+  if #added > 0 then
+    local args = { "--literal-pathspecs", "rm", "--cached", "--quiet", "--force", "--" }
+    Util.list_extend(args, added)
+    out, err = run(args)
+    if not out then
+      return fail(err)
     end
   end
+  -- Stage every tracked change and commit the result. From that commit, git sees the move to
+  -- `target` as a clean switch, which it refuses when an untracked or ignored file is in the way.
+  out, err = run({ "add", "--update" })
+  if not out then
+    return fail(err)
+  end
+  local tree
+  tree, err = run({ "write-tree" })
+  if not tree then
+    return fail(err)
+  end
+  local saved
+  saved, err = run({
+    "commit-tree",
+    "--no-gpg-sign",
+    "-p",
+    head,
+    "-m",
+    "clutch.rex: local changes discarded by force",
+    tree,
+  }, DISCARD_IDENTITY)
+  if not saved then
+    return fail(err)
+  end
+  ok, err = Fs.write_file(Util.join(private, "HEAD"), saved .. "\n")
+  if not ok then
+    return fail("Can't discard local changes: " .. tostring(err))
+  end
+  local res, rerr = M.exec(
+    { "update-ref", "--create-reflog", "-m", "clutch.rex: discard", M.DISCARDED_REF, saved },
+    { cwd = dir }
+  )
+  if not res or not res.ok then
+    return fail(exec_error(res, rerr, "git update-ref"))
+  end
+  out, err = run({ "checkout", "--quiet", "--no-overwrite-ignore", "--detach", target })
+  if not out then
+    return fail("Local files are in the way (nothing changed; move them and retry): " .. tostring(err))
+  end
+  local rok, rename_err = os.rename(private_index, Util.join(gitdir, "index"))
+  if not rok then
+    return fail("Can't update " .. Util.join(gitdir, "index") .. ": " .. tostring(rename_err))
+  end
+  Fs.rm_rf(private)
   return true, nil
 end
 
@@ -731,9 +789,9 @@ end
 ---
 --- Uncommitted changes to tracked files stop the checkout unless `force` is set; then they are
 --- discarded first (`discard_changes`). Untracked and ignored files are never removed or
---- overwritten: one in the way fails the checkout even with `force`, and with `force` that is
---- found before the tracked edits are discarded, so nothing changes. `fresh` is for a new clone
---- with nothing to lose (a staging directory) and skips the checks.
+--- overwritten: git refuses a checkout with one in the way, and with `force` it refuses the
+--- discard itself, so nothing changes. `fresh` is for a new clone with nothing to lose (a
+--- staging directory) and skips the checks.
 ---@param plugin table
 ---@param target {kind: string, ref: string, commit?: string, branch?: string, tag?: string}
 ---
