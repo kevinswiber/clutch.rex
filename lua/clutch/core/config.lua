@@ -66,11 +66,11 @@ function M.build_defaults()
       patterns = {},
       fallback = false,
     },
-    -- Startup install behavior.
-    -- Defaults to false so `rex config check` and offline server starts stay fast;
-    -- use `Plugins: Sync` / `rex do clutch_sync` or set `install = { missing = true }`.
+    -- Startup install behavior: clone missing plugins while Rex loads its config, so a new
+    -- config works on first start. Set `missing = false` (or REX_CLUTCH_NO_INSTALL=1) to keep
+    -- startup and `rex config check` off the network and install with `rex do clutch_sync`.
     install = {
-      missing = false,
+      missing = true,
     },
     -- Package metadata files inside plugins (clutch.lua / rex-plugin.lua).
     pkg = {

@@ -140,6 +140,7 @@ test("git lifecycle: install, build, lockfile, check, update, pin, semver, resto
     lockfile = lock_path,
     git = { filter = false },
     actions = { enabled = false },
+    install = { missing = false },
   }
 
   clutch.setup(spec, opts)
@@ -269,6 +270,7 @@ test("install staging, operation lock, and lockfile URLs", function()
     lockfile = lock_path,
     git = { filter = false },
     actions = { enabled = false },
+    install = { missing = false },
   })
 
   -- A staging dir left by an interrupted install is swept, never reported as a plugin to clean.
