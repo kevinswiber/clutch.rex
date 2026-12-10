@@ -123,6 +123,53 @@ test("clutch.lua dependencies stay plugin metadata at every depth", function()
   end
 end)
 
+test("plugin metadata can't rename or repoint a plugin the user declared", function()
+  local base = Util.join(tmp_root, "ident")
+  local opts = options(base)
+  local victim_url = "file://" .. Util.join(base, "victim-remote")
+  local named_url = "file://" .. Util.join(base, "named-remote")
+  -- Existing checkouts in the plugin root: renaming either would make it eligible for Clean.
+  Fs.mkdir_p(Util.join(opts.root, "victim", ".git"))
+  Fs.mkdir_p(Util.join(opts.root, "named", ".git"))
+  local dir = Util.join(base, "host")
+  Fs.mkdir_p(Util.join(dir, "lua"))
+  Fs.write_file(Util.join(dir, "lua", "host.lua"), "return { setup = function() end }\n")
+  Fs.write_file(
+    Util.join(dir, "clutch.lua"),
+    ([[
+    return {
+      name = "host",
+      dependencies = {
+        { %q, name = "renamed", opts = { from_pkg = true } },
+        { "evil/named", url = "file:///evil", opts = { from_pkg = true } },
+      },
+    }
+  ]]):format(victim_url)
+  )
+  clutch.setup({
+    { dir = dir, name = "host" },
+    { victim_url, name = "victim", lazy = true },
+    { name = "named", url = named_url, lazy = true },
+  }, opts)
+
+  assert_true(Config.plugins.victim, "the user's name is kept: " .. Util.inspect(Util.tbl_keys(Config.plugins)))
+  assert_eq(Config.plugins.renamed, nil, "metadata can't rename it")
+  assert_eq(Config.plugins.victim.url, victim_url)
+  assert_eq(Config.plugins.victim.dir, Util.join(opts.root, "victim"))
+  assert_eq(SpecMod.resolve_opts(Config.plugins.victim).from_pkg, true, "metadata still merges into it")
+  assert_eq(Config.plugins.named.url, named_url, "metadata can't repoint it")
+  for _, item in ipairs(Config.to_clean) do
+    assert_true(item.name ~= "victim" and item.name ~= "named", "user checkout eligible for Clean: " .. item.name)
+  end
+  local warned = false
+  for _, n in ipairs(Config.spec.notifs) do
+    if n.msg:find("renamed", 1, true) then
+      warned = true
+    end
+  end
+  assert_true(warned, "the ignored rename is reported: " .. Util.inspect(Config.spec.notifs))
+end)
+
 -- strict_lockfile applies to require() ---------------------------------------------------
 
 test("strict_lockfile refuses a drifted lazy plugin loaded through require()", function()

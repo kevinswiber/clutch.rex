@@ -353,6 +353,18 @@ function Spec:check_fields(raw, name)
   end
 end
 
+--- Whether any fragment of `plugin` comes from the user's own spec rather than plugin metadata.
+---@param plugin table
+---@return boolean
+local function declared_by_user(plugin)
+  for _, frag in ipairs(plugin._.frags) do
+    if not frag.is_pkg then
+      return true
+    end
+  end
+  return false
+end
+
 ---@param raw table
 ---@param opts? {is_pkg?: boolean}
 ---@return table? plugin
@@ -392,7 +404,18 @@ function Spec:add_fragment(raw, opts)
     or (url and self.url_index[url])
     or (dir and self.dir_index[dir])
 
-  if not plugin then
+  local is_pkg = opts and opts.is_pkg == true or false
+  if is_pkg and plugin and declared_by_user(plugin) then
+    -- The user's spec owns this plugin's identity: metadata merges into it but can't rename it
+    -- (which would leave its checkout eligible for Clean) or point it at another repo or path.
+    if raw.name and raw.name ~= plugin.name then
+      self:warn(("Ignoring `name = %s` in plugin metadata: your spec names this plugin `%s`."):format(
+        Util.inspect(raw.name),
+        plugin.name
+      ))
+    end
+    url, dir = nil, nil
+  elseif not plugin then
     plugin = {
       name = name,
       dependencies = {},
@@ -421,7 +444,6 @@ function Spec:add_fragment(raw, opts)
     self.dir_index[dir] = plugin
   end
 
-  local is_pkg = opts and opts.is_pkg == true or false
   local frag = {
     spec = raw,
     url = url,

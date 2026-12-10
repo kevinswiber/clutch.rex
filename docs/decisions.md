@@ -448,6 +448,13 @@ entry (ignored with a warning), skip field checks (the sandbox already filtered 
 declared); a dependency the metadata declares is not optional, so it is still installed as
 `docs/writing-plugins.md` promises.
 
+A metadata fragment that matches a plugin the user declared (by name, URL, or directory) merges
+into that plugin but never changes its identity: a different `name` is ignored with a warning, and
+the fragment's URL or path is dropped. Otherwise a fragment matching by URL could rename the
+plugin before fragment precedence applied, leaving its existing checkout eligible for Clean, or
+point a plugin the user declared by name alone at another repository. Fragments for plugins only
+metadata declares keep the old merge rules.
+
 **Trade-offs:** A plugin's `clutch.lua` can still add new plugins to the install set through
 `dependencies`, including local directories (`"~/x"`, `"/abs/x"`), which then load as `dir`
 plugins. That was already the case; restricting it is a separate decision.
