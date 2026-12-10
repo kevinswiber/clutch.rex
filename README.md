@@ -376,23 +376,8 @@ See [AGENTS.md](AGENTS.md) for the code layout and conventions.
 ### Running tests
 
 ```sh
-# Inside Rex's GopherLua 5.1 runtime
-rex config check tests/clutch_spec.lua
-rex config check tests/git_spec.lua
-rex config check tests/git_ops_spec.lua
-rex config check tests/promote_spec.lua
-rex config check tests/bootstrap_spec.lua   # Rex mode only; see below
-rex config check tests/script_spec.lua
-rex config check tests/self_update_spec.lua
-rex config check tests/self_update_pin_spec.lua
-rex config check tests/self_update_swap_spec.lua
-rex config check tests/build_spec.lua
-rex config check tests/build_load_spec.lua
-rex config check tests/trust_spec.lua
-rex config check tests/restore_spec.lua
-rex config check tests/update_spec.lua
-rex config check tests/state_spec.lua
-rex config check tests/script_reload_spec.lua
+# Inside Rex's GopherLua 5.1 runtime (bootstrap_spec.lua runs its Rex mode only; see below)
+for t in tests/*_spec.lua; do rex config check "$t" || break; done
 
 # Standalone LuaJIT / Lua
 for t in tests/*_spec.lua; do luajit "$t" && lua5.4 "$t" || break; done
@@ -401,7 +386,7 @@ for t in tests/*_spec.lua; do luajit "$t" && lua5.4 "$t" || break; done
 CLUTCH_BOOTSTRAP_REQUIRE_REX=1 luajit tests/bootstrap_spec.lua
 ```
 
-`tests/bootstrap_spec.lua` runs the Quick start bootstrap from this README against a local copy of your working tree, under a temporary `HOME`, both with `rex config check` and with plain Lua. Run under a standalone interpreter (as CI does), it runs both; run under `rex config check`, it is itself a config load with the 5-second limit, so it runs only the `rex config check` mode unless `CLUTCH_BOOTSTRAP_MODES` says otherwise. The top of that file lists its options. `tests/script_spec.lua` tests `bin/clutch.lua`; under plain Lua it also starts a scratch Rex server (temporary socket and directories) and runs the script with `rex do` against it; `tests/script_reload_spec.lua` does the same with a config that breaks on reload. `tests/self_update_spec.lua`, `tests/self_update_pin_spec.lua`, and `tests/self_update_swap_spec.lua` cover clutch.rex updating itself, using a fake clutch.rex checkout in a temporary plugin root. `tests/trust_spec.lua` covers what plugin metadata may change, the shell hook loaders (running them in whichever of zsh, bash, and fish are installed), and the operation lock; `tests/strict_load_spec.lua` and `tests/strict_read_spec.lua` cover `strict_lockfile` when a plugin loads and when it reads modules afterwards.
+`tests/bootstrap_spec.lua` runs the Quick start bootstrap from this README against a local copy of your working tree, under a temporary `HOME`, both with `rex config check` and with plain Lua. Run under a standalone interpreter (as CI does), it runs both; run under `rex config check`, it is itself a config load with the 5-second limit, so it runs only the `rex config check` mode unless `CLUTCH_BOOTSTRAP_MODES` says otherwise. The top of that file lists its options. `tests/script_spec.lua` tests `bin/clutch.lua`; under plain Lua it also starts a scratch Rex server (temporary socket and directories) and runs the script with `rex do` against it; `tests/script_reload_spec.lua` does the same with a config that breaks on reload. `tests/self_update_spec.lua` and the other `tests/self_update_*_spec.lua` files cover clutch.rex updating itself, using a fake clutch.rex checkout in a temporary plugin root. `tests/trust_spec.lua` covers what plugin metadata may change, the shell hook loaders (running them in whichever of zsh, bash, and fish are installed), and the operation lock; `tests/strict_load_spec.lua`, `tests/strict_read_spec.lua`, and `tests/strict_read_lazy_spec.lua` cover `strict_lockfile` when a plugin loads and when it reads modules afterwards.
 
 ## Example plugins
 
