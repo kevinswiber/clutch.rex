@@ -208,6 +208,7 @@ test("install: refuses to replace what appears at the plugin dir, removes stagin
     root = root,
     config_dir = cfg_dir,
     lockfile = Util.join(cfg_dir, "clutch-lock.json"),
+    state_dir = Util.join(cfg_dir, "state"),
     git = { filter = false },
     actions = { enabled = false },
     install = { missing = false },

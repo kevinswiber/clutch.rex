@@ -180,6 +180,9 @@ test("check, update, lockfile, restore, verify, and status include clutch.rex", 
   local me_st = st.plugins[#st.plugins]
   assert_true(me_st.me and me_st.managed and me_st.loaded, Util.inspect(me_st))
   assert_eq(me_st.full_commit, up_second)
+  assert_true(me_st.needs_build == nil and me_st.build == nil, "clutch.rex has no build to track")
+  local builds = Util.json_decode(Fs.read_file(Util.join(opts.state_dir, "builds.json")) or "{}") or {}
+  assert_true(builds["plug-a"] and builds["clutch.rex"] == nil, "build records cover plugins, not clutch.rex")
   assert_true(not contains(clutch.clean({ dry_run = true }).removed, "clutch.rex"))
 
   -- Restore rolls clutch.rex back to the locked commit, last.
