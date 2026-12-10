@@ -353,6 +353,8 @@ The [plugin authoring guide](docs/writing-plugins.md) covers loading, actions, k
 
 ## Developing clutch.rex
 
+[AGENTS.md](AGENTS.md) has the rules for changing clutch.rex, and [docs/decisions.md](docs/decisions.md) records the design decisions behind it and the limitations they accept.
+
 To run Rex against a local checkout, use this in `init.lua` instead of the bootstrap:
 
 ```lua

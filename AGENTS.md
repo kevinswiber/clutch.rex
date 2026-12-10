@@ -62,3 +62,4 @@ for t in tests/*_spec.lua; do rex config check "$t"; luajit "$t"; lua5.4 "$t"; d
 
 - Commits and PR titles use Conventional Commits without a scope: `feat: ...`, `fix: ...`, `chore: ...`.
 - Keep docs in step with code: user-visible behavior goes in the README, plugin-author behavior in `docs/writing-plugins.md`.
+- Record design decisions and the limitations they accept in [docs/decisions.md](docs/decisions.md). A change that makes such a decision adds an entry; one that reverses it or hits its "Revisit if" trigger updates the existing entry.

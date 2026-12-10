@@ -1,0 +1,333 @@
+# Decisions
+
+Design decisions behind clutch.rex that we may want to revisit. Each entry says what we wanted,
+what we considered, what we chose, what it costs, and what would make us look again.
+
+Add an entry when a change makes a decision someone might later question, and update the entry
+(status and "Revisit if") when a decision is reversed or its trigger happens. Entries are never
+deleted: a reversed decision is marked **Superseded by N**. If this file outgrows one page per
+entry, split it into `docs/decisions/NNNN-title.md` without renumbering.
+
+Status is one of **Active**, **Superseded by N**, or **Revisited (date)**.
+
+## 1. Long operations run in a background script
+
+**Status:** Active (2026-12-09) · 4524779, 4766dc2, 84c8352, 3e88cd3
+
+**Goal:** Installs, updates, and builds of any size finish, whether started from the Command
+Palette, at startup, or from a terminal.
+
+**What we measured:** Rex stops a config load (startup, `rex config reload`, `rex config check`)
+after 5 seconds and keeps the previous config. It stops an action after 30 seconds regardless of
+`--timeout` and kills the commands the action started. A script run with `rex do` has no limit.
+`rex.exec.start(..., {detach=true})` works at config load and in actions, and the command outlives
+them.
+
+**Options considered:**
+- Run operations inside actions. Rejected: a large sync or a slow build passes 30 seconds and is
+  killed halfway.
+- Split work into chunks across several actions or timers. Rejected: complex, and one slow clone
+  or build still exceeds the limit.
+- A separate CLI binary (as amber does in Go). Rejected for now: another thing to install and
+  update; `rex do` already gives an unlimited Lua runtime.
+- **A Lua script run with `rex do bin/clutch.lua cmd=...`**, started detached by actions.
+
+**Decision:** Long palette actions start `bin/clutch.lua` detached and return at once. The script
+finds the user's specs by running their `init.lua` until `require("clutch").setup()` and stopping
+there, so it sees exactly what Rex sees, including function fields. It writes a log and
+`jobs/last.json`, and reloads the config when something changed.
+
+**Trade-offs:**
+- A finished background job doesn't announce itself; a script has no notification call. Users
+  check **Plugins: Last Background Run**.
+- The palette lost its post-sync summary screen.
+- Running the user's config up to `setup()` assumes nothing before it has side effects that matter
+  in a script. Config-only calls (`rex.bind`, `rex.set`, `rex.action`) were checked and are safe.
+- `rex do` arguments must be `KEY=VALUE`, hence `cmd=sync` rather than `sync`.
+
+**Revisit if:** Rex raises or removes the action limit, adds background tasks or a notification
+call for scripts, or offers a supported way to read a config's specs without running it.
+
+## 2. `install.missing` is off by default
+
+**Status:** Active (2026-12-09) · a98d595, 4524779 (supersedes 0bba71f, which turned it on)
+
+**Goal:** A new machine gets its plugins without the user running anything, without ever breaking
+config load.
+
+**Options considered:**
+- On, installing during config load. Rejected: any clone over 5 seconds fails the whole config load.
+- On, starting a background install. Workable (see 1), but it runs git against URLs on every
+  startup that finds something missing, which users may not expect.
+- **Off by default; opt-in starts a background install.**
+
+**Decision:** Off. With `install.missing = true`, config load starts a detached install and
+returns; the same set of missing plugins isn't retried within 10 minutes, so a broken plugin can't
+cause a reload loop.
+
+**Trade-offs:** A fresh machine needs one **Plugins: Sync** (or `cmd=sync`) unless the user opts in.
+
+**Revisit if:** Background installs prove reliable in daily use and users expect lazy.nvim's
+install-on-start behavior.
+
+## 3. The config load can't find a server started with a custom `--listen`
+
+**Status:** Active (2026-12-09) · 4524779, 4766dc2
+
+**Goal:** A background job started at config load (startup install, first-start bootstrap) reloads
+the server that started it.
+
+**What we measured:** At config load, `rex.call("server.status")` returns nil, `rex.server()`,
+`rex.servers()` and `rex.host()` don't report the server's own address, and there's no "server
+ready" event. Detached commands inherit the server process's environment, with no `REX_SERVER`
+unless whoever started the server set one. Inside an action, `server.status` works.
+
+**Options considered:**
+- Read `server.status` at config load. Not possible (above).
+- Defer to the first `client_connected` event and read it there. One test didn't see the handler
+  run; not pursued.
+- Find the server's socket from its PID with `lsof`. Rejected: fragile and platform-specific.
+- **Use the primary listener from `server.status` inside actions; fall back to `$REX_SERVER`, then
+  the default socket, at config load.**
+
+**Decision:** As in the last option.
+
+**Trade-offs:** A startup install or the bootstrap's reload goes to the wrong server when a server
+runs on a custom `--listen` without `REX_SERVER` pointing at it. Servers on the defaults aren't
+affected. Palette-started jobs are always right.
+
+**Revisit if:** Rex lets config-load Lua learn its own address, sets `REX_SERVER` for commands it
+starts, or adds a server-ready event.
+
+## 4. Installs are staged, and one operation runs at a time
+
+**Status:** Active (2026-12-09) · c97d79c
+
+**Goal:** A plugin directory is either absent or a fully checked-out, verified plugin, and two
+operations never change the plugin root at once.
+
+**Options considered:**
+- Clone into the final directory and check out there (the original behavior). Rejected: a failed
+  signature check or checkout left a loadable directory behind.
+- A `.cloning` marker next to the final directory. Rejected: readers have to know to check it.
+- **Clone into `<root>/.staging-<name>-<time>-<rand>`, check out and verify there, then move into
+  place; guard operations with a `<root>/.lock` directory created by plain `mkdir`.**
+
+**Decision:** As in the last option. Leftover staging directories are swept at the start of an
+install or update. The lock is re-entrant within one Lua state, and a lock older than
+max(600, 3 × `git.timeout`) seconds is taken over.
+
+**Trade-offs:** A second operation gets "another clutch.rex operation is running" instead of
+waiting. A stale-lock takeover could in theory overlap a very slow live operation.
+
+**Revisit if:** Operations routinely run longer than the stale-lock threshold, or users want
+queued operations instead of refusals.
+
+## 5. The lockfile records each plugin's URL
+
+**Status:** Active (2026-12-09) · c97d79c
+
+**Goal:** A locked commit is never checked out from a different repository than the one it was
+locked from.
+
+**Options considered:** Commit only (the original format; a spec pointed at a fork would try the
+old commit there). **Commit plus URL.**
+
+**Decision:** Entries record `url`. Install ignores a locked commit whose URL differs from the
+spec, and verify reports the mismatch.
+
+**Trade-offs:** Restore compares commits only; a lockfile from a fork with an unknown commit fails
+as "Locked commit not found" rather than explaining the URL mismatch.
+
+**Revisit if:** Users move plugins between forks often enough that restore should handle it.
+
+## 6. Unknown spec fields warn; wrong types are errors
+
+**Status:** Active (2026-12-09) · 9b2be0b
+
+**Goal:** Catch typos like `otps` without breaking configs written for newer clutch.rex versions.
+
+**Options considered:** Ignore unknown fields (silent typos). Error on them (breaks forward
+compatibility). **Warn with a did-you-mean suggestion; error only on a known field of the wrong
+type.**
+
+**Decision:** As in the last option. Suggestions use an edit distance that counts adjacent swaps
+(optimal string alignment).
+
+**Trade-offs:** Warnings can be missed in a busy log.
+
+**Revisit if:** Users report typos slipping through, or the field set stabilizes enough to make
+unknown fields errors.
+
+## 7. `rex/lua/` wins over `lua/` and the repo root, never mixed
+
+**Status:** Active (2026-12-09) · d8871d3
+
+**Goal:** Support plugins that keep their Rex code in `rex/lua/` (as amber does) alongside
+`lua/` for something else.
+
+**Options considered:** Search all three roots (a module could resolve from different trees).
+**Use `rex/lua/` if it exists, otherwise `lua/` and the repo root.**
+
+**Decision:** As in the last option, for module loading, main-module inference, and imports.
+
+**Trade-offs:** A plugin with a `rex/lua/` directory can't also load modules from `lua/`.
+
+**Revisit if:** A plugin needs both trees.
+
+## 8. clutch.rex updates itself as a built-in entry
+
+**Status:** Active (2026-12-09) · afe4eab, fbb978c, d726378
+
+**Goal:** Keep clutch.rex current, pinned, and reproducible the same way as plugins.
+
+**Options considered:**
+- A separate self-update command only (as amber does). Rejected as the only path: clutch.rex
+  wouldn't be in the lockfile, so `restore` couldn't roll it back.
+- **A built-in entry, as lazy.nvim does, plus `cmd=self-update` and a palette action.**
+
+**Decision:** clutch.rex is an entry named `clutch.rex` (`Config.me_plugin`), outside
+`Config.plugins`. Update, check, restore, verify, status, health, log, and the lockfile include
+it, last. A spec whose repo is named `clutch.rex` may set only `url`, `branch`, `tag`, `commit`,
+`version`, `pin`, and `verify_signature`. It's only changed when it's a git checkout directly in
+the plugin root with no local changes; `force=true` doesn't override that. `defaults.version`
+doesn't apply to it.
+
+**Trade-offs:**
+- Every module under `lua/clutch/` must be listed in `Me.MODULES` so it's loaded before an update
+  (see 13).
+- An existing user's verify reports clutch.rex missing from the lockfile until the next install,
+  update, or clean rewrites it.
+- If a new version fails to load, Rex keeps the old config until restart; recovery is a manual
+  `git checkout` (documented in the README).
+- The palette action and post-update reload weren't tested in a live Rex server.
+
+**Revisit if:** clutch.rex starts publishing release tags (then default to the latest tag), or the
+update flow moves to a separate binary.
+
+## 9. Self-updates are staged and swapped in
+
+**Status:** Active (2026-12-09) · 2fda296, e0b19f6, 4331b42
+
+**Goal:** An interrupted or rejected self-update never leaves a half-updated clutch.rex, and a
+config reload during an update sees the old version or the new one, never a mix.
+
+**Options considered:**
+- Check out in place. Rejected: an interrupted checkout leaves mixed files.
+- **Clone the live checkout locally into `.staging-clutch.rex-*`, fetch and verify there, then swap
+  directories.**
+
+**Decision:** The staging clone copies the live `.git/config` (remotes, tracking, partial-clone
+settings), checks out the target, and verifies it. The swap renames the live directory to
+`.old-clutch.rex-*`, renames staging into place, then removes the old one; if the second rename
+fails, the old one is renamed back. Recovery at the start of each install or update renames the
+newest `.old-clutch.rex-*` back if clutch.rex is missing.
+
+**Trade-offs:**
+- Untracked files block a self-update, since the swap would lose them.
+- Local branches, stashes, reflogs, ignored files, and files written directly under `.git` don't
+  survive the swap.
+- For an instant between the renames clutch.rex is missing; a config load then would start the
+  first-start bootstrap clone (recovery keeps the fresh clone).
+- Recovery runs only when an install or update starts, not at config load.
+- Every update makes a local clone and fetch even when nothing changed.
+
+**Revisit if:** Rex's Lua gains an atomic directory exchange (like `renameat2(RENAME_EXCHANGE)`),
+or the up-to-date cost becomes noticeable (check with `ls-remote` before staging).
+
+## 10. Installs never overwrite an existing directory
+
+**Status:** Active (2026-12-09) · 7c1d339
+
+**Goal:** Moving a staged install into place never replaces or deletes anything already there.
+
+**What we found:** Plain `rename(2)` silently replaces an empty directory and replaces files.
+Rex's GopherLua implements `os.rename` with Go's `os.Rename`, which refuses to replace any
+existing directory, even an empty one. Neither offers an atomic no-replace rename, and Lua can't
+reach `renameat2(RENAME_NOREPLACE)` or `renamex_np(RENAME_EXCL)`.
+
+**Options considered:**
+- Check that the destination is absent, then rename. Rejected: racy, and still replaces files.
+- Claim the name with `mkdir`, then rename over the empty claim. Works under plain Lua; fails
+  every time inside Rex.
+- **Claim with `mkdir`; rename; if that fails and the claim is still empty, remove it and rename
+  once more.**
+
+**Decision:** `Fs.rename_noreplace`, used by `promote`. Anything at the destination makes the
+install fail with "`<dir>` already exists; not replacing it" and removes only the staging copy.
+
+**Trade-offs:**
+- Inside Rex, between removing the empty claim and the final rename, a file or symlink created at
+  that exact path could still be replaced. Hitting it needs another program writing into the
+  plugin root during an install while clutch.rex holds its lock.
+- A directory left next to an old-style `.cloning` marker now blocks that plugin's install until
+  the user removes it; it used to be deleted and replaced.
+
+**Revisit if:** Rex's Lua exposes a no-replace rename. Consider removing `.cloning` leftovers
+automatically if users hit the second trade-off.
+
+## 11. Build tracking is per machine, and unbuilt plugins are held back
+
+**Status:** Active (2026-12-09) · c4548b5, 735f232, 000772a
+
+**Goal:** Know which commit each plugin's build last ran for, and never load a plugin whose build
+hasn't succeeded for its current commit.
+
+**Options considered:**
+- Record builds in `clutch-lock.json`. Rejected: the lockfile is shared across machines through
+  dotfiles, but build output is per machine.
+- Build at config load. Rejected: the 5-second limit (see 1).
+- **A machine-local `builds.json` under the state directory; hold back unbuilt plugins at load.**
+
+**Decision:** Each record holds the commit built, a fingerprint of the `build` spec, success, time,
+and any error. A plugin needs a build when it declares `build` and the record is missing, failed,
+or for a different commit or fingerprint. At load, the current commit is read from `.git` files
+without starting git. Plugins loaded from `dir`/`dev`, symlinks, and clutch.rex itself are never
+held back. Existing installs with no record are adopted as built at their current commit.
+`cmd=build` builds only what needs it (`force=true` for everything); sync builds what needs it.
+
+**Trade-offs:**
+- A plugin that depends on a held-back plugin still loads without it (as with `cond = false`).
+- A `build` function fingerprints as `"function"`, so editing its body doesn't trigger a rebuild.
+- Adoption trusts pre-tracking checkouts, including ones whose last build failed.
+- With `install.missing`, a failed build gets one background retry on the following reload.
+
+**Revisit if:** Users hit broken dependents (then hold back dependents too), or want function
+builds fingerprinted (e.g. by `string.dump` where available).
+
+## 12. Every test file stays well under 5 seconds inside Rex
+
+**Status:** Active (2026-12-09) · 7ad648f
+
+**Goal:** Test under Rex's own GopherLua in CI, not only LuaJIT and Lua 5.4.
+
+**Options considered:**
+- `rex do` for tests (no time limit). Rejected for now: needs a running server in CI.
+- **`rex config check` per test file, which is a config load and so has the 5-second limit.**
+
+**Decision:** Each file must finish well under 5 seconds under `rex config check`; split slow
+files. `git_spec.lua` timed out on GitHub's macOS runner at about 3.8 seconds locally and was
+split into `git_spec.lua` and `git_ops_spec.lua`.
+
+**Trade-offs:** More, smaller test files with duplicated setup; CI machines are slower than local
+ones, so local timings need headroom (aim for under 3 seconds).
+
+**Revisit if:** Rex adds a way to run a Lua file without the config-load limit and without a
+server, or CI starts a scratch server anyway.
+
+## 13. Modules to preload before a self-update are listed by hand
+
+**Status:** Active (2026-12-09) · afe4eab
+
+**Goal:** A running operation never mixes old and new clutch.rex code after a self-update swaps
+the checkout.
+
+**Options considered:** Scan `lua/clutch/` at runtime (needs a directory listing through a
+subprocess under Rex). **A hand-kept list, `Me.MODULES`, enforced by a test.**
+
+**Decision:** As in the last option. `tests/self_update_spec.lua` fails if a module under
+`lua/clutch/` is missing from the list.
+
+**Trade-offs:** Adding a module means updating the list; the test catches it.
+
+**Revisit if:** The list becomes a frequent source of friction.
