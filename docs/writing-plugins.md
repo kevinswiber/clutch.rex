@@ -95,11 +95,11 @@ return {
 }
 ```
 
-User specs are always merged **after** `clutch.lua`, so user `opts` and settings override the plugin's defaults.
+`clutch.lua` runs in an empty sandbox and may only set `name`, `main`, `dependencies`, `opts`, and `shell`; anything else is ignored. User specs are always merged **after** `clutch.lua`, so user `opts` and settings override the plugin's defaults.
 
 ## Build Hooks
 
-If your plugin needs a post-install or post-update step (compiling a helper binary, generating completions, etc.), users or `clutch.lua` can declare `build`:
+If your plugin needs a post-install or post-update step (compiling a helper binary, generating completions, etc.), tell users to add `build` to their spec. A plugin's own `clutch.lua` can't declare it, because that would let a plugin run commands without the user writing them:
 
 - Shell command string: `build = "make"` (runs in `plugin.dir` via `/bin/sh -c`)
 - Argv table: `build = { "cargo", "build", "--release" }`

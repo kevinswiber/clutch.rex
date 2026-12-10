@@ -1,24 +1,21 @@
 # clutch.rex
 
-A [lazy.nvim](https://github.com/folke/lazy.nvim)-inspired plugin manager for [Rex](https://www.superlogical.com/rex/docs), written in pure Lua 5.1 for Rex's GopherLua runtime.
+A plugin manager for [Rex](https://www.superlogical.com/rex/docs). You list plugins in Lua files under your Rex config; clutch.rex clones them from git, pins them in a lockfile, and loads them when Rex starts or when you first use them. It is modeled on [lazy.nvim](https://github.com/folke/lazy.nvim) and written in plain Lua 5.1 for Rex's GopherLua runtime.
 
-## Features
+- **Declare plugins in Lua.** `"owner/repo"` for GitHub, a git URL, or a local directory. Split specs across files and import them.
+- **Reproducible installs.** `clutch-lock.json` records the exact commit of every plugin; commit it with your config and restore it anywhere.
+- **Lazy loading.** A plugin can load on first `require()`, first use of one of its actions, or first press of one of its keys.
+- **Safe by default.** Installs are staged and verified before they land, git runs with hooks disabled, plugin shell hooks need your approval, and optional signature checks are supported.
+- **Commands in Rex.** Everything is in the Command Palette under **Plugins:** and scriptable with `rex do clutch_* --json`.
 
-- **Declarative plugin specs** — GitHub `"owner/repo"` shorthands, full git URLs, local `dir`, `dev` directories, and `virtual` config-only specs.
-- **Modular spec imports** — Split plugins across `plugins/*.lua` (or `lua/plugins/*.lua`) using `{ import = "plugins" }` or `setup("plugins")`.
-- **Fragment merging** — Multiple specs targeting the same plugin merge `opts` (tables and functions), `dependencies`, `keys`, `actions`, `settings`, and `modes`; supports `optional = true`, `enabled`, and `cond`.
-- **Automatic lazy loading** — Custom `package.loaders` hook lazy-loads plugins on `require()`, plus lazy wrappers for declarative `actions` and `keys`.
-- **Parallel git management** — Partial clones (`--filter=blob:none`) and parallel fetch/clone via `rex.exec.start`, with branch, tag, commit, pin, submodules, and full Semver range (`version = "^1.0"`) support.
-- **Lockfile & security hardening** — `clutch-lock.json` lockfile-first installs, `clutch_verify` integrity checks, sandboxed `clutch.lua` metadata, safe git flags, and optional commit/tag signature verification.
-- **Managed shell hooks** — Opt-in / SHA-256-pinned shell hooks (`zsh`, `bash`, `fish`) via one managed `source` line (`~/.local/share/rex/clutch/shell/init.*`).
-- **Post-install/update builds** — `build` hooks (shell string, argv table, or Lua function).
-- **Native Rex UI & CLI** — Interactive Command Palette menus via `rex.ui.pick` and JSON-returning CLI actions via `rex do clutch_* --json`.
+## Requirements
 
-## Installation
+- Rex on macOS or Linux.
+- `git` on the machine that runs the Rex server.
 
-Add the bootstrap snippet below to `~/.config/rex/init.lua`:
+## Quick start
 
-### Bootstrap from Git
+**1. Add the bootstrap to `~/.config/rex/init.lua`.** It clones clutch.rex on first start and loads your plugin specs from `~/.config/rex/plugins/`. Keep your existing `init.lua` content; add this to it.
 
 ```lua
 local home = assert(os.getenv("HOME"))
@@ -45,21 +42,28 @@ require("clutch").setup({
 })
 ```
 
-### Local checkout (development)
+**2. Add a plugin.** Create `~/.config/rex/plugins/session-names.lua`:
 
 ```lua
-local home = assert(os.getenv("HOME"))
-local clutchpath = os.getenv("REX_CLUTCH_PATH") or (home .. "/projects/clutch.rex")
-package.path = clutchpath .. "/lua/?.lua;" .. clutchpath .. "/lua/?/init.lua;" .. package.path
-
-require("clutch").setup({
-  { import = "plugins" },
-})
+return {
+  "kevinswiber/session-names.rex",
+  opts = { dir_roots = { "~/projects" } },
+}
 ```
 
-## Plugin Spec Example (`~/.config/rex/plugins/example.lua`)
+**3. Install it.** Plugins are not installed while Rex loads its config, so startup and `rex config check` never wait on the network. Run **Plugins: Sync** from the Command Palette, or:
 
-Because Rex's default `package.path` is `~/.config/rex/?.lua;~/.config/rex/?/init.lua`, modular specs (`plugins/*.lua`, `plugins/<group>/init.lua`) and sibling helper modules (`require("plugins.<group>.helper")`) work natively. Neovim-style `lua/plugins/` layouts are also supported automatically.
+```sh
+rex do clutch_sync reload=true
+```
+
+This clones missing plugins, writes `~/.config/rex/clutch-lock.json`, and reloads your config so they take effect. To install missing plugins automatically at startup instead, pass `install = { missing = true }` to `setup` (see [Options](#options)).
+
+**4. Check it worked.** **Plugins: Status** (`rex do clutch_status --json`) lists each plugin and whether it is installed and loaded. **Plugins: Health Check** reports spec mistakes, git problems, and lockfile drift.
+
+## Plugin specs
+
+A spec file returns one spec or a list of specs. Every file in `plugins/` is imported (`plugins/*.lua` and `plugins/<group>/init.lua`), and helper modules next to them can be required as `require("plugins.<group>.helper")`. A Neovim-style `lua/plugins/` directory works too.
 
 ```lua
 return {
@@ -110,31 +114,76 @@ return {
 }
 ```
 
-clutch.rex checks every spec as it loads. An unknown field is a warning with a suggestion (``unknown field `opt` (did you mean `opts`?)``), and a field of the wrong type is an error. Both appear in the Rex log and in **Plugins: Health Check** (`rex do clutch_health`). For checks while you edit, add `---@type ClutchSpec` above the `return` and point lua-language-server at clutch.rex's `lua/` directory (it ships annotations in `lua/clutch/types.lua`).
+### Fields
 
-## Writing a Rex Plugin
+| Field | Type | What it does |
+| --- | --- | --- |
+| `[1]` | string | `"owner/repo"` (GitHub), a git URL, or a local path starting with `/`, `~/`, or `./` |
+| `name` | string | Directory name under the plugin root. Defaults to the repo name. Letters, digits, `.`, `_`, `-` |
+| `url` | string | Git URL, if not given as `[1]` |
+| `dir` | string | Use a local directory instead of cloning |
+| `dev` | boolean | Use your local copy under `dev.path` instead of the remote |
+| `virtual` | boolean | A spec with no code, for grouping `settings`, `modes`, and `keys` |
+| `main` | string | Module whose `setup(opts)` is called. Inferred from the repo name when omitted |
+| `opts` | table or function | Passed to `setup()`. `setup()` is only called when a spec has `opts` (even `{}`) or `config`; without either the plugin is only put on the module path |
+| `config` | function or boolean | Replace the default `require(main).setup(opts)` call |
+| `init` | function | Runs at startup before any plugin loads, even for lazy plugins |
+| `lazy` | boolean | Load on first `require()`, action, or key instead of at startup |
+| `priority` | number | Load order for plugins that load at startup (higher first, default 50) |
+| `dependencies` | list | Plugins to load before this one |
+| `enabled` / `cond` | boolean or function | `enabled = false` turns the plugin off (**Plugins: Clean** then deletes it); `cond = false` keeps it installed but doesn't load it |
+| `optional` | boolean | Only applies if another spec also declares this plugin |
+| `branch` / `tag` / `commit` | string | Track a branch, or check out a tag or commit |
+| `version` | string | Semver range over the repo's tags, e.g. `"^1.0"` or `"*"` |
+| `pin` | boolean | Never update |
+| `submodules` | boolean | Clone submodules (default true) |
+| `build` | string, list, or function | Runs after install and update: a shell command, an argv list, or a Lua function |
+| `actions` | list or function | Rex actions to register (Command Palette and `rex do`) |
+| `keys` | list or function | Key bindings: `{ "cmd+shift+t", "action_name", args = {...} }` |
+| `settings` / `modes` | table or function | Rex settings and key modes |
+| `shell` | boolean or table | Opt in or out of the plugin's shell hooks (see [Shell hooks](#shell-hooks)) |
+| `verify_signature` | boolean | Require signed commits or tags for this plugin |
 
-A Rex plugin repository can follow either the recommended `lua/<module>/` layout (keeps importable Lua separate from `tests/`, `shell/`, and root `clutch.lua` metadata) or a flat single-file layout (`my_plugin.lua` at the root):
+When several specs name the same plugin, they merge: `opts`, `settings`, and `modes` deep-merge, `keys`, `actions`, and `dependencies` combine, and other fields take the last value.
 
-```text
-my-plugin.rex/
-├── README.md
-├── clutch.lua                  -- optional self-metadata (dependencies, default opts)
-├── lua/
-│   └── my_plugin/
-│       └── init.lua          -- exposes M.setup(opts) (or M.register(opts))
-├── plugin/                   -- optional *.lua auto-sourced when plugin loads
-└── shell/                    -- optional shell hooks (zsh, bash, fish)
+clutch.rex checks every spec as it loads. An unknown field is a warning with a suggestion (``unknown field `opt` (did you mean `opts`?)``), and a field of the wrong type is an error. Both appear in the Rex log and in **Plugins: Health Check**. For the same checks while you edit, put `---@type ClutchSpec` above the `return` and add clutch.rex's `lua/` directory to lua-language-server's `workspace.library`; the annotations are in `lua/clutch/types.lua`.
+
+## Options
+
+Pass options as the second argument to `setup`, or put the spec under `spec` in one table:
+
+```lua
+require("clutch").setup({ { import = "plugins" } }, {
+  install = { missing = true },
+  security = { strict_lockfile = true },
+})
 ```
 
-Both `lua/<mod>` and root `<mod>` are resolved automatically, and `.rex` / `rex-` affixes are stripped when inferring `main`.
+| Option | Default | What it does |
+| --- | --- | --- |
+| `root` | `~/.local/share/rex/clutch` | Where plugins are cloned |
+| `lockfile` | `~/.config/rex/clutch-lock.json` | Lockfile path |
+| `install.missing` | `false` | Install missing plugins while Rex loads its config. Set `REX_CLUTCH_NO_INSTALL=1` to skip it for one run |
+| `defaults.lazy` | `false` | Make every plugin lazy unless its spec says otherwise |
+| `defaults.version` | none | Default `version` for every plugin, e.g. `"*"` for the latest release tag |
+| `concurrency` | `8` | Parallel git and build processes |
+| `git.url_format` | `"https://github.com/%s.git"` | How `"owner/repo"` becomes a URL |
+| `git.filter` | `true` | Use partial clones (`--filter=blob:none`) |
+| `git.timeout` | `120` | Seconds before a git command is stopped |
+| `git.submodules` | `true` | Default for each plugin's `submodules` |
+| `dev.path` | `"~/projects"` | Where `dev = true` plugins are looked up (a string, or a function of the plugin) |
+| `dev.patterns` | `{}` | URL substrings that turn on `dev` automatically |
+| `dev.fallback` | `false` | Use the remote when the local copy is missing |
+| `security.lockfile_install` | `true` | Install the exact commits in the lockfile |
+| `security.strict_lockfile` | `false` | Refuse to load a plugin whose checkout differs from the lockfile or has local edits |
+| `security.verify_signature` | `false` | Require signed commits or tags for every plugin |
+| `security.allow_insecure_urls` | `false` | Allow `http://` and `git://` URLs |
+| `actions.enabled` | `true` | Register the **Plugins:** commands |
+| `actions.key` | `false` | Key for the **Plugins: Manage…** picker, e.g. `"cmd+shift+p"` |
 
-See the full [Plugin Authoring Guide](docs/writing-plugins.md) and runnable examples under [examples/](examples/):
-- [examples/minimal-plugin](examples/minimal-plugin) — flat single-file plugin (`hello.lua` at root)
-- [examples/structured-plugin](examples/structured-plugin) — multi-file `lua/<mod>/` plugin with `clutch.lua` self-metadata
-- [examples/config-specs](examples/config-specs) — modular `~/.config/rex/plugins/` specs
+`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and `XDG_STATE_HOME` move the default paths, and `REX_CONFIG` sets the config directory.
 
-## Commands (Command Palette & CLI)
+## Commands
 
 | Command Palette | CLI (`rex do ...`) | Description |
 | --- | --- | --- |
@@ -154,7 +203,14 @@ See the full [Plugin Authoring Guide](docs/writing-plugins.md) and runnable exam
 | **Plugins: Startup Profile** | `rex do clutch_profile --json` | Inspect setup and per-plugin load timings |
 | **Plugins: Reload Rex Config** | `rex do clutch_reload --json` | Run `rex config reload` |
 
-## Shell Hooks
+## Keeping plugins up to date
+
+- **Plugins: Check for Updates** shows what would change without touching anything.
+- **Plugins: Update** fetches and checks out new commits for plugins that aren't pinned, then rewrites the lockfile.
+- Commit `clutch-lock.json` with your Rex config. On another machine, **Plugins: Restore from Lockfile** checks out exactly those commits.
+- clutch.rex does not update itself. To update it, run `git -C ~/.local/share/rex/clutch/clutch.rex pull` and reload your config.
+
+## Shell hooks
 
 Plugins that ship shell integration (`shell/zsh/*.zsh`, `shell/bash/*.bash`, `shell/fish/conf.d/*.fish`) are **never enabled silently**. Add one static loader line once to your shell rc:
 
@@ -173,7 +229,51 @@ Approve hooks interactively when prompted after **Plugins: Sync** / **Plugins: I
 - **One operation at a time:** Install, update, clean, restore, sync, and build hold a lock (`<root>/.lock`). A second caller gets a "another clutch.rex operation is running" error instead of racing the first. A lock older than 10 minutes (or three times `git.timeout`) is treated as abandoned and taken over.
 - **Lockfile integrity:** `clutch_install` honors exact 40-char SHAs in `clutch-lock.json` by default (`security.lockfile_install = true`). Each entry also records the plugin's URL; a locked commit is ignored if the spec now points at a different URL, and `clutch_verify` reports the mismatch. Set `security.strict_lockfile = true` to refuse loading remote plugins whose `HEAD` or working tree diverges from `clutch-lock.json`, and `verify_signature = true` (global or per-plugin) to require valid GPG/SSH git signatures.
 
-## Running Tests
+## Where files live
+
+| Path | Contents |
+| --- | --- |
+| `~/.local/share/rex/clutch/clutch.rex/` | clutch.rex itself (set `REX_CLUTCH_PATH` to use another checkout) |
+| `~/.local/share/rex/clutch/<name>/` | Installed plugins |
+| `~/.local/share/rex/clutch/shell/` | Generated shell hook loaders |
+| `~/.config/rex/clutch-lock.json` | Lockfile |
+| `~/.local/state/rex/clutch/` | Shell hook approvals and other state |
+
+## Writing a plugin
+
+A plugin is a git repo with a Lua module that exposes `setup(opts)`. The recommended layout keeps library code under `lua/`:
+
+```text
+my-plugin.rex/
+├── clutch.lua              -- optional metadata: dependencies, default opts
+├── lua/
+│   └── my_plugin/
+│       └── init.lua        -- exposes M.setup(opts)
+├── plugin/                 -- optional *.lua run when the plugin loads
+└── shell/                  -- optional zsh, bash, and fish hooks
+```
+
+A single `my_plugin.lua` at the repo root also works. clutch.rex strips `.rex` and `rex-` from the repo name to guess `main`.
+
+The [plugin authoring guide](docs/writing-plugins.md) covers loading, actions, keys, shell hooks, and testing. Runnable examples are in [examples/](examples/):
+
+- [minimal-plugin](examples/minimal-plugin): one file at the repo root
+- [structured-plugin](examples/structured-plugin): `lua/<module>/` with `clutch.lua` metadata
+- [config-specs](examples/config-specs): example `~/.config/rex/plugins/` specs
+
+## Developing clutch.rex
+
+To run Rex against a local checkout, use this in `init.lua` instead of the bootstrap:
+
+```lua
+local clutchpath = os.getenv("REX_CLUTCH_PATH") or (assert(os.getenv("HOME")) .. "/projects/clutch.rex")
+package.path = clutchpath .. "/lua/?.lua;" .. clutchpath .. "/lua/?/init.lua;" .. package.path
+require("clutch").setup({ { import = "plugins" } })
+```
+
+See [AGENTS.md](AGENTS.md) for the code layout and conventions.
+
+### Running tests
 
 ```sh
 # Inside Rex's GopherLua 5.1 runtime
@@ -184,9 +284,9 @@ rex config check tests/git_spec.lua
 luajit tests/clutch_spec.lua && luajit tests/git_spec.lua
 ```
 
-## Example Plugins
+## Example plugins
 
-- [kevinswiber/session-names.rex](https://github.com/kevinswiber/session-names.rex) — Interactive named session creation, automatic directory naming on first `cd`, and a launch-time session picker.
+- [kevinswiber/session-names.rex](https://github.com/kevinswiber/session-names.rex): named sessions, automatic directory naming on first `cd`, and a session picker at launch.
 
 ## License
 
