@@ -20,9 +20,9 @@ local NULL = setmetatable({}, {
   end,
 })
 
---- For each entry as read: the table put in `M.lock`, and the decoded value it came from (with
---- `NULL`). An entry `check_entry` rejects is written back as it was read (see `M.update`).
----@type table<string, {entry: table, value: any}>
+--- For each entry as read: the table put in `M.lock`, and the entry's JSON text exactly as it is in
+--- the file. An entry `check_entry` rejects is written back as that text (see `M.update`).
+---@type table<string, {entry: table, raw: string?}>
 M._read = {}
 
 function M.reset()
@@ -41,7 +41,8 @@ function M.load()
   M._loaded = true
   local content = Fs.read_file(Config.options.lockfile)
   if content and Util.trim(content) ~= "" then
-    local decoded, err = Util.json_decode(content, { null = NULL })
+    local raw = {}
+    local decoded, err = Util.json_decode(content, { null = NULL, members = raw })
     if type(decoded) == "table" and decoded ~= NULL then
       -- An entry that isn't an object becomes one with no commit, which every reader handles
       -- and `check_entry` rejects, naming what it was. A member that is `null` is dropped from
@@ -63,7 +64,7 @@ function M.load()
           end
         end
         M.lock[name] = entry
-        M._read[name] = { entry = entry, value = value }
+        M._read[name] = { entry = entry, raw = raw[name] }
       end
     else
       Util.log("warn", "Failed to parse lockfile " .. Config.options.lockfile .. ": " .. tostring(err))
@@ -108,7 +109,16 @@ function M.check_entry(name, entry)
   return true, nil
 end
 
+--- Whether the entry for `name` is still the one read from the file and `check_entry` rejects it.
+---@param name string
+---@return boolean
+local function rejected_as_read(name)
+  local read = M._read[name]
+  return read ~= nil and M.lock[name] == read.entry and not M.check_entry(name, read.entry)
+end
+
 --- Rewrite `clutch-lock.json` deterministically (matching lazy.nvim's clean diff-friendly format).
+
 ---@return boolean ok
 ---@return string? err
 function M.update()
@@ -178,8 +188,7 @@ function M.update()
     local entry = M.lock[name]
     local comma = i < #names and "," or ""
     local read = M._read[name]
-    local raw = read and read.entry == entry and not M.check_entry(name, entry)
-      and Util.json_encode(read.value, { null = NULL })
+    local raw = rejected_as_read(name) and read.raw
     local url = type(entry.url) == "string" and string.format(', "url": %s', Util.json_encode(entry.url)) or ""
     if raw then
       lines[#lines + 1] = string.format("  %s: %s%s", Util.json_encode(name), raw, comma)

@@ -176,9 +176,20 @@ rewrote an entry it kept but couldn't use in its normal shape, so a boolean `bra
 `"main"` and the next run accepted the pin. Now `Lock.load` decodes with our own decoder and a
 stand-in value for `null` (`Util.json_decode(s, { null = ... })`); an entry that is `null`
 counts as not an object, and a `null` member is remembered so `check_entry` rejects it. An
-entry `check_entry` rejects that `Lock.update` keeps is written back as it was read (same
-values, compact, keys sorted), never normalized. The lockfile is read by our Lua decoder rather
-than Rex's at config load too (only with `strict_lockfile`); it is small, so that costs little.
+entry `check_entry` rejects that `Lock.update` keeps is written back as it was read, never
+normalized. The lockfile is read by our Lua decoder rather than Rex's at config load too (only
+with `strict_lockfile`); it is small, so that costs little.
+
+Revisited a fifth time 2026-12-10 (external review): our decoder turned every `\u` escape above
+ASCII into `?`, so a URL with `café` no longer matched the spec and install ignored the
+locked commit. And "written back as it was read" re-encoded the decoded value, which turned `[]`
+into `{}` and, under LuaJIT, changed integers beyond 2^53. Now the decoder writes `\u` escapes as
+UTF-8, joins surrogate pairs into one character, and decodes a lone surrogate as U+FFFD (as Go's
+`encoding/json`, and so Rex's decoder, does) rather than failing the whole lockfile. It also hands
+back each top-level member's text exactly as written (`Util.json_decode(s, { members = t })`,
+sliced from the source by the decoder's positions), and a rejected entry is written back as that
+text, whitespace included. The decoder was also rewritten to scan with `string.find` rather than
+a character at a time: 1,000 pins decode in about 4.3 ms inside Rex, against 12.9 ms before.
 
 **Trade-offs:** Restore compares commits only, so it accepts the locked commit from a fork the
 lockfile didn't name. A malformed entry blocks installing its plugin with `lockfile_install` on
