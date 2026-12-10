@@ -835,6 +835,15 @@ load admitted the plugin. Now:
 - Removing the mark is part of success: when `os.remove` fails and the mark is still there,
   `update_submodules` fails instead of reporting the plugin set up.
 
+Revisited a third time 2026-12-10 (fifth external review): the activation check didn't cover a
+plugin that was already loaded or still loading. Its next new module went straight to the
+`strict_lockfile` check, so an eager plugin read a module from a checkout marked after it loaded.
+Now every first read of a module or `plugin/*.lua` file from a loaded or loading plugin runs
+`Loader.held_back_now` too (the same few file opens). A mark written while a plugin loads stops
+the rest of that load: its remaining `plugin/*.lua` files and modules are refused, the error is
+recorded on the plugin, and it stays held back. Modules it read before the mark stay in
+`package.loaded` and keep working; only new reads are refused.
+
 **Trade-offs:** A plugin whose `.git` is a file (a linked worktree) gets no mark, so a retry
 there doesn't finish its submodules and the plugin isn't held back. A run that dies after
 writing the mark holds the plugin back even if HEAD never moved, until an update or restore
