@@ -3,7 +3,7 @@
 -- showing it in Last Background Run, and the exit status. Outcomes across several runs are in
 -- tests/script_reload_race_spec.lua.
 --
---   rex config check tests/script_reload_spec.lua
+--   tests/run.sh rex tests/script_reload_spec.lua
 --   luajit tests/script_reload_spec.lua
 --   lua5.4 tests/script_reload_spec.lua
 --
@@ -153,8 +153,8 @@ T.test("the reload outcome doesn't overwrite a status file a later run took over
 end)
 
 ---------------------------------------------------------------------------
--- Against a scratch server (standalone interpreters only: starting a server doesn't fit in
--- `rex config check`'s 5 seconds).
+-- Against a scratch server of its own (standalone interpreters only; the LuaJIT and Lua 5.4
+-- runs cover it).
 ---------------------------------------------------------------------------
 
 local function which(name)

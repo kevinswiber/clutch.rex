@@ -1,7 +1,7 @@
 -- Tests for `bin/clutch.lua cmd=self-update`. Split from tests/self_update_pin_spec.lua to keep
 -- each file well under Rex's config-load limit.
 --
---   rex config check tests/self_update_cmd_spec.lua
+--   tests/run.sh rex tests/self_update_cmd_spec.lua
 --   luajit tests/self_update_cmd_spec.lua
 --   lua5.4 tests/self_update_cmd_spec.lua
 

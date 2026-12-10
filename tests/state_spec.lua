@@ -2,7 +2,7 @@
 -- install failed, and symlinked checkouts. Check and interrupted installs are in
 -- tests/state_check_spec.lua.
 --
---   rex config check tests/state_spec.lua
+--   tests/run.sh rex tests/state_spec.lua
 --   luajit tests/state_spec.lua
 --   lua5.4 tests/state_spec.lua
 

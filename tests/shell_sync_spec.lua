@@ -2,7 +2,7 @@
 -- lock, and a revoke can't be overwritten by a regeneration that was already running. Pruning,
 -- failed writes, and temp paths are in tests/shell_prune_spec.lua.
 --
---   rex config check tests/shell_sync_spec.lua
+--   tests/run.sh rex tests/shell_sync_spec.lua
 --   luajit tests/shell_sync_spec.lua
 --   lua5.4 tests/shell_sync_spec.lua
 --

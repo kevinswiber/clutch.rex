@@ -2,7 +2,7 @@
 -- stopped halfway is recovered. Split from tests/self_update_swap_spec.lua to keep each file well
 -- under Rex's config-load limit.
 --
---   rex config check tests/self_update_recover_spec.lua
+--   tests/run.sh rex tests/self_update_recover_spec.lua
 --   luajit tests/self_update_recover_spec.lua
 --   lua5.4 tests/self_update_recover_spec.lua
 

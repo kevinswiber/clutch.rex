@@ -2,7 +2,7 @@
 -- status, a reload in flight shows as pending, and old run records are pruned. Split from
 -- tests/script_reload_spec.lua to keep each file well under Rex's config-load limit.
 --
---   rex config check tests/script_reload_race_spec.lua
+--   tests/run.sh rex tests/script_reload_race_spec.lua
 --   luajit tests/script_reload_race_spec.lua
 --   lua5.4 tests/script_reload_race_spec.lua
 

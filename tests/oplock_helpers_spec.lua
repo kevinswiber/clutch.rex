@@ -2,7 +2,7 @@
 -- every pair of installed helpers excluding each other (they must all take `flock(2)` locks).
 -- A helper that isn't installed is skipped with a note.
 --
---   rex config check tests/oplock_helpers_spec.lua
+--   tests/run.sh rex tests/oplock_helpers_spec.lua
 --   luajit tests/oplock_helpers_spec.lua
 --   lua5.4 tests/oplock_helpers_spec.lua
 

@@ -1,7 +1,7 @@
 -- A restore whose checkout moved but whose submodule setup failed is reported as a change (so
 -- the run reloads) and as a failure, and the next restore retries the submodules.
 --
---   rex config check tests/submodule_restore_spec.lua
+--   tests/run.sh rex tests/submodule_restore_spec.lua
 --   luajit tests/submodule_restore_spec.lua
 --   lua5.4 tests/submodule_restore_spec.lua
 

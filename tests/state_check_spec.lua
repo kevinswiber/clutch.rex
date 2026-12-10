@@ -2,7 +2,7 @@
 -- install interrupted before its build ran. Split from tests/state_spec.lua to keep each file well
 -- under Rex's config-load limit.
 --
---   rex config check tests/state_check_spec.lua
+--   tests/run.sh rex tests/state_check_spec.lua
 --   luajit tests/state_check_spec.lua
 --   lua5.4 tests/state_check_spec.lua
 

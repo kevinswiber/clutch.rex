@@ -2,7 +2,7 @@
 -- before the checkout that can move HEAD, and a mark that can't be written stops the checkout.
 -- Split from tests/submodule_hold_spec.lua to keep each file well under Rex's config-load limit.
 --
---   rex config check tests/submodule_mark_spec.lua
+--   tests/run.sh rex tests/submodule_mark_spec.lua
 --   luajit tests/submodule_mark_spec.lua
 --   lua5.4 tests/submodule_mark_spec.lua
 

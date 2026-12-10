@@ -53,10 +53,17 @@ Notes for anyone, human or agent, changing clutch.rex itself. To use clutch.rex,
 ## Tests
 
 ```sh
-for t in tests/*_spec.lua; do rex config check "$t"; luajit "$t"; lua5.4 "$t"; done
+tests/run.sh rex && tests/run.sh luajit && tests/run.sh lua5.4   # every tests/*_spec.lua
+tests/run.sh rex tests/update_spec.lua                           # one file
+luajit tests/bootstrap_spec.lua                                  # the bootstrap, on its own
 ```
 
-`tests/bootstrap_spec.lua` runs the README's bootstrap block end to end, so changing that block or the install path can break it. `tests/script_spec.lua` covers `bin/clutch.lua` and `install.missing`; under plain Lua it also runs the script against a scratch Rex server. Each test file must finish in 2 seconds or less under `rex config check` on a dev Mac. That run is a config load, which Rex stops after 5 seconds, and the macOS CI runner is about 2x slower (up to 2.5x), so 2 seconds locally is already 4 to 5 seconds there. Time a file with `time rex config check tests/<file>`. When one gets close, split its independent tests into a new `*_spec.lua` (shared setup goes in `tests/helpers/`) and add it to all three runner blocks in `.github/workflows/ci.yml`, or run slow tests only outside Rex (`type(rex) ~= "table"`). Fixture git goes through `tests/helpers/git.lua`, which isolates git from your own config. Tests build local `file://` repos in a temp directory and never touch `~/.local/share/rex`. Add a test with each behavior change, and run all three runtimes before committing.
+`tests/run.sh` runs every `tests/*_spec.lua` except the bootstrap (or the files you name) and lists the ones that failed at the end; CI runs the same three commands. Under Rex's GopherLua a test file runs in one of two ways:
+
+- **Config load** (`rex config check`): files whose header has the line `-- clutch-test: config-load`. These test what happens while Rex loads a config and guard its 5-second limit: the bootstrap, `strict_load`, `strict_read*`, `build_load`, `script_spec` (`install.missing`), and `clutch_spec` (spec parsing, the loader, and handlers, which all run at config load). Anything that depends on `Loader.in_config_load()` seeing the test file as the config chunk belongs here.
+- **`rex do` script**: every other file, which is all the management work (git, install, update, restore, build, locks, shell hooks, self-update, jobs). That is how this code runs for real: `bin/clutch.lua` runs detached under `rex do`. The runner starts one scratch Rex server (temp socket, state, HOME, and XDG dirs), runs each file with `rex do` against it, and stops it. The script environment is the same as a config load's (Lua 5.1, `rex.exec`, no `io.popen` or `os.execute`), with no time limit.
+
+A new test file goes in the `rex do` group unless it tests config-load behavior; then add the marker line. Only config-load files have a time budget: each must finish in 2 seconds or less on a dev Mac. Rex stops a config load after 5 seconds, and the macOS CI runner is about 2x slower (up to 2.5x), so 2 seconds locally is already 4 to 5 seconds there. `tests/run.sh rex` prints each file's time. When a config-load file gets close, split its independent tests into a new `*_spec.lua` (shared setup goes in `tests/helpers/`), or run slow tests only outside Rex (`type(rex) ~= "table"`). Files in the `rex do` group can take as long as they need, though the whole suite should stay quick. Fixture git goes through `tests/helpers/git.lua`, which isolates git from your own config. Tests build local `file://` repos in a temp directory and never touch `~/.local/share/rex`. Add a test with each behavior change, and run all three runtimes before committing.
 
 ## Conventions
 

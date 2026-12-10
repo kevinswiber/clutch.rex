@@ -2,7 +2,7 @@
 -- recovery are in tests/self_update_recover_spec.lua; the rest of the self-update tests are in
 -- tests/self_update_spec.lua and the other tests/self_update_*_spec.lua files.
 --
---   rex config check tests/self_update_swap_spec.lua
+--   tests/run.sh rex tests/self_update_swap_spec.lua
 --   luajit tests/self_update_swap_spec.lua
 --   lua5.4 tests/self_update_swap_spec.lua
 

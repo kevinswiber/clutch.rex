@@ -1,7 +1,7 @@
 -- The operation lock (`clutch.manage.oplock`): an OS file lock held by a helper process for the
 -- operation's lifetime, and the fence that stops an operation that lost it.
 --
---   rex config check tests/oplock_spec.lua
+--   tests/run.sh rex tests/oplock_spec.lua
 --   luajit tests/oplock_spec.lua
 --   lua5.4 tests/oplock_spec.lua
 --

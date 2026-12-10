@@ -2,7 +2,7 @@
 -- loaders source when a loader write fails, and never write into a temp path they didn't reserve.
 -- Split from tests/shell_sync_spec.lua to keep each file well under Rex's config-load limit.
 --
---   rex config check tests/shell_prune_spec.lua
+--   tests/run.sh rex tests/shell_prune_spec.lua
 --   luajit tests/shell_prune_spec.lua
 --   lua5.4 tests/shell_prune_spec.lua
 --

@@ -3,6 +3,8 @@
 -- under Rex's config-load limit. (tests/helpers/strict.lua explains how these suites tell the
 -- config load from later.)
 --
+-- clutch-test: config-load (tests/run.sh runs this file with `rex config check`; see AGENTS.md)
+--
 --   rex config check tests/strict_read_lazy_spec.lua
 --   luajit tests/strict_read_lazy_spec.lua
 --   lua5.4 tests/strict_read_lazy_spec.lua

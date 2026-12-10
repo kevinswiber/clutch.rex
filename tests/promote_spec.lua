@@ -1,5 +1,5 @@
 -- Promoting a staged install never replaces or deletes an existing destination.
--- Runs under Rex GopherLua 5.1 (`rex config check tests/promote_spec.lua`),
+-- Runs under Rex GopherLua 5.1 (`tests/run.sh rex tests/promote_spec.lua`),
 -- LuaJIT (`luajit tests/promote_spec.lua`), and Lua 5.4 (`lua5.4 tests/promote_spec.lua`).
 
 local script_path = debug.getinfo(1, "S").source:gsub("^@", "")
@@ -160,7 +160,7 @@ end)
 
 test("rename_noreplace: works where rename refuses an existing directory (Go's os.Rename)", function()
   -- Rex's GopherLua uses Go's os.Rename, which fails on any existing directory. Emulate it so the
-  -- retry path runs under every interpreter, not only under `rex config check`.
+  -- retry path runs under every interpreter, not only under Rex.
   local base = Util.join(tmp_root, "gorename")
   Fs.mkdir_p(base)
   local src, dest = Util.join(base, ".staging-x"), Util.join(base, "x")

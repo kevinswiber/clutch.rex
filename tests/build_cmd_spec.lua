@@ -2,7 +2,7 @@
 -- all of them with force. Split from tests/build_spec.lua to keep each file well under Rex's
 -- config-load limit.
 --
---   rex config check tests/build_cmd_spec.lua
+--   tests/run.sh rex tests/build_cmd_spec.lua
 --   luajit tests/build_cmd_spec.lua
 --   lua5.4 tests/build_cmd_spec.lua
 

@@ -2,7 +2,7 @@
 -- sets origin back to it. Also log() and profile(). Split from tests/Gitintegrity_spec.lua to keep
 -- each file well under Rex's config-load limit.
 --
---   rex config check tests/Gitorigin_spec.lua
+--   tests/run.sh rex tests/git_origin_spec.lua
 --   luajit tests/Gitorigin_spec.lua
 --   lua5.4 tests/Gitorigin_spec.lua
 

@@ -1,6 +1,8 @@
 -- Build tracking at config load: reading the checked-out commit without git, exempt plugins,
 -- adopting installs made before build tracking, and install.missing starting a build.
 --
+-- clutch-test: config-load (tests/run.sh runs this file with `rex config check`; see AGENTS.md)
+--
 --   rex config check tests/build_load_spec.lua
 --   luajit tests/build_load_spec.lua
 --   lua5.4 tests/build_load_spec.lua

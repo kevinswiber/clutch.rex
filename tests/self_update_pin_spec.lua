@@ -3,7 +3,7 @@
 -- rest of the self-update tests are in tests/self_update_spec.lua and
 -- tests/self_update_swap_spec.lua (which covers verify_signature).
 --
---   rex config check tests/self_update_pin_spec.lua
+--   tests/run.sh rex tests/self_update_pin_spec.lua
 --   luajit tests/self_update_pin_spec.lua
 --   lua5.4 tests/self_update_pin_spec.lua
 

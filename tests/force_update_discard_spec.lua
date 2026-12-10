@@ -2,7 +2,7 @@
 -- saves the edits in refs/clutch/discarded. Split from tests/force_update_spec.lua to keep each
 -- file well under Rex's config-load limit.
 --
---   rex config check tests/force_update_discard_spec.lua
+--   tests/run.sh rex tests/force_update_discard_spec.lua
 --   luajit tests/force_update_discard_spec.lua
 --   lua5.4 tests/force_update_discard_spec.lua
 

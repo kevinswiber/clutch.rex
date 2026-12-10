@@ -3,7 +3,7 @@
 -- instead of installing the remote tip, being skipped, or raising halfway through. Installed
 -- plugins are in tests/lock_entry_restore_spec.lua.
 --
---   rex config check tests/lock_entry_spec.lua
+--   tests/run.sh rex tests/lock_entry_spec.lua
 --   luajit tests/lock_entry_spec.lua
 --   lua5.4 tests/lock_entry_spec.lua
 

@@ -2,7 +2,7 @@
 -- the run reloads) and as a failure, and the next update finishes the submodules even though
 -- HEAD is already at the target.
 --
---   rex config check tests/submodule_spec.lua
+--   tests/run.sh rex tests/submodule_spec.lua
 --   luajit tests/submodule_spec.lua
 --   lua5.4 tests/submodule_spec.lua
 

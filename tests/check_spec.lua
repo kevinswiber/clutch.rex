@@ -2,7 +2,7 @@
 -- live in a namespace of its own that it removes afterwards (with the shared one older versions
 -- used). Other checks' namespaces are kept however old: that check may only be paused.
 --
---   rex config check tests/check_spec.lua
+--   tests/run.sh rex tests/check_spec.lua
 --   luajit tests/check_spec.lua
 --   lua5.4 tests/check_spec.lua
 

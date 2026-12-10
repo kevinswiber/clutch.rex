@@ -1,7 +1,7 @@
 -- `force=true` restores at the same commit discard edits to tracked files but never delete or
 -- overwrite untracked or staged new files. Ignored files are in tests/force_ignored_spec.lua.
 --
---   rex config check tests/force_spec.lua
+--   tests/run.sh rex tests/force_spec.lua
 --   luajit tests/force_spec.lua
 --   lua5.4 tests/force_spec.lua
 

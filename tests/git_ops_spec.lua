@@ -1,6 +1,6 @@
 -- Install staging, operation lock, and lockfile URL tests for clutch.rex. The integrity tests are in
 -- tests/git_integrity_spec.lua and tests/git_origin_spec.lua.
--- Runs cleanly under Rex GopherLua 5.1 (`rex config check tests/git_ops_spec.lua`),
+-- Runs cleanly under Rex GopherLua 5.1 (`tests/run.sh rex tests/git_ops_spec.lua`),
 -- LuaJIT (`luajit tests/git_ops_spec.lua`), and Lua 5.4 (`lua tests/git_ops_spec.lua`).
 
 local script_path = debug.getinfo(1, "S").source:gsub("^@", "")

@@ -1,7 +1,7 @@
 -- Tests for pinning clutch.rex to a commit, and for dropping the pin. Split from
 -- tests/self_update_commit_spec.lua to keep each file well under Rex's config-load limit.
 --
---   rex config check tests/self_update_commit_spec.lua
+--   tests/run.sh rex tests/self_update_commit_spec.lua
 --   luajit tests/self_update_commit_spec.lua
 --   lua5.4 tests/self_update_commit_spec.lua
 

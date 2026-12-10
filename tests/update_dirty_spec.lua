@@ -2,7 +2,7 @@
 -- edits are discarded but untracked files are never overwritten. Split from tests/update_spec.lua
 -- to keep each file well under Rex's config-load limit.
 --
---   rex config check tests/update_dirty_spec.lua
+--   tests/run.sh rex tests/update_dirty_spec.lua
 --   luajit tests/update_dirty_spec.lua
 --   lua5.4 tests/update_dirty_spec.lua
 

@@ -1,5 +1,7 @@
 -- Tests for bin/clutch.lua (lua/clutch/script.lua) and background runs (lua/clutch/manage/job.lua).
 --
+-- clutch-test: config-load (tests/run.sh runs this file with `rex config check`; see AGENTS.md)
+--
 --   rex config check tests/script_spec.lua
 --   luajit tests/script_spec.lua
 --   lua5.4 tests/script_spec.lua

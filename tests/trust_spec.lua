@@ -2,7 +2,7 @@
 -- bytes. (The operation lock is in tests/oplock_spec.lua; strict_lockfile is in
 -- tests/strict_load_spec.lua and tests/strict_read_spec.lua.)
 --
---   rex config check tests/trust_spec.lua
+--   tests/run.sh rex tests/trust_spec.lua
 --   luajit tests/trust_spec.lua
 --   lua5.4 tests/trust_spec.lua
 

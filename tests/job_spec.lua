@@ -1,7 +1,7 @@
 -- Background runs (`clutch.manage.job`): each run reserves its own directory for its status and
 -- log, and a run that exits before it reports in is recorded as such.
 --
---   rex config check tests/job_spec.lua
+--   tests/run.sh rex tests/job_spec.lua
 --   luajit tests/job_spec.lua
 --   lua5.4 tests/job_spec.lua
 

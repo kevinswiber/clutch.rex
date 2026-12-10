@@ -1,7 +1,7 @@
 -- Restore installs at the locked commit when the lockfile URL differs from the spec's, or fails.
 -- Split from tests/restore_lock_spec.lua to keep each file well under Rex's config-load limit.
 --
---   rex config check tests/restore_lock_url_spec.lua
+--   tests/run.sh rex tests/restore_lock_url_spec.lua
 --   luajit tests/restore_lock_url_spec.lua
 --   lua5.4 tests/restore_lock_url_spec.lua
 

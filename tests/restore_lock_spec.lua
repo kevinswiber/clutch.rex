@@ -2,7 +2,7 @@
 -- signatures before it changes anything, including a forced reset at the locked commit. A lockfile
 -- URL that differs from the spec's is in tests/restore_lock_url_spec.lua.
 --
---   rex config check tests/restore_lock_spec.lua
+--   tests/run.sh rex tests/restore_lock_spec.lua
 --   luajit tests/restore_lock_spec.lua
 --   lua5.4 tests/restore_lock_spec.lua
 

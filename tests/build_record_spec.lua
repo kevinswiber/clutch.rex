@@ -2,7 +2,7 @@
 -- be saved doesn't move the checkout into place, and a rebuild at the same commit marks the
 -- plugin unbuilt while the build runs.
 --
---   rex config check tests/build_record_spec.lua
+--   tests/run.sh rex tests/build_record_spec.lua
 --   luajit tests/build_record_spec.lua
 --   lua5.4 tests/build_record_spec.lua
 

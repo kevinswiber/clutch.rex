@@ -1,7 +1,7 @@
 -- Restore: signature checks before the checkout, reporting what its install step did, and
 -- `force=true` discarding local edits even when HEAD is already at the locked commit.
 --
---   rex config check tests/restore_spec.lua
+--   tests/run.sh rex tests/restore_spec.lua
 --   luajit tests/restore_spec.lua
 --   lua5.4 tests/restore_spec.lua
 

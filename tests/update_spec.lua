@@ -1,7 +1,7 @@
 -- Update: a failed build after the checkout moved still counts as an update, and an explicit branch
 -- that doesn't exist fails. Updates over local edits are in tests/update_dirty_spec.lua.
 --
---   rex config check tests/update_spec.lua
+--   tests/run.sh rex tests/update_spec.lua
 --   luajit tests/update_spec.lua
 --   lua5.4 tests/update_spec.lua
 

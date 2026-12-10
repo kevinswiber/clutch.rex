@@ -2,7 +2,7 @@
 -- without moving its checkout, and the lockfile's readers cope with such an entry. Split from
 -- tests/lock_entry_spec.lua to keep each file well under Rex's config-load limit.
 --
---   rex config check tests/lock_entry_restore_spec.lua
+--   tests/run.sh rex tests/lock_entry_restore_spec.lua
 --   luajit tests/lock_entry_restore_spec.lua
 --   lua5.4 tests/lock_entry_restore_spec.lua
 

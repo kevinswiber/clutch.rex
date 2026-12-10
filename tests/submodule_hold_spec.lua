@@ -3,7 +3,7 @@
 -- submodules builds it. Plugins without a build and the on-disk mark are in
 -- tests/submodule_mark_spec.lua.
 --
---   rex config check tests/submodule_hold_spec.lua
+--   tests/run.sh rex tests/submodule_hold_spec.lua
 --   luajit tests/submodule_hold_spec.lua
 --   lua5.4 tests/submodule_hold_spec.lua
 

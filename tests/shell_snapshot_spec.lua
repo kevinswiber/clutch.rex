@@ -1,7 +1,7 @@
 -- Shell hook snapshots that can't be published: a failure to reserve, write, or rename a
 -- snapshot fails the approval or sync and leaves the published loaders and snapshots alone.
 --
---   rex config check tests/shell_snapshot_spec.lua
+--   tests/run.sh rex tests/shell_snapshot_spec.lua
 --   luajit tests/shell_snapshot_spec.lua
 --   lua5.4 tests/shell_snapshot_spec.lua
 --

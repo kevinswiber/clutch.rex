@@ -1,6 +1,7 @@
 -- End-to-end test suite for clutch.rex.
 -- Runs cleanly under both Rex's GopherLua 5.1 (`rex config check tests/clutch_spec.lua`)
 -- and standalone LuaJIT / Lua 5.4 (`luajit tests/clutch_spec.lua`).
+-- clutch-test: config-load (tests/run.sh runs this file with `rex config check`; see AGENTS.md)
 
 local script_path = debug.getinfo(1, "S").source:gsub("^@", "")
 local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."

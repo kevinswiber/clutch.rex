@@ -2,7 +2,7 @@
 -- and clean. The install, check, and update steps they build on are asserted in tests/git_spec.lua;
 -- split from it to keep each file well under Rex's config-load limit.
 --
---   rex config check tests/git_restore_spec.lua
+--   tests/run.sh rex tests/git_restore_spec.lua
 --   luajit tests/git_restore_spec.lua
 --   lua5.4 tests/git_restore_spec.lua
 

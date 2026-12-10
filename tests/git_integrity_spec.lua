@@ -1,7 +1,7 @@
 -- Integrity tests for clutch.rex: verify, strict_lockfile, and lockfile-first install. Origin drift
 -- and log are in tests/git_origin_spec.lua. Split from tests/git_ops_spec.lua to keep each file well
 -- under Rex's config-load limit.
--- Runs cleanly under Rex GopherLua 5.1 (`rex config check tests/git_integrity_spec.lua`),
+-- Runs cleanly under Rex GopherLua 5.1 (`tests/run.sh rex tests/git_integrity_spec.lua`),
 -- LuaJIT (`luajit tests/git_integrity_spec.lua`), and Lua 5.4 (`lua tests/git_integrity_spec.lua`).
 
 local script_path = debug.getinfo(1, "S").source:gsub("^@", "")

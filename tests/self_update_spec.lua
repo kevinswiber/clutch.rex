@@ -4,7 +4,7 @@
 -- tests/self_update_commit_spec.lua, `cmd=self-update` in tests/self_update_cmd_spec.lua, and
 -- staging and the swap in tests/self_update_swap_spec.lua and tests/self_update_recover_spec.lua.
 --
---   rex config check tests/self_update_spec.lua
+--   tests/run.sh rex tests/self_update_spec.lua
 --   luajit tests/self_update_spec.lua
 --   lua5.4 tests/self_update_spec.lua
 --

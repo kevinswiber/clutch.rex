@@ -1,6 +1,6 @@
 -- Git lifecycle tests for clutch.rex: install, build, lockfile, check, update, pin, and semver.
 -- Restore and clean, after the same install and update, are in tests/git_restore_spec.lua.
--- Runs cleanly under Rex GopherLua 5.1 (`rex config check tests/git_spec.lua`),
+-- Runs cleanly under Rex GopherLua 5.1 (`tests/run.sh rex tests/git_spec.lua`),
 -- LuaJIT (`luajit tests/git_spec.lua`), and Lua 5.4 (`lua tests/git_spec.lua`).
 
 local script_path = debug.getinfo(1, "S").source:gsub("^@", "")

@@ -1,6 +1,6 @@
 -- Rewriting the lockfile keeps a configured plugin's pin until a replacement commit is read.
 --
---   rex config check tests/lock_spec.lua
+--   tests/run.sh rex tests/lock_spec.lua
 --   luajit tests/lock_spec.lua
 --   lua5.4 tests/lock_spec.lua
 

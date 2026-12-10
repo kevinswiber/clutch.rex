@@ -3,7 +3,7 @@
 -- case-insensitive file system), a file staged with `git add -N`, and untracked files in a
 -- directory where HEAD has a file. Git itself refuses the checkout, and nothing changes.
 --
---   rex config check tests/force_paths_spec.lua
+--   tests/run.sh rex tests/force_paths_spec.lua
 --   luajit tests/force_paths_spec.lua
 --   lua5.4 tests/force_paths_spec.lua
 

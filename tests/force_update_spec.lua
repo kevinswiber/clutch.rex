@@ -3,7 +3,7 @@
 -- tests/force_update_discard_spec.lua. Split from force_paths_spec.lua to keep each file well under
 -- Rex's config-load limit.
 --
---   rex config check tests/force_update_spec.lua
+--   tests/run.sh rex tests/force_update_spec.lua
 --   luajit tests/force_update_spec.lua
 --   lua5.4 tests/force_update_spec.lua
 

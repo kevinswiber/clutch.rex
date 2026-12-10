@@ -2,6 +2,8 @@
 -- require()).
 -- (tests/helpers/strict.lua explains how these suites tell the config load from later.)
 --
+-- clutch-test: config-load (tests/run.sh runs this file with `rex config check`; see AGENTS.md)
+--
 --   rex config check tests/strict_load_spec.lua
 --   luajit tests/strict_load_spec.lua
 --   lua5.4 tests/strict_load_spec.lua

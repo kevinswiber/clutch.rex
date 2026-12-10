@@ -2,7 +2,7 @@
 -- and a blocked forced update changes nothing at all. Split from tests/force_spec.lua to keep each
 -- file well under Rex's config-load limit.
 --
---   rex config check tests/force_ignored_spec.lua
+--   tests/run.sh rex tests/force_ignored_spec.lua
 --   luajit tests/force_ignored_spec.lua
 --   lua5.4 tests/force_ignored_spec.lua
 

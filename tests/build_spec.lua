@@ -1,7 +1,7 @@
 -- Build tracking: build records in <state_dir>/builds.json and holding back a plugin whose build
 -- failed. `cmd=build` is in tests/build_cmd_spec.lua; see tests/build_load_spec.lua for the rest.
 --
---   rex config check tests/build_spec.lua
+--   tests/run.sh rex tests/build_spec.lua
 --   luajit tests/build_spec.lua
 --   lua5.4 tests/build_spec.lua
 
