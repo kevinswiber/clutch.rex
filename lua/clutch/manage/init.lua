@@ -859,8 +859,9 @@ end
 
 --- Check for available updates without modifying any plugin working trees. Runs without the
 --- operation lock, so it changes nothing an operation relies on: it fetches each spec URL into
---- a private ref namespace (`Git.check_fetch_argv`) and leaves origin, its remote-tracking
---- branches, tags, and the git config alone.
+--- a ref namespace of this run's own (`Git.check_ns`, `Git.check_fetch_argv`), removes it when
+--- done (`Git.check_cleanup`), and leaves origin, its remote-tracking branches, tags,
+--- FETCH_HEAD, and the git config alone.
 ---@param opts? {plugins?: string[]|string}
 ---@return {updates: table[], up_to_date: string[], pinned: string[], failed: table[]}
 function M.check(opts)
@@ -871,6 +872,7 @@ function M.check(opts)
   local jobs = {}
   local candidates = {}
   local plugins = select_plugins(opts)
+  local ns = Git.check_ns()
 
   Builds.reset()
   for _, plugin in ipairs(plugins) do
@@ -907,7 +909,7 @@ function M.check(opts)
           candidates[#candidates + 1] = plugin
           jobs[#jobs + 1] = {
             name = plugin.name,
-            argv = Git.check_fetch_argv(plugin),
+            argv = Git.check_fetch_argv(plugin, ns),
             cwd = plugin.dir,
             env = GIT_ENV,
             timeout = Config.options.git.timeout or 120,
@@ -928,7 +930,7 @@ function M.check(opts)
       }
     else
       local info = Git.info(plugin.dir) or {}
-      local target, terr = Git.resolve_target(plugin, { ns = Git.CHECK_NS })
+      local target, terr = Git.resolve_target(plugin, { ns = ns })
       if not target then
         summary.failed[#summary.failed + 1] = {
           name = plugin.name,
@@ -946,6 +948,11 @@ function M.check(opts)
       else
         summary.up_to_date[#summary.up_to_date + 1] = plugin.name
       end
+    end
+    -- Also after a failed fetch, which may have written some refs.
+    local cok, cerr = Git.check_cleanup(plugin.dir, ns)
+    if not cok then
+      Util.log("warn", ("Could not remove check refs from %s: %s"):format(plugin.dir, tostring(cerr)))
     end
   end
 

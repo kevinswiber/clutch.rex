@@ -493,7 +493,7 @@ use the plugin root (or `root`) for that.
 
 ## 18. `check` fetches into a private ref namespace
 
-**Status:** Active (2026-12-10) · d2ddd76
+**Status:** Revisited (2026-12-10) · d2ddd76
 
 **Goal:** Check for Updates changes nothing an operation relies on. It runs without the operation
 lock, so it must not race an update or leave state a later lockfile write misreads.
@@ -513,11 +513,26 @@ old commit with the fork's URL.
 read from the local `origin/HEAD`, which is what update would use. An explicit `branch` missing
 on the remote is an error (for update too), not a fallback to HEAD.
 
-**Trade-offs:** The namespace keeps fetched objects alive in each plugin repo until the next check
-prunes it. Fetching a different URL into a partial clone downloads full blobs for new commits.
+Revisited 2026-12-10: a review found that check still wrote FETCH_HEAD, and that two checks
+sharing the namespace could resolve each other's fetched tips. Each run now fetches into
+`refs/clutch/check/<time>-<token>/` (the token from `os.tmpname`, unique across processes) with
+`--no-write-fetch-head` (git 2.29 or later; older git still writes FETCH_HEAD), and removes that
+namespace when done with one local `git fetch --prune . +refs/clutch/none/*:<ns>*` (git has no
+other way to delete many refs in one process without stdin). The same cleanup removes the old
+shared namespace and namespaces older than an hour, which only a check that died leaves; younger
+ones may belong to a check still running and are kept. We also considered a throwaway repository
+per check (with the plugin's objects as alternates) and rejected it: it doesn't carry a partial
+clone's promisor settings, so fetching into it could fail or download far more.
 
-**Revisit if:** git offers a cheap way to count commits from `ls-remote` results, or the extra
-refs cause trouble.
+**Trade-offs:** Fetched objects are no longer kept alive by refs, so each check downloads new
+commits again until an update fetches them, and gc can drop them in between. Fetching a different
+URL into a partial clone downloads full blobs for new commits. Without a `branch`, a spec moved to
+a fork with a different default branch is still checked (and updated) against the old default's
+name.
+
+**Revisit if:** git offers a cheap way to count commits from `ls-remote` results, or users want
+the default branch re-read from the new remote (that needs a network call per plugin in update
+too).
 
 ## 19. `force=true` discards tracked edits, never untracked files
 

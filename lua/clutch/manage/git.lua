@@ -343,9 +343,43 @@ function M.rev_parse(dir, ref)
 end
 
 --- Where `resolve_target` looks for remote branches and tags. The default is what `fetch`
---- updates (`origin`'s remote-tracking branches and the repo's tags); `M.CHECK_NS` is the
---- private namespace `check_fetch_argv` fetches into, so a check never touches either.
-M.CHECK_NS = "refs/clutch/check/"
+--- updates (`origin`'s remote-tracking branches and the repo's tags); a check instead fetches
+--- into a namespace of its own under `M.CHECK_ROOT` (see `M.check_ns`), so it never touches
+--- either, and concurrent checks never see each other's refs.
+M.CHECK_ROOT = "refs/clutch/check/"
+
+--- A check namespace older than this many seconds belongs to a check that died; the next
+--- check of the same plugin removes it.
+M.CHECK_STALE = 3600
+
+--- A new namespace for one check run: `refs/clutch/check/<time>-<token>/`. The token comes from
+--- `os.tmpname`, which is unique across processes even when `math.random` isn't seeded.
+---@return string
+function M.check_ns()
+  local token
+  local ok, name = pcall(os.tmpname)
+  if ok and type(name) == "string" then
+    os.remove(name)
+    token = (name:match("[^/\\]+$") or ""):gsub("[^%w]", "")
+  end
+  if not token or token == "" then
+    token = tostring(math.random(100000000, 999999999))
+  end
+  return ("%s%d-%s/"):format(M.CHECK_ROOT, os.time(), token)
+end
+
+---@type boolean?
+local no_write_fetch_head
+
+--- `--no-write-fetch-head` (git 2.29) when git has it, so a fetch leaves FETCH_HEAD alone.
+---@return string[]
+local function fetch_head_flags()
+  if no_write_fetch_head == nil then
+    local ver = M.version()
+    no_write_fetch_head = ver ~= nil and not (ver < Semver.version("2.29.0"))
+  end
+  return no_write_fetch_head and { "--no-write-fetch-head" } or {}
+end
 
 ---@param dir string
 ---@param prefix string e.g. "refs/clutch/check/tags/"
@@ -495,22 +529,62 @@ function M.fetch_argv(plugin)
 end
 
 --- git fetch argv for `check`: fetches `plugin.url` (which may differ from origin, e.g. after
---- the spec moved to a fork) into the private namespace `M.CHECK_NS`. Origin, its
---- remote-tracking branches, the repo's tags, and the git config are left alone.
+--- the spec moved to a fork) into the check's own namespace `ns` (from `M.check_ns`). Origin,
+--- its remote-tracking branches, the repo's tags, FETCH_HEAD (with git 2.29 or later), and the
+--- git config are left alone. `M.check_cleanup` removes the namespace afterwards.
 ---@param plugin table
+---@param ns string
 ---@return string[]
-function M.check_fetch_argv(plugin)
+function M.check_fetch_argv(plugin, ns)
   local argv = { M.bin() }
-  for i = 1, #GIT_SAFE_FLAGS do
-    argv[#argv + 1] = GIT_SAFE_FLAGS[i]
-  end
-  for _, a in ipairs({ "fetch", "--quiet", "--no-tags", "--prune", "--no-recurse-submodules", "--" }) do
-    argv[#argv + 1] = a
-  end
-  argv[#argv + 1] = plugin.url
-  argv[#argv + 1] = "+refs/heads/*:" .. M.CHECK_NS .. "heads/*"
-  argv[#argv + 1] = "+refs/tags/*:" .. M.CHECK_NS .. "tags/*"
+  Util.list_extend(argv, GIT_SAFE_FLAGS)
+  Util.list_extend(argv, { "fetch", "--quiet", "--no-tags", "--prune", "--no-recurse-submodules" })
+  Util.list_extend(argv, fetch_head_flags())
+  Util.list_extend(argv, { "--", plugin.url, "+refs/heads/*:" .. ns .. "heads/*", "+refs/tags/*:" .. ns .. "tags/*" })
   return argv
+end
+
+--- Remove the check namespace `ns` from `dir`, along with namespaces left by checks that died
+--- (older than `M.CHECK_STALE`) and the shared namespace older versions used. Namespaces of
+--- checks that may still be running are kept. One local `fetch --prune` from the repo itself
+--- with a source that matches nothing deletes every ref under the given destinations.
+---@param dir string
+---@param ns string
+---@return boolean ok
+---@return string? err
+function M.check_cleanup(dir, ns)
+  local res, err = M.exec({ "for-each-ref", "--format=%(refname)", M.CHECK_ROOT }, { cwd = dir, timeout = 10 })
+  if not res or not res.ok then
+    return false, err or (res and Util.trim(res.stderr)) or "git for-each-ref failed"
+  end
+  local spaces, seen = {}, {}
+  local cutoff = os.time() - M.CHECK_STALE
+  for line in res.stdout:gmatch("[^\n]+") do
+    local name = Util.trim(line)
+    local first = name:sub(#M.CHECK_ROOT + 1):match("^([^/]+)/")
+    if first and not seen[first] then
+      seen[first] = true
+      local started = tonumber(first:match("^(%d+)%-") or "")
+      local space = M.CHECK_ROOT .. first .. "/"
+      if space == ns or first == "heads" or first == "tags" or not started or started < cutoff then
+        spaces[#spaces + 1] = space
+      end
+    end
+  end
+  if #spaces == 0 then
+    return true, nil
+  end
+  local args = { "fetch", "--quiet", "--no-tags", "--prune", "--no-recurse-submodules" }
+  Util.list_extend(args, fetch_head_flags())
+  Util.list_extend(args, { "--", "." })
+  for _, space in ipairs(spaces) do
+    args[#args + 1] = "+refs/clutch/none/*:" .. space .. "*"
+  end
+  local pres, perr = M.exec(args, { cwd = dir, timeout = 30 })
+  if not pres or not pres.ok then
+    return false, perr or (pres and Util.trim(pres.stderr)) or "git fetch --prune failed"
+  end
+  return true, nil
 end
 
 ---@param s string
