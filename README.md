@@ -297,7 +297,7 @@ Exceptions:
 
 - Plugins from a local directory (`dir`, `dev`) and symlinks in the plugin root are never held back. clutch.rex doesn't manage their checkouts, so their builds are up to you.
 - clutch.rex itself has no `build` and is never held back.
-- A plugin with no build record at all, such as one installed before clutch.rex tracked builds, counts as built at the commit it is on. The next operation (sync, install, update, restore, clean, or build) records that commit, and from then on the rules above apply. An install records a new plugin as not yet built before moving its checkout into place, so an install interrupted before the build leaves the plugin held back rather than counted as built.
+- A plugin with no build record at all, such as one installed before clutch.rex tracked builds, counts as built at the commit it is on. The next operation (sync, install, update, restore, clean, or build) records that commit, and from then on the rules above apply. An install records a new plugin as not yet built before moving its checkout into place, and every build marks the plugin as not yet built while it runs, so an install or build interrupted halfway leaves the plugin held back rather than counted as built. If that record can't be saved, the install or build fails instead.
 
 ## Shell hooks
 

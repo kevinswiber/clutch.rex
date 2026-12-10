@@ -182,12 +182,15 @@ function M.record(plugin, commit, ok, err)
   end
 end
 
---- Record that `plugin` is about to be checked out at `commit` and hasn't been built there yet.
---- Install writes this before moving a new checkout into place, so a run that dies before the
---- build leaves a plugin that needs a build, not one `adopt` would take as built.
+--- Record that `plugin` is about to be checked out or built at `commit` and hasn't been built
+--- there yet. Install writes this before moving a new checkout into place, and every build
+--- before it runs, so a run that dies before the build finishes leaves a plugin that needs a
+--- build, not one `adopt` (or an old success record for the same commit) would take as built.
+--- Callers must not go ahead when this returns false.
 ---@param plugin table
 ---@param commit string?
 ---@return boolean written
+---@return string? err
 function M.pending(plugin, commit)
   M.load()
   M.records[plugin.name] = {
@@ -199,9 +202,9 @@ function M.pending(plugin, commit)
   }
   local ok, err = M.save()
   if not ok then
-    Util.log("warn", "Could not write build records " .. M.path() .. ": " .. tostring(err))
+    return false, "Could not save the build record to " .. M.path() .. ": " .. tostring(err)
   end
-  return true
+  return true, nil
 end
 
 --- Drop the records of plugins that are gone.

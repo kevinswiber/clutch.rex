@@ -130,14 +130,21 @@ function M.build_plugin(plugin)
   return true, nil
 end
 
---- Run `plugin.build` and record the result for the commit it ran at.
+--- Run `plugin.build` and record the result for the commit it ran at. A pending record goes
+--- first, so a build interrupted halfway leaves the plugin unbuilt even when an older record
+--- says this commit was built; when that record can't be saved, the build doesn't run.
 ---@param plugin table
 ---@param commit? string the checked-out commit, when the caller knows it
 ---@return boolean ok
 ---@return string? err
 local function run_build(plugin, commit)
+  commit = commit or Git.head_commit(plugin.dir)
+  local pok, perr = Builds.pending(plugin, commit)
+  if not pok then
+    return false, perr
+  end
   local ok, err = M.build_plugin(plugin)
-  Builds.record(plugin, commit or Git.head_commit(plugin.dir), ok, err)
+  Builds.record(plugin, commit, ok, err)
   return ok, err
 end
 
@@ -313,8 +320,12 @@ local function install_unlocked(opts)
       -- Only a clone that checked out and verified cleanly moves into place. A plugin with a
       -- `build` gets a pending build record first, so if this run dies between the move and the
       -- build, the next run sees an unbuilt checkout rather than adopting it as built.
+      local pending = false
+      if ok_ref and plugin.build then
+        ok_ref, ref_err = Builds.pending(plugin, Git.rev_parse(staged.dir, "HEAD"))
+        pending = ok_ref
+      end
       if ok_ref then
-        local pending = plugin.build and Builds.pending(plugin, Git.rev_parse(staged.dir, "HEAD"))
         ok_ref, ref_err = promote(staged.dir, plugin.dir)
         if not ok_ref and pending then
           Builds.forget({ plugin.name })

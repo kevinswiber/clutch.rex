@@ -308,6 +308,12 @@ back. Update and restore change checkouts that already have a record for the old
 missed build there already holds the plugin back. An update whose build fails is still reported
 as an update (and as a failure), so the run reloads and the hold-back takes effect.
 
+Revisited again 2026-12-10: the pending record has to be on disk before the work it guards. When
+it can't be saved (say, an unwritable state directory), install now fails the plugin and leaves
+the checkout in staging instead of moving it into place as an untracked "legacy" install. Every
+build, not only an install's, now writes a pending record first and doesn't run when that fails,
+so a rebuild at the same commit that is interrupted can't leave half-written output marked built.
+
 **Trade-offs:**
 - A plugin that depends on a held-back plugin still loads without it (as with `cond = false`).
 - A `build` function fingerprints as `"function"`, so editing its body doesn't trigger a rebuild.
