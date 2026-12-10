@@ -484,6 +484,46 @@ test("spec: unknown fields warn with suggestions, wrong types error", function()
   end
 end)
 
+test("loader: rex/lua/ takes precedence over lua/ and the repo root, never mixed", function()
+  local base = Util.join(tmp_root, "rex_lua_layout")
+  local both = Util.join(base, "dual.rex")
+  Fs.mkdir_p(Util.join(both, "rex", "lua", "dual"))
+  Fs.mkdir_p(Util.join(both, "lua", "dual"))
+  Fs.write_file(
+    Util.join(both, "rex", "lua", "dual", "init.lua"),
+    "local M = {}\nfunction M.setup(o) _G.__dual_setup = o.v end\nM.flavor = 'rex'\nreturn M\n"
+  )
+  Fs.write_file(Util.join(both, "lua", "dual", "init.lua"), "return { flavor = 'nvim' }\n")
+  Fs.write_file(Util.join(both, "lua", "nvim_only.lua"), "return true\n")
+
+  local plain = Util.join(base, "plain.rex")
+  Fs.mkdir_p(Util.join(plain, "lua"))
+  Fs.write_file(Util.join(plain, "lua", "plain.lua"), "return { flavor = 'lua' }\n")
+
+  for _, m in ipairs({ "dual", "nvim_only", "plain" }) do
+    package.loaded[m] = nil
+  end
+  _G.__dual_setup = nil
+
+  local cfg_dir = Util.join(base, "cfg")
+  Fs.mkdir_p(cfg_dir)
+  clutch.setup({
+    { dir = both, opts = { v = 42 } },
+    { dir = plain },
+  }, {
+    root = Util.join(base, "root"),
+    config_dir = cfg_dir,
+    lockfile = Util.join(cfg_dir, "clutch-lock.json"),
+    actions = { enabled = false },
+  })
+
+  assert_eq(Loader.get_main(Config.plugins["dual.rex"]), "dual", "main is inferred from rex/lua/")
+  assert_eq(_G.__dual_setup, 42, "setup() from rex/lua/ receives opts")
+  assert_eq(require("dual").flavor, "rex", "rex/lua/ wins over lua/")
+  assert_true(not pcall(require, "nvim_only"), "lua/ is ignored when rex/lua/ exists")
+  assert_eq(require("plain").flavor, "lua", "plugins without rex/lua/ still load from lua/")
+end)
+
 test("hardening: owner/repo shorthand, dev.patterns fallback, and self-clean guard", function()
   local dev_root = Util.join(tmp_root, "dev_patterns")
   local local_plug = Util.join(dev_root, "local-one.rex")

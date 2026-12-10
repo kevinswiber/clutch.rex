@@ -253,7 +253,7 @@ my-plugin.rex/
 └── shell/                  -- optional zsh, bash, and fish hooks
 ```
 
-A single `my_plugin.lua` at the repo root also works. clutch.rex strips `.rex` and `rex-` from the repo name to guess `main`.
+A single `my_plugin.lua` at the repo root also works. A repo that also ships Neovim code under `lua/` can put its Rex modules in `rex/lua/` instead; when `rex/lua/` exists, clutch.rex loads modules only from there. clutch.rex strips `.rex` and `rex-` from the repo name to guess `main`.
 
 The [plugin authoring guide](docs/writing-plugins.md) covers loading, actions, keys, shell hooks, and testing. Runnable examples are in [examples/](examples/):
 

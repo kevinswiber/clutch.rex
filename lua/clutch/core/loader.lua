@@ -16,8 +16,32 @@ M._mod_owners = {}
 ---@type boolean
 M._loader_installed = false
 
---- Find a Lua module file inside a plugin directory.
---- Checks `<dir>/lua/<rel>.lua`, `<dir>/lua/<rel>/init.lua`, `<dir>/<rel>.lua`, `<dir>/<rel>/init.lua`.
+---@type table<string, string[]> -- plugin dir -> module search roots
+M._roots = {}
+
+--- Directories a plugin's modules are loaded from, in order.
+--- A plugin with a `rex/lua/` directory uses only that, so a repo that also ships Neovim code
+--- under `lua/` never mixes the two. Otherwise modules come from `lua/`, then the repo root.
+---@param dir string
+---@return string[]
+function M.module_roots(dir)
+  local roots = M._roots[dir]
+  if not roots then
+    local rex_lua = Util.join(dir, "rex", "lua")
+    if Fs.is_dir(rex_lua) then
+      roots = { rex_lua }
+    else
+      roots = { Util.join(dir, "lua"), dir }
+    end
+    if Fs.is_dir(dir) then
+      M._roots[dir] = roots
+    end
+  end
+  return roots
+end
+
+--- Find a Lua module file inside a plugin directory, searching `M.module_roots(dir)` for
+--- `<root>/<rel>.lua` then `<root>/<rel>/init.lua`.
 ---@param dir string
 ---@param modname string
 ---@return string?
@@ -26,15 +50,11 @@ function M.find_mod_file(dir, modname)
     return nil
   end
   local rel = modname:gsub("%.", "/")
-  local candidates = {
-    Util.join(dir, "lua", rel .. ".lua"),
-    Util.join(dir, "lua", rel, "init.lua"),
-    Util.join(dir, rel .. ".lua"),
-    Util.join(dir, rel, "init.lua"),
-  }
-  for _, path in ipairs(candidates) do
-    if Fs.fast_file_exists(path) then
-      return path
+  for _, root in ipairs(M.module_roots(dir)) do
+    for _, path in ipairs({ Util.join(root, rel .. ".lua"), Util.join(root, rel, "init.lua") }) do
+      if Fs.fast_file_exists(path) then
+        return path
+      end
     end
   end
   return nil
@@ -177,8 +197,8 @@ function M.get_main(plugin)
     end
   end
 
-  -- Fallback: if `<dir>/lua/` contains a single module, use it.
-  local lua_dir = Util.join(plugin.dir, "lua")
+  -- Fallback: if the plugin's module directory (`rex/lua/` or `lua/`) holds a single module, use it.
+  local lua_dir = M.module_roots(plugin.dir)[1]
   if Fs.is_dir(lua_dir) then
     local mods = {}
     for _, entry in ipairs(Fs.list_dir(lua_dir)) do
@@ -501,6 +521,7 @@ end
 function M.reset()
   M._loading = {}
   M._mod_owners = {}
+  M._roots = {}
 end
 
 return M

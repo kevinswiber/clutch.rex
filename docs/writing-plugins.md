@@ -47,6 +47,19 @@ hello.rex/
 3. `<plugin>/<mod>.lua`
 4. `<plugin>/<mod>/init.lua`
 
+### Repos shared with Neovim: `rex/lua/`
+
+If one repository holds both a Neovim plugin (in `lua/`) and a Rex plugin, put the Rex modules in `rex/lua/`:
+
+```text
+smart-splits.nvim/
+├── lua/smart-splits/       # Neovim code, ignored by clutch.rex
+└── rex/lua/smart-splits-rex/
+    └── init.lua            # Rex code
+```
+
+When `<plugin>/rex/lua/` exists, clutch.rex loads modules **only** from it (`rex/lua/<mod>.lua`, then `rex/lua/<mod>/init.lua`) and never falls back to `lua/` or the repo root, so the two plugins can't shadow each other. `main` inference and spec imports use `rex/lua/` too. Other Rex plugin managers (Amber, TaterDoge/lazy.rex) use the same convention.
+
 ## Entry Point & `main` Inference
 
 When a user specifies `opts = { ... }` or `config = true`, `clutch.rex` requires the plugin's `main` module and calls `mod.setup(opts)` (falling back to `mod.register(opts)` if `setup` is absent).

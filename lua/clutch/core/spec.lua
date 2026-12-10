@@ -114,7 +114,8 @@ function Spec:import_roots()
   add(Util.join(Config.options.config_dir, "lua"))
   for _, plugin in pairs(self.plugins) do
     if plugin.dir and not plugin.virtual then
-      add(Util.join(plugin.dir, "lua"))
+      local rex_lua = Util.join(plugin.dir, "rex", "lua")
+      add(Fs.is_dir(rex_lua) and rex_lua or Util.join(plugin.dir, "lua"))
     end
   end
   return roots
