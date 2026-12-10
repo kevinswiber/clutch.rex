@@ -102,4 +102,75 @@ function M.run(dir, args)
   return Util.trim(res.stdout)
 end
 
+local import_seq = 0
+
+--- Add commits to branch `main` of the bare repo `dir` with a single `git fast-import`, rather
+--- than a few git processes per commit. `dir` is created (`git init --bare`) when missing; its
+--- parent must exist. Each commit is `{ files = { [path] = content }, message = string,
+--- tag? = string }`: it changes those files on top of the previous commit (the branch's tip
+--- for the first one, if `dir` existed) and gets a lightweight tag when `tag` is set. Returns
+--- the commits' SHAs, in order. Clone it through `file://<dir>`.
+---@param dir string
+---@param commits {files: table<string, string>, message: string, tag?: string}[]
+---@return string[]
+function M.import(dir, commits)
+  -- Plain Lua checks and writes: each Fs call that touches a directory starts a process.
+  local head = io.open(Util.join(dir, "HEAD"), "r")
+  local fresh = head == nil
+  if head then
+    head:close()
+  else
+    M.run(Util.dirname(dir), { "init", "-q", "--bare", "-b", "main", dir })
+  end
+  import_seq = import_seq + 1
+  local stream_path = Util.join(dir, "import-" .. import_seq .. ".stream")
+  local marks_path = Util.join(dir, "import-" .. import_seq .. ".marks")
+  local out = {}
+  local function data(s)
+    out[#out + 1] = "data " .. #s .. "\n" .. s .. "\n"
+  end
+  local ident = M.NAME .. " <" .. M.EMAIL .. ">"
+  for i, c in ipairs(commits) do
+    out[#out + 1] = "commit refs/heads/main\nmark :" .. i .. "\n"
+    -- Distinct, increasing commit times, as commits made one after another would have.
+    out[#out + 1] = ("committer %s %d +0000\n"):format(ident, 1700000000 + import_seq * 1000 + i)
+    data(c.message)
+    if i == 1 and not fresh then
+      -- Continue from the branch's tip (a repo made here always has the branch).
+      out[#out + 1] = "from refs/heads/main^0\n"
+    end
+    local paths = {}
+    for path in pairs(c.files) do
+      paths[#paths + 1] = path
+    end
+    table.sort(paths)
+    for _, path in ipairs(paths) do
+      out[#out + 1] = "M 100644 inline " .. path .. "\n"
+      data(c.files[path])
+    end
+    out[#out + 1] = "\n"
+    if c.tag then
+      out[#out + 1] = "reset refs/tags/" .. c.tag .. "\nfrom :" .. i .. "\n\n"
+    end
+  end
+  local f = assert(io.open(stream_path, "wb"))
+  f:write(table.concat(out))
+  f:close()
+  local argv = { "/bin/sh", "-c", 'exec "$@" < "$0"', stream_path }
+  for _, a in ipairs(M.argv({ "fast-import", "--quiet", "--export-marks=" .. marks_path })) do
+    argv[#argv + 1] = a
+  end
+  local res, err = Process.exec(argv, { cwd = dir, timeout = 60, env = M.env() })
+  if not (res and res.ok) then
+    error("git fast-import failed in " .. dir .. ": " .. tostring(err or (res and res.stderr)), 2)
+  end
+  local shas = {}
+  for mark, sha in (Fs.read_file(marks_path) or ""):gmatch(":(%d+) (%x+)") do
+    shas[tonumber(mark)] = sha
+  end
+  os.remove(stream_path)
+  os.remove(marks_path)
+  return shas
+end
+
 return M
