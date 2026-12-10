@@ -161,11 +161,15 @@ function M.attempted(name)
   return M._attempted[name] == true
 end
 
---- Record the result of running `plugin.build` at `commit`.
+--- Record the result of running `plugin.build` at `commit`. Returns whether the record was
+--- saved: when it wasn't, the pending record written before the build is still on disk, so the
+--- plugin stays held back, and a successful build must not be reported as one.
 ---@param plugin table
 ---@param commit string?
 ---@param ok boolean
 ---@param err? any
+---@return boolean saved
+---@return string? err
 function M.record(plugin, commit, ok, err)
   M.load()
   M._attempted[plugin.name] = true
@@ -178,8 +182,9 @@ function M.record(plugin, commit, ok, err)
   }
   local sok, serr = M.save()
   if not sok then
-    Util.log("warn", "Could not write build records " .. M.path() .. ": " .. tostring(serr))
+    return false, "Could not save the build record to " .. M.path() .. ": " .. tostring(serr)
   end
+  return true, nil
 end
 
 --- Record that `plugin` is about to be checked out or built at `commit` and hasn't been built

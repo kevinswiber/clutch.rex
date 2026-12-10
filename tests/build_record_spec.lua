@@ -69,4 +69,32 @@ T.test("a rebuild at the same commit marks the plugin unbuilt while the build ru
   T.assert_eq(T.records(opts).rb.ok, true)
 end)
 
+T.test("a build whose result can't be saved is reported as failed", function()
+  local repo = T.make_repo("rw", "rw")
+  local opts = T.options(Util.join(T.tmp, "rw"))
+  local path = Util.join(opts.state_dir, "builds.json")
+  local break_state = false
+  T.load({
+    {
+      url = repo.url,
+      name = "rw",
+      opts = {},
+      build = function()
+        if break_state then
+          -- The build itself succeeds, but the record written after it can't be.
+          os.remove(path)
+          Fs.mkdir_p(path)
+        end
+      end,
+    },
+  }, opts, { "rw" })
+  T.assert_eq(#clutch.install().failed, 0)
+  break_state = true
+  local res = clutch.build({ plugins = { "rw" } })
+  Fs.rm_rf(path)
+  T.assert_eq(#res.built, 0, Util.inspect(res))
+  T.assert_eq(#res.failed, 1, Util.inspect(res))
+  T.assert_true(res.failed[1].error:find("build record", 1, true), res.failed[1].error)
+end)
+
 T.finish()

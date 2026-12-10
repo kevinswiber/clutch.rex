@@ -150,8 +150,13 @@ local function run_build(plugin, commit)
   end
   Oplock.heartbeat()
   local ok, err = M.build_plugin(plugin)
-  Builds.record(plugin, commit, ok, err)
+  local sok, serr = Builds.record(plugin, commit, ok, err)
   Oplock.heartbeat()
+  if not sok then
+    -- The pending record stays, so the plugin is held back: report that, not a success.
+    return false, ok and ("The build succeeded, but " .. serr:sub(1, 1):lower() .. serr:sub(2))
+      or (tostring(err) .. " (and " .. serr:sub(1, 1):lower() .. serr:sub(2) .. ")")
+  end
   return ok, err
 end
 

@@ -328,6 +328,12 @@ the checkout in staging instead of moving it into place as an untracked "legacy"
 build, not only an install's, now writes a pending record first and doesn't run when that fails,
 so a rebuild at the same commit that is interrupted can't leave half-written output marked built.
 
+Revisited a third time 2026-12-10 (external review): a build that succeeded but whose result
+couldn't be saved was reported as built, while the next config load read the pending record
+still on disk and held the plugin back. `Builds.record` now returns whether it saved, and
+`run_build` reports a failed save as a failed build ("The build succeeded, but could not save
+the build record ..."), so the run's result matches what the next load will do.
+
 **Trade-offs:**
 - A plugin that depends on a held-back plugin still loads without it (as with `cond = false`).
 - A `build` function fingerprints as `"function"`, so editing its body doesn't trigger a rebuild.
