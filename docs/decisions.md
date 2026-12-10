@@ -198,17 +198,25 @@ still the one read from the file and that `check_entry` rejects is never replace
 for installed plugins and clutch.rex alike, except by an explicit repair:
 - editing or removing the entry by hand (the next read takes the new text);
 - removing the plugin from the spec (its entry goes, as before);
-- an Update (or Sync's update step) that brings that plugin to its latest commit, or finds it
-  there, without failing. Update's job is writing new pins, and it never reads the old entry, so
-  recording the commit it chose repairs the entry. Clean, Install, Build, Restore, and an update
-  limited to other plugins write the entry back unchanged.
+- an Update that names the plugin and brings it to its latest commit (or finds it there) without
+  failing: `clutch.update({ plugins = { name } })`, `cmd=update plugin=NAME`, **Update NAME** in
+  the plugin's picker, and for clutch.rex `cmd=self-update` (**Update clutch.rex**), which names
+  `clutch.rex`. Naming the plugin is the user asking for that pin to be rewritten.
+
+An Update of everything, and Sync's update step (even with `plugin=` given), don't repair: they
+leave a plugin whose entry is rejected alone (nothing fetched or checked out) and report it as
+failed, saying the entry is invalid and how to fix it (update it by name, or edit or remove the
+entry). Other plugins in the run update normally. A routine operation must not hide a broken or
+tampered pin by overwriting it, and moving the checkout while keeping the bad pin would leave the
+two disagreeing. Clean, Install, Build, Restore, and an update limited to other plugins write the
+entry back unchanged; Install and Restore fail on it, as before.
 
 **Trade-offs:** Restore compares commits only, so it accepts the locked commit from a fork the
 lockfile didn't name. A malformed entry blocks installing its plugin with `lockfile_install` on
 until it is fixed or removed, rather than falling back to the remote tip. An installed plugin with
-a malformed entry has no usable pin (Restore fails it, `strict_lockfile` refuses it) until it is
-fixed by hand or the plugin is updated; an Update of everything repairs it along with the rest,
-without asking.
+a malformed entry has no usable pin (Restore fails it, `strict_lockfile` refuses it) and is left
+out of every Update of everything and every Sync, which fail until it is fixed by hand or updated
+by name.
 
 **Revisit if:** Users move plugins between forks often enough that restore should handle it.
 

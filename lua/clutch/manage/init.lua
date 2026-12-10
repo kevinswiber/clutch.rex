@@ -647,11 +647,61 @@ local function swap_me(me, staged)
   return ok, err
 end
 
+--- The plugins an update names explicitly (`opts.plugins`: the API's `plugins`, `plugin=` of
+--- `bin/clutch.lua`, a plugin's picker, `cmd=self-update` for clutch.rex). Only these may have a
+--- rejected lockfile entry replaced. An update of everything, and Sync's update step
+--- (`opts.no_repair`), name none.
+---@param opts table
+---@return table<string, boolean>
+local function named_plugins(opts)
+  local named = {}
+  if opts.no_repair or opts.plugins == nil then
+    return named
+  end
+  if type(opts.plugins) == "string" then
+    named[opts.plugins] = true
+  elseif type(opts.plugins) == "table" then
+    for _, name in ipairs(opts.plugins) do
+      named[name] = true
+    end
+  end
+  return named
+end
+
+--- When `name`'s lockfile entry is rejected and this update doesn't name it, fail it in `summary`
+--- (nothing fetched or checked out, the entry left as is) and return true. Moving the checkout
+--- while keeping the bad pin would leave the two disagreeing, and silently rewriting the pin
+--- would hide a broken or tampered entry behind a routine update.
+---@param name string
+---@param named table<string, boolean>
+---@param summary table
+---@return boolean
+local function refuse_rejected_pin(name, named, summary)
+  if named[name] then
+    return false
+  end
+  local why = Lock.rejected(name)
+  if not why then
+    return false
+  end
+  summary.failed[#summary.failed + 1] = {
+    name = name,
+    error = ("%s; not updating %s. Update it by name (`cmd=%s`, or from its picker) to pin the commit it lands on, or edit or remove the entry in %s"):format(
+      why,
+      name,
+      name == Me.NAME and "self-update" or ("update plugin=" .. name),
+      Config.options.lockfile
+    ),
+  }
+  return true
+end
+
 --- Update clutch.rex's own checkout, when that is safe (see `Me.manageable`). The new version is
 --- prepared in a staging directory and swapped in only once it is checked out and verified.
 ---@param me table
 ---@param summary table
-local function update_me(me, summary)
+---@param named table<string, boolean> the plugins this update names (see `named_plugins`)
+local function update_me(me, summary, named)
   local ok, reason = Me.manageable(me)
   if not ok then
     Me.skip(summary, reason)
@@ -659,6 +709,9 @@ local function update_me(me, summary)
   end
   if me.pin then
     summary.pinned[#summary.pinned + 1] = me.name
+    return
+  end
+  if refuse_rejected_pin(me.name, named, summary) then
     return
   end
   Me.preload()
@@ -713,7 +766,7 @@ local function updated_cleanly(summary)
 end
 
 --- Update installed remote plugins (skipping pinned and local plugins).
----@param opts? {plugins?: string[]|string, lockfile?: boolean, force?: boolean}
+---@param opts? {plugins?: string[]|string, lockfile?: boolean, force?: boolean, no_repair?: boolean}
 ---@return {updated: table[], up_to_date: string[], pinned: string[], skipped: string[], failed: table[], built: string[]}
 local function update_unlocked(opts)
   opts = opts or {}
@@ -732,12 +785,15 @@ local function update_unlocked(opts)
   local jobs = {}
   local candidates = {}
   local me = Me.selected(opts)
+  local named = named_plugins(opts)
 
   for _, plugin in ipairs(select_plugins(opts)) do
     if plugin._.is_local or plugin.virtual or not plugin._.installed or not Git.is_repo(plugin.dir) then
       summary.skipped[#summary.skipped + 1] = plugin.name
     elseif plugin.pin then
       summary.pinned[#summary.pinned + 1] = plugin.name
+    elseif refuse_rejected_pin(plugin.name, named, summary) then
+      -- Its lockfile entry is invalid and this update doesn't name it: nothing changes.
     else
       local _, oerr = Git.sync_origin(plugin)
       if oerr then
@@ -771,12 +827,16 @@ local function update_unlocked(opts)
 
   -- clutch.rex last: it is staged and swapped in after every plugin is done (see update_me).
   if me then
-    update_me(me, summary)
+    update_me(me, summary, named)
   end
 
   Spec.update_state()
   if opts.lockfile ~= false then
-    summary.lock_error = lock_error(Lock.update({ repair = updated_cleanly(summary) }))
+    local repair = {}
+    for name in pairs(updated_cleanly(summary)) do
+      repair[name] = named[name]
+    end
+    summary.lock_error = lock_error(Lock.update({ repair = repair }))
   end
   local shell_st = Shell.sync_loaders()
   summary.shell_pending = shell_st.pending
@@ -1152,7 +1212,8 @@ local function sync_unlocked(opts)
   Builds.begin()
   local inst = M.install({ plugins = opts.plugins, lockfile = false })
   local cln = M.clean({ lockfile = false })
-  local upd = M.update({ plugins = opts.plugins, lockfile = true, force = opts.force })
+  -- Sync never names a plugin for the update step: a rejected lockfile entry stops that plugin.
+  local upd = M.update({ plugins = opts.plugins, lockfile = true, force = opts.force, no_repair = true })
   -- A plugin whose submodules are missing isn't built; when install or update already reported
   -- it as failed, the build skips it instead of reporting it again.
   local reported = {}

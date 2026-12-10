@@ -117,13 +117,26 @@ local function rejected_as_read(name)
   return read ~= nil and M.lock[name] == read.entry and not M.check_entry(name, read.entry)
 end
 
+--- When the lockfile's entry for `name` is one `check_entry` rejects (still as read from the
+--- file), the reason; else nil. An update that doesn't name the plugin leaves such a plugin alone.
+---@param name string
+---@return string?
+function M.rejected(name)
+  M.load()
+  if not rejected_as_read(name) then
+    return nil
+  end
+  local _, err = M.check_entry(name, M._read[name].entry)
+  return err
+end
+
 --- Rewrite `clutch-lock.json` deterministically (matching lazy.nvim's clean diff-friendly format).
 ---
 --- An entry read from the file that `check_entry` rejects is kept as it was written, even for an
 --- installed plugin (or clutch.rex), so an operation that has nothing to do with it doesn't turn it
 --- into a valid pin of whatever is checked out. It is replaced only for the plugins in
---- `opts.repair`: those an update just brought to their latest commit. Editing the lockfile by
---- hand fixes it too, and removing the plugin from the spec drops it.
+--- `opts.repair`: those an update that named them just brought to their latest commit. Editing
+--- the lockfile by hand fixes it too, and removing the plugin from the spec drops it.
 ---@param opts? {repair?: table<string, boolean>}
 ---@return boolean ok
 ---@return string? err

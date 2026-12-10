@@ -1,6 +1,7 @@
 -- A lockfile entry that `Lock.check_entry` rejects stays as written while its plugin, or
--- clutch.rex itself, is installed: clean, install, and an update of other plugins write it back
--- unchanged instead of pinning whatever is checked out. An update of that plugin repairs it.
+-- clutch.rex itself, is installed. Clean, Install, Build, an update of other plugins, an update
+-- of everything, and Sync leave it byte for byte and don't move the checkout; the updates and
+-- Sync report the plugin as failed. Only an update that names the plugin repairs it.
 --
 --   tests/run.sh rex tests/lock_keep_spec.lua
 --   luajit tests/lock_keep_spec.lua
@@ -38,60 +39,102 @@ local function entry_text(opts, name)
   return members[name]
 end
 
-T.test("a rejected entry of an installed plugin survives unrelated operations until it is updated", function()
+--- A lockfile holding only `name`'s entry, as `json`.
+local function write_lock(opts, name, json)
+  Fs.mkdir_p(Util.dirname(opts.lockfile))
+  Fs.write_file(opts.lockfile, "{ " .. Util.json_encode(name) .. ": " .. json .. " }\n")
+end
+
+--- The failure an update reports for a plugin whose rejected entry it leaves alone.
+local function assert_refused(res, name, label)
+  local err = error_of(res, name)
+  T.assert_true(err and err:find("lockfile entry", 1, true), label .. ": " .. Util.inspect(res))
+  T.assert_true(err:find("by name", 1, true) and err:find("edit or remove", 1, true), label .. ": " .. err)
+end
+
+T.test("only an update that names a plugin repairs its rejected entry (review 5)", function()
   local good = T.make_repo("rg", "rg")
   local bad = T.make_repo("ri", "ri")
   local opts = T.options(Util.join(T.tmp, "ri"))
   local spec = { { url = good.url, name = "rg", opts = {} }, { url = bad.url, name = "ri", opts = {} } }
   T.load(spec, opts, { "rg", "ri" })
   T.assert_eq(#clutch.install().failed, 0)
-  local head = Git.head_commit(Config.plugins.ri.dir)
+  local function fresh()
+    -- Each operation starts from a fresh config load, as a separate `rex do` would.
+    T.load(spec, opts, { "rg", "ri" })
+    require("clutch.manage.lock").reset()
+  end
+  -- Other shapes of rejected entry are covered by tests/lock_entry_spec.lua; two keep this quick.
   local cases = {
     "null",
-    '{ "branch": "main" }',
-    "[]",
-    ('{ "branch": [], "commit": "%s", "n": 12345678901234567890123, "o": {} }'):format(head:sub(1, 7)),
-    ('{\n    "branch": null,\n    "commit": "%s", "url": "file://caf\\u00e9"\n  }'):format(head),
+    '{\n    "branch": [], "n": 12345678901234567890123,\n    "commit": "HEAD", "url": "file://caf\\u00e9"\n  }',
   }
-  for _, json in ipairs(cases) do
-    Fs.write_file(opts.lockfile, '{ "rg": null, "ri": ' .. json .. " }\n")
-    -- Each operation starts from a fresh config load, as a separate `rex do` would.
-    local ops = {
-      clean = function()
-        return clutch.clean()
-      end,
-      install = function()
-        return clutch.install()
-      end,
-      ["update of another plugin"] = function()
+  local ops = {
+    { "clean", clutch.clean },
+    { "install", clutch.install },
+    { "build", clutch.build },
+    {
+      "update of another plugin",
+      function()
         return clutch.update({ plugins = { "rg" } })
       end,
-    }
-    for label, op in pairs(ops) do
-      T.load(spec, opts, { "rg", "ri" })
-      require("clutch.manage.lock").reset()
-      local ok, res = pcall(op)
+      "rg only",
+    },
+    { "update everything", clutch.update, true },
+    {
+      "sync",
+      function()
+        return clutch.sync().update
+      end,
+      true,
+    },
+    {
+      "sync naming it",
+      function()
+        return clutch.sync({ plugins = { "ri", "rg" } }).update
+      end,
+      true,
+    },
+  }
+  local n = 0
+  for _, case in ipairs(cases) do
+    local head = Git.head_commit(Config.plugins.ri.dir)
+    local json = case:gsub('"HEAD"', '"' .. head .. '"')
+    write_lock(opts, "ri", json)
+    for _, op in ipairs(ops) do
+      local label, fn, updates = op[1], op[2], op[3]
+      -- Both remotes move on, so an update has something to do.
+      n = n + 1
+      bad.commit("lua/ri/n" .. n .. ".lua", "return 1\n")
+      local rg_target = good.commit("lua/rg/n" .. n .. ".lua", "return 1\n")
+      fresh()
+      local ok, res = pcall(fn)
       T.assert_true(ok, label .. " raised: " .. tostring(res))
       T.assert_eq(entry_text(opts, "ri"), json, label .. " rewrote the entry")
+      T.assert_eq(Git.head_commit(Config.plugins.ri.dir), head, label .. " moved the checkout")
+      if updates then
+        if updates ~= "rg only" then
+          assert_refused(res, "ri", label)
+        end
+        T.assert_eq(Git.head_commit(Config.plugins.rg.dir), rg_target, label .. ": the other plugin still updates")
+        T.assert_eq(Util.json_decode(entry_text(opts, "rg")).commit, rg_target, label .. ": and gets its pin")
+      end
     end
-    -- rg was updated by name, so its rejected entry was repaired.
-    local rg = Util.json_decode(entry_text(opts, "rg"))
-    T.assert_eq(rg.commit, Git.head_commit(Config.plugins.rg.dir), "an update repairs its own plugin's entry")
     -- Restore still refuses it.
     local res = clutch.restore({ plugins = { "ri" } })
     T.assert_true(error_of(res, "ri"), json .. ": " .. Util.inspect(res))
-    -- Updating the plugin itself writes a valid pin.
-    T.load(spec, opts, { "rg", "ri" })
-    require("clutch.manage.lock").reset()
+    -- An update that names the plugin moves it and pins the commit it lands on.
+    fresh()
     res = clutch.update({ plugins = { "ri" } })
     T.assert_eq(#res.failed, 0, Util.inspect(res))
+    T.assert_eq(Git.head_commit(Config.plugins.ri.dir), bad.head(), "the named update moved it")
     local fixed = Util.json_decode(entry_text(opts, "ri"))
-    T.assert_eq(fixed.commit, Git.head_commit(Config.plugins.ri.dir), json .. ": not repaired")
+    T.assert_eq(fixed.commit, bad.head(), json .. ": not repaired")
     T.assert_true(require("clutch.manage.lock").check_entry("ri", fixed))
   end
 end)
 
-T.test("clutch.rex's own rejected entry survives unrelated operations", function()
+T.test("clutch.rex's own rejected entry is repaired only by an update that names it (review 5)", function()
   local fx = Fixture.new(Util.join(T.tmp, "mekeep"))
   local up = fx.upstream("clutch.rex")
   local opts = fx.options(Util.join(T.tmp, "mekeep"))
@@ -99,17 +142,41 @@ T.test("clutch.rex's own rejected entry survives unrelated operations", function
   Config.me = me_dir
   local ok, err = pcall(function()
     local json = '{ "branch": "main", "commit": null }'
-    Fs.mkdir_p(Util.dirname(opts.lockfile))
-    Fs.write_file(opts.lockfile, '{ "clutch.rex": ' .. json .. " }\n")
+    local first = fx.head(me_dir)
+    local second = up.commit("return 2\n", "second")
+    write_lock(opts, "clutch.rex", json)
+    local ops = {
+      { "clean", clutch.clean },
+      { "update everything", clutch.update, true },
+      {
+        "sync",
+        function()
+          return clutch.sync().update
+        end,
+        true,
+      },
+    }
+    for _, op in ipairs(ops) do
+      local label, fn, updates = op[1], op[2], op[3]
+      clutch.setup({ { up.url } }, opts)
+      require("clutch.manage.lock").reset()
+      local rok, res = pcall(fn)
+      T.assert_true(rok, label .. " raised: " .. tostring(res))
+      T.assert_eq(entry_text(opts, "clutch.rex"), json, label .. " rewrote clutch.rex's entry")
+      T.assert_eq(fx.head(me_dir), first, label .. " moved clutch.rex")
+      if updates then
+        assert_refused(res, "clutch.rex", label)
+        T.assert_true(error_of(res, "clutch.rex"):find("self-update", 1, true), error_of(res, "clutch.rex"))
+      end
+    end
+    -- What `cmd=self-update` (and Update clutch.rex in the picker) runs: an update naming it.
     clutch.setup({ { up.url } }, opts)
     require("clutch.manage.lock").reset()
-    clutch.clean()
-    T.assert_eq(entry_text(opts, "clutch.rex"), json, "clean rewrote clutch.rex's entry")
-    require("clutch.manage.lock").reset()
-    local res = clutch.update()
+    local res = clutch.update({ plugins = { "clutch.rex" } })
     T.assert_eq(#res.failed, 0, Util.inspect(res))
+    T.assert_eq(fx.head(me_dir), second, "the named update moved it")
     local fixed = Util.json_decode(entry_text(opts, "clutch.rex"))
-    T.assert_eq(fixed.commit, fx.head(me_dir), "an update repairs it")
+    T.assert_eq(fixed.commit, second, "and repaired the entry")
   end)
   Config.me = original_me
   T.assert_true(ok, tostring(err))
