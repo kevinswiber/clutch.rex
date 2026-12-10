@@ -23,6 +23,7 @@ local Util = require("clutch.core.util")
 ---@field time? integer
 ---@field error? string
 ---@field adopted? boolean recorded without running a build (see the top of this file)
+---@field pending? boolean written before an install's checkout moved into place; the build hasn't run (see `M.pending`)
 
 ---@class ClutchManageBuilds
 local M = {}
@@ -181,6 +182,28 @@ function M.record(plugin, commit, ok, err)
   end
 end
 
+--- Record that `plugin` is about to be checked out at `commit` and hasn't been built there yet.
+--- Install writes this before moving a new checkout into place, so a run that dies before the
+--- build leaves a plugin that needs a build, not one `adopt` would take as built.
+---@param plugin table
+---@param commit string?
+---@return boolean written
+function M.pending(plugin, commit)
+  M.load()
+  M.records[plugin.name] = {
+    commit = commit,
+    build = M.fingerprint(plugin.build),
+    ok = false,
+    pending = true,
+    time = os.time(),
+  }
+  local ok, err = M.save()
+  if not ok then
+    Util.log("warn", "Could not write build records " .. M.path() .. ": " .. tostring(err))
+  end
+  return true
+end
+
 --- Drop the records of plugins that are gone.
 ---@param names string[]
 function M.forget(names)
@@ -211,6 +234,9 @@ function M.needs_build(plugin, commit)
   local rec = M.get(plugin.name)
   if not rec then
     return nil, nil
+  end
+  if rec.pending then
+    return "the build has not run yet", rec
   end
   if rec.build ~= fp then
     return "the build step changed since the last build", rec

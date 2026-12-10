@@ -297,9 +297,15 @@ local function install_unlocked(opts)
         end
       end
 
-      -- Only a clone that checked out and verified cleanly moves into place.
+      -- Only a clone that checked out and verified cleanly moves into place. A plugin with a
+      -- `build` gets a pending build record first, so if this run dies between the move and the
+      -- build, the next run sees an unbuilt checkout rather than adopting it as built.
       if ok_ref then
+        local pending = plugin.build and Builds.pending(plugin, Git.rev_parse(staged.dir, "HEAD"))
         ok_ref, ref_err = promote(staged.dir, plugin.dir)
+        if not ok_ref and pending then
+          Builds.forget({ plugin.name })
+        end
       else
         Fs.rm_rf(staged.dir)
       end
