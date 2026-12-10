@@ -246,7 +246,7 @@ end
 --- List direct children of a directory with their entry type.
 --- Uses /usr/bin/find so it works identically on macOS and Linux with any filename.
 ---@param dir string
----@return {name: string, path: string, type: "directory"|"file"|"link"}[]
+---@return {name: string, path: string, type: "directory"|"file"|"link", broken?: boolean}[] `broken`: a link whose target is missing
 function M.list_dir(dir)
   dir = Util.norm(dir)
   if not M.is_dir(dir) then
@@ -270,6 +270,20 @@ function M.list_dir(dir)
   end
   -- Check links first so symlinks to dirs are tagged as links.
   scan("l", "link")
+  if #entries > 0 then
+    -- With -L, find follows links, so `-type l` only matches links whose target is missing
+    -- (or that loop). A second process, but only when the directory has links at all.
+    local broken = Process.exec({ "/usr/bin/find", "-L", dir, "-mindepth", "1", "-maxdepth", "1", "-type", "l" }, { timeout = 5 })
+    local names = {}
+    for line in ((broken and broken.stdout) or ""):gmatch("[^\n]+") do
+      names[Util.basename(Util.norm(line))] = true
+    end
+    for _, entry in ipairs(entries) do
+      if names[entry.name] then
+        entry.broken = true
+      end
+    end
+  end
   scan("d", "directory")
   scan("f", "file")
   table.sort(entries, function(a, b)

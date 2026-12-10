@@ -353,6 +353,18 @@ function Spec:check_fields(raw, name)
   end
 end
 
+--- Whether any fragment of `plugin` comes from the user's own spec rather than plugin metadata.
+---@param plugin table
+---@return boolean
+local function declared_by_user(plugin)
+  for _, frag in ipairs(plugin._.frags) do
+    if not frag.is_pkg then
+      return true
+    end
+  end
+  return false
+end
+
 ---@param raw table
 ---@param opts? {is_pkg?: boolean}
 ---@return table? plugin
@@ -392,7 +404,18 @@ function Spec:add_fragment(raw, opts)
     or (url and self.url_index[url])
     or (dir and self.dir_index[dir])
 
-  if not plugin then
+  local is_pkg = opts and opts.is_pkg == true or false
+  if is_pkg and plugin and declared_by_user(plugin) then
+    -- The user's spec owns this plugin's identity: metadata merges into it but can't rename it
+    -- (which would leave its checkout eligible for Clean) or point it at another repo or path.
+    if raw.name and raw.name ~= plugin.name then
+      self:warn(("Ignoring `name = %s` in plugin metadata: your spec names this plugin `%s`."):format(
+        Util.inspect(raw.name),
+        plugin.name
+      ))
+    end
+    url, dir = nil, nil
+  elseif not plugin then
     plugin = {
       name = name,
       dependencies = {},
@@ -421,7 +444,6 @@ function Spec:add_fragment(raw, opts)
     self.dir_index[dir] = plugin
   end
 
-  local is_pkg = opts and opts.is_pkg == true or false
   local frag = {
     spec = raw,
     url = url,
@@ -1118,7 +1140,7 @@ function M.update_state()
     if entry.name:sub(1, 1) == "." then
       -- clutch.rex's own bookkeeping (`.lock`, `.staging-*`); never a plugin, never cleaned here.
     elseif entry.type == "directory" or entry.type == "link" then
-      installed_dirs[entry.name] = entry.type
+      installed_dirs[entry.name] = entry.broken and "broken" or entry.type
     elseif entry.type == "file" and entry.name:sub(-8) == ".cloning" then
       cloning[entry.name:sub(1, -9)] = true
     end
@@ -1138,10 +1160,14 @@ function M.update_state()
       -- A symlink under the root points at a checkout clutch.rex doesn't manage: it is a local
       -- plugin like `dir`/`dev`, so update, restore, check, clean, the lockfile, and build
       -- tracking all leave it alone.
+      -- A dangling symlink is still the user's link: not installed, reported as broken, and
+      -- left alone like any other symlink (install won't replace it).
       local kind = installed_dirs[plugin.name]
-      plugin._.installed = kind ~= nil
-      plugin._.is_symlink = kind == "link"
-      plugin._.is_local = kind == "link"
+      local is_link = kind == "link" or kind == "broken"
+      plugin._.installed = kind ~= nil and kind ~= "broken"
+      plugin._.is_symlink = is_link
+      plugin._.is_local = is_link
+      plugin._.broken = kind == "broken" and ("symlink " .. plugin.dir .. " points to a missing target") or nil
       installed_dirs[plugin.name] = nil
     else
       plugin._.is_local = true
@@ -1180,8 +1206,8 @@ function M.update_state()
       _ = {
         kind = "clean",
         installed = true,
-        is_symlink = kind == "link",
-        is_local = kind == "link",
+        is_symlink = kind == "link" or kind == "broken",
+        is_local = kind == "link" or kind == "broken",
       },
     }
   end

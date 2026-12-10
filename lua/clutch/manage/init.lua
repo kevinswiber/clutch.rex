@@ -1160,6 +1160,8 @@ function M.status()
       dir = plugin.dir,
       url = plugin.url,
       installed = plugin._.installed == true,
+      -- Why the plugin's directory is unusable (a dangling symlink), or nil.
+      broken = plugin._.broken,
       loaded = plugin._.loaded ~= nil,
       load_time_ms = plugin._.loaded and plugin._.loaded.time or nil,
       load_reason = plugin._.loaded and plugin._.loaded.reason or nil,
@@ -1382,7 +1384,9 @@ function M.health()
   Builds.reset()
   local lock = Lock.load()
   for _, plugin in ipairs(select_plugins()) do
-    if not plugin._.installed then
+    if plugin._.broken then
+      record("error", plugin.name, plugin._.broken)
+    elseif not plugin._.installed then
       record("warn", plugin.name, "not installed (run clutch_install or clutch_sync)")
     elseif plugin._.error then
       record("error", plugin.name, plugin._.error)
