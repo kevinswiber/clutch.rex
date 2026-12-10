@@ -23,6 +23,7 @@ Notes for anyone, human or agent, changing clutch.rex itself. To use clutch.rex,
 | `lua/clutch/manage/init.lua` | install, update, clean, restore, sync, build, verify, health |
 | `lua/clutch/manage/git.lua` | Git commands, URL validation, safe git flags |
 | `lua/clutch/manage/lock.lua` | `clutch-lock.json` |
+| `lua/clutch/manage/builds.lua` | `builds.json`: which commit each plugin's `build` last ran for, and which plugins need a build |
 | `lua/clutch/manage/oplock.lua` | Cross-process lock around operations that change the plugin root |
 | `lua/clutch/manage/shell.lua` | Shell hook discovery and SHA-256 approvals |
 | `lua/clutch/manage/me.lua` | clutch.rex managing its own checkout: when it is safe to change, `preload()`, recovering an interrupted swap |
@@ -46,6 +47,8 @@ Notes for anyone, human or agent, changing clutch.rex itself. To use clutch.rex,
 - clutch.rex's own entry (`Config.me_plugin`) is never in `Config.plugins`, so it is never loaded, installed, or cleaned. Operations that should include it (update, check, restore, verify, status, health, log, `Lock.update`) add it explicitly, last, and only change it when `Me.manageable` says so.
 - clutch.rex never checks out over its own running checkout. Updates and restores stage the new version in a `.staging-*` clone, then swap directories with `Fs.swap_dir` (old one aside to `.old-clutch.rex-*`, new one in, old one removed); `Me.recover`, run by the staging sweep at the start of install and update, renames the old one back if a run died between the renames. Keep it that way.
 - A new module under `lua/clutch/` must be added to `Me.MODULES` in `manage/me.lua`, so `Me.preload()` loads it before the swap; `tests/self_update_spec.lua` fails until it is.
+- Code that runs a plugin's `build` goes through `run_build` in `manage/init.lua`, which records the result in `builds.json`. A build that isn't recorded leaves the plugin held back or wrongly marked as built.
+- Per-plugin work at config load should read files rather than start processes, since every process counts against the 5-second limit. `Git.head_commit` reads the checked-out commit straight from `.git` for that reason; `Git.info` runs git twice.
 
 ## Tests
 

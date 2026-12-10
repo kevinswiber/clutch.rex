@@ -137,7 +137,7 @@ return {
 | `version` | string | Semver range over the repo's tags, e.g. `"^1.0"` or `"*"` |
 | `pin` | boolean | Never update |
 | `submodules` | boolean | Clone submodules (default true) |
-| `build` | string, list, or function | Runs after install and update: a shell command, an argv list, or a Lua function |
+| `build` | string, list, or function | Runs after install and update: a shell command, an argv list, or a Lua function. The plugin doesn't load until its build has succeeded for the commit it's on (see [Build steps](#build-steps)) |
 | `actions` | list or function | Rex actions to register (Command Palette and `rex do`) |
 | `keys` | list or function | Key bindings: `{ "cmd+shift+t", "action_name", args = {...} }` |
 | `settings` / `modes` | table or function | Rex settings and key modes |
@@ -163,7 +163,7 @@ require("clutch").setup({ { import = "plugins" } }, {
 | --- | --- | --- |
 | `root` | `~/.local/share/rex/clutch` | Where plugins are cloned |
 | `lockfile` | `~/.config/rex/clutch-lock.json` | Lockfile path |
-| `install.missing` | `false` | When the config loads with plugins missing, start a background install (as **Plugins: Install**) that reloads the config when it's done. The load itself never waits for git. The same set of missing plugins is tried at most once every 10 minutes, and not while another operation runs, so a plugin that fails to install doesn't cause a reload loop. `REX_CLUTCH_NO_INSTALL=1` skips it for one run |
+| `install.missing` | `false` | When the config loads with plugins missing, start a background install (as **Plugins: Install**) that reloads the config when it's done. The load itself never waits for git. The same set of missing plugins is tried at most once every 10 minutes, and not while another operation runs, so a plugin that fails to install doesn't cause a reload loop. When nothing is missing but some plugins [need a build](#build-steps), it starts a background build instead, under the same limits. `REX_CLUTCH_NO_INSTALL=1` skips both for one run |
 | `defaults.lazy` | `false` | Make every plugin lazy unless its spec says otherwise |
 | `defaults.version` | none | Default `version` for every plugin, e.g. `"*"` for the latest release tag |
 | `concurrency` | `8` | Parallel git and build processes |
@@ -189,14 +189,14 @@ require("clutch").setup({ { import = "plugins" } }, {
 | --- | --- | --- |
 | **Plugins: Manage…** | `rex do clutch --json` | Interactive hub in the Command Palette |
 | **Plugins: Status** | `rex do clutch_status --json` | List plugins, load times, commits, and cleanable dirs |
-| **Plugins: Sync** ¹ | `rex do clutch_sync --json` | Install missing, clean unused, update installed |
+| **Plugins: Sync** ¹ | `rex do clutch_sync --json` | Install missing, clean unused, update installed, then run builds that still need to run |
 | **Plugins: Install** ¹ | `rex do clutch_install --json` | Clone missing plugins and run `build` hooks |
 | **Plugins: Update** ¹ | `rex do clutch_update --json` | Fetch and update non-pinned plugins, then clutch.rex itself |
 | **Plugins: Update clutch.rex** ¹ | `rex do clutch_self_update --json` | Update only clutch.rex (see [Updating clutch.rex](#updating-clutchrex)) |
 | **Plugins: Check for Updates** ¹ | `rex do clutch_check --json` | Check remotes without modifying checkouts |
 | **Plugins: Clean Unused** ¹ | `rex do clutch_clean dry_run=true --json` | Remove unmanaged directories from plugin root (`dry_run=true` lists them and answers at once) |
 | **Plugins: Restore from Lockfile** ¹ | `rex do clutch_restore --json` | Checkout exact commits from `clutch-lock.json` |
-| **Plugins: Build** ¹ | `rex do clutch_build --json` | Re-run declared `build` steps |
+| **Plugins: Build** ¹ | `rex do clutch_build --json` | Run `build` steps that haven't succeeded for the plugin's current commit (`force=true`: all of them) |
 | **Plugins: Last Background Run** | `rex do clutch_job --json` | Result and log of the last ¹ operation |
 | **Plugins: Log** | `rex do clutch_log plugin=foo --json` | View recent commits |
 | **Plugins: Health Check** | `rex do clutch_health --json` | Diagnose git, specs, dirty repos, lockfile drift |
@@ -221,8 +221,8 @@ rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=self-update
 | Argument | What it does |
 | --- | --- |
 | `cmd=` | `sync`, `install`, `update`, `self-update`, `clean`, `restore`, `build`, `check`, `status`, `verify`, or `health` |
-| `plugin=NAME` | Only these plugins (comma-separated) |
-| `force=true` | `update`, `restore`, `sync`: discard local changes in plugin checkouts |
+| `plugin=NAME` | Only these plugins (comma-separated). `build` builds the plugins you name even if they don't need it |
+| `force=true` | `update`, `restore`, `sync`: discard local changes in plugin checkouts. `build`: rebuild every plugin, not only those that need it |
 | `dry_run=true` | `clean`: list what would be removed |
 | `json=true` | Print the result as JSON |
 | `reload=false` | Don't reload the Rex config after a change |
@@ -274,6 +274,30 @@ return {
 
 A spec for clutch.rex may set `branch`, `tag`, `commit`, `version`, `pin`, `verify_signature`, and `url` (to update from a fork). Other fields don't apply to it and are ignored with a warning. Without a spec, clutch.rex follows the default branch of `https://github.com/kevinswiber/clutch.rex.git`; `defaults.version` doesn't apply to it. `security.verify_signature` does.
 
+## Build steps
+
+A plugin's `build` runs after it is installed, after an update moves it to a new commit, and after a restore checks out a different commit. clutch.rex remembers the result in `~/.local/state/rex/clutch/builds.json`: the commit that was built, the `build` spec, whether it succeeded, when, and the error if it failed. That file belongs to this machine and stays out of `clutch-lock.json`, which you share between machines.
+
+A plugin **needs a build** when it declares `build` and
+
+- its last build failed,
+- it is now on a different commit than the one last built (for example after a `git pull` you ran yourself), or
+- you changed its `build` since the last build. A `build` function counts as unchanged as long as it stays a function.
+
+A plugin that needs a build is **not loaded**: none of its modules, `init`, `setup()`, actions, keys, settings, or modes. The Rex log gets one warning per plugin when the config loads, and **Plugins: Status**, **Plugins: Health Check**, **Plugins: Verify Integrity**, and **Plugins: Check for Updates** show the reason and the last error. clutch.rex never runs builds while the config loads. To build, run **Plugins: Sync** or **Plugins: Build**, or from a terminal:
+
+```sh
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=build
+```
+
+`cmd=build` (and **Plugins: Build**) only builds plugins that need it; add `force=true` to rebuild all of them, or `plugin=NAME` to build one. **Plugins: Sync** builds whatever still needs it after installing and updating. With `install.missing = true`, the config load starts that build in the background for you.
+
+Exceptions:
+
+- Plugins from a local directory (`dir`, `dev`) and symlinks in the plugin root are never held back. clutch.rex doesn't manage their checkouts, so their builds are up to you.
+- clutch.rex itself has no `build` and is never held back.
+- A plugin with no build record at all, such as one installed before clutch.rex tracked builds, counts as built at the commit it is on. The next operation (sync, install, update, restore, clean, or build) records that commit, and from then on the rules above apply.
+
 ## Shell hooks
 
 Plugins that ship shell integration (`shell/zsh/*.zsh`, `shell/bash/*.bash`, `shell/fish/conf.d/*.fish`) are **never enabled silently**. Add one static loader line once to your shell rc:
@@ -302,6 +326,7 @@ Approve hooks in **Plugins: Shell Hooks** after an install or update brings them
 | `~/.local/share/rex/clutch/shell/` | Generated shell hook loaders |
 | `~/.config/rex/clutch-lock.json` | Lockfile |
 | `~/.local/state/rex/clutch/` | Shell hook approvals and other state |
+| `~/.local/state/rex/clutch/builds.json` | Which commit each plugin's `build` last ran for, and whether it worked |
 | `~/.local/state/rex/clutch/jobs/` | Logs and status of background operations |
 
 ## Writing a plugin
@@ -350,6 +375,8 @@ rex config check tests/script_spec.lua
 rex config check tests/self_update_spec.lua
 rex config check tests/self_update_pin_spec.lua
 rex config check tests/self_update_swap_spec.lua
+rex config check tests/build_spec.lua
+rex config check tests/build_load_spec.lua
 
 # Standalone LuaJIT / Lua
 for t in tests/*_spec.lua; do luajit "$t" && lua5.4 "$t" || break; done

@@ -122,6 +122,10 @@ Build commands receive `REX_PLUGIN_DIR`, `REX_CONFIG_DIR`, `REX_DATA_DIR`, and `
 
 Builds run in clutch.rex's background script (`rex do bin/clutch.lua`), outside Rex, so they have no time limit, but a `build` function runs in that script and not in the Rex server: it can't call `rex.action`, `rex.ui`, or other config-only APIs. Each build command is still stopped after `git.timeout` seconds (default 120).
 
+clutch.rex doesn't load a plugin until its build has succeeded for the commit it's on. If an update brings in a commit whose build fails, your plugin stays unloaded, with a warning in the Rex log, until a build succeeds; Rex never runs your plugin's code against a stale or half-finished build. A build command should therefore exit nonzero when it fails, and print the reason to stderr: the first part of that message is what users see in **Plugins: Status**. See [Build steps](../README.md#build-steps) in the README for the details.
+
+While you develop a plugin from a local checkout (`dev = true` or `dir`), clutch.rex doesn't track its build or hold it back; run the build yourself.
+
 ## Testing Your Plugin
 
 Test directly inside Rex's actual GopherLua 5.1 runtime with `rex config check`:
