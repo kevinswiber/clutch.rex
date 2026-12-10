@@ -854,8 +854,9 @@ the discard, then runs the usual checkout, which only sets up the branch. A run 
 between the two leaves HEAD detached at the target with the record still there; the next
 forced update then goes through the checkout even though HEAD is at the target, so the branch
 is put back. A failure after HEAD moved is reported with `moved`. The file/directory cases run
-with `core.ignorecase` both on and off. The forced discard is tested against git 2.43.0
-(Ubuntu 24.04), the oldest tested, through 2.54 (macOS).
+with `core.ignorecase` both on and off. The oldest git the forced discard is tested against is
+2.34.1 (Ubuntu 22.04, the `force*` suites under LuaJIT); the whole suite runs on 2.43.0
+(Ubuntu 24.04) and on Apple's 2.54.
 
 **Trade-offs:** A forced discard runs about a dozen git commands (plus `ln` and a `find` to
 sweep) per plugin with local changes; a failed checkout runs three more to see whether
