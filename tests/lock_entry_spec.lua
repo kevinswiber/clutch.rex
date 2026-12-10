@@ -1,7 +1,7 @@
--- A lockfile entry is used only when it is an object with a full commit SHA. An entry that
--- isn't fails its plugin, before anything is cloned, in install, restore (installed plugins
--- too), and clutch.rex's own restore, instead of installing the remote tip, being skipped,
--- or raising halfway through.
+-- A lockfile entry is used only when it is an object with a full commit SHA. An entry that isn't
+-- fails its plugin, before anything is cloned, in install, restore, and clutch.rex's own restore,
+-- instead of installing the remote tip, being skipped, or raising halfway through. Installed
+-- plugins are in tests/lock_entry_restore_spec.lua.
 --
 --   rex config check tests/lock_entry_spec.lua
 --   luajit tests/lock_entry_spec.lua
@@ -14,7 +14,6 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
-local Git = require("clutch.manage.git")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
 local T = require("helpers.build").new("lock_entry")
@@ -64,34 +63,6 @@ T.test("install and restore fail a plugin whose lockfile entry is unusable, befo
       T.assert_true(err and err:find("lockfile", 1, true), op .. " with " .. case.label .. ": " .. Util.inspect(res))
       T.assert_true(not Fs.exists(Config.plugins.le.dir), op .. " with " .. case.label .. " installed something")
       T.assert_eq(#staging_left(opts), 0, op .. " with " .. case.label .. " left staging")
-    end
-  end
-end)
-
-T.test("restore fails an installed plugin whose lockfile entry is unusable", function()
-  local repo = T.make_repo("li", "li")
-  local opts = T.options(Util.join(T.tmp, "li"))
-  local spec = { { url = repo.url, name = "li", opts = {} } }
-  T.load(spec, opts, { "li" })
-  T.assert_eq(#clutch.install().failed, 0)
-  local dir = Config.plugins.li.dir
-  local first = Git.head_commit(dir)
-  repo.commit("lua/li/extra.lua", "return 1\n")
-  T.assert_eq(#clutch.update().failed, 0)
-  local second = Git.head_commit(dir)
-  T.assert_true(first ~= second)
-
-  for _, json in ipairs({ '{ "branch": "main" }', ('{ "commit": "%s" }'):format(first:sub(1, 10)), "true" }) do
-    Fs.write_file(opts.lockfile, '{ "li": ' .. json .. " }\n")
-    local ok, res = pcall(clutch.restore)
-    T.assert_true(ok, json .. " raised: " .. tostring(res))
-    local err = error_of(res, "li")
-    T.assert_true(err and err:find("lockfile", 1, true), json .. ": " .. Util.inspect(res))
-    T.assert_eq(Git.head_commit(dir), second, json .. " moved the checkout")
-    -- Readers of the lockfile cope with it too.
-    for _, fn in ipairs({ "status", "verify", "health" }) do
-      local rok, rerr = pcall(clutch[fn])
-      T.assert_true(rok, fn .. " with " .. json .. " raised: " .. tostring(rerr))
     end
   end
 end)

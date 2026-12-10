@@ -1,7 +1,7 @@
--- A checkout whose submodules aren't set up is held back like an unbuilt plugin: it doesn't
--- load, its build doesn't run (also not in Sync's final build pass), and the run that finally
--- sets up the submodules builds it. The mark goes on disk before the checkout that can move
--- HEAD, and a mark that can't be written stops the checkout.
+-- A checkout whose submodules aren't set up is held back like an unbuilt plugin: it doesn't load,
+-- its build doesn't run (also not in Sync's final build pass), and the run that finally sets up the
+-- submodules builds it. Plugins without a build and the on-disk mark are in
+-- tests/submodule_mark_spec.lua.
 --
 --   rex config check tests/submodule_hold_spec.lua
 --   luajit tests/submodule_hold_spec.lua
@@ -85,59 +85,6 @@ T.test("sync doesn't build a plugin whose submodules failed, and a later setup b
   T.load(spec, opts, { "sb" })
   T.assert_eq(Config.plugins.sb._.held_back, nil)
   T.assert_true(_G.__sb, "loaded once submodules are set up")
-end)
-
-T.test("a plugin without a build whose submodules failed doesn't load", function()
-  local repo = T.make_repo("nb", "nb")
-  local opts = T.options(Util.join(T.tmp, "nb"))
-  local spec = { { url = repo.url, name = "nb", opts = {} } }
-  T.load(spec, opts, { "nb" })
-  T.assert_eq(#clutch.install().failed, 0)
-  add_broken_submodule(repo)
-  T.assert_eq(#clutch.update().failed, 1)
-  T.load(spec, opts, { "nb" })
-  T.assert_true(not _G.__nb, "not loaded")
-  -- Not even through require().
-  local ok = pcall(require, "nb")
-  T.assert_true(not ok, "require() doesn't load a held-back plugin")
-end)
-
-T.test("the mark is on disk before the checkout moves HEAD, and an unwritable mark stops it", function()
-  local repo = T.make_repo("mk", "mk")
-  local opts = T.options(Util.join(T.tmp, "mk"))
-  local spec = { { url = repo.url, name = "mk", opts = {} } }
-  T.load(spec, opts, { "mk" })
-  T.assert_eq(#clutch.install().failed, 0)
-  local plugin = Config.plugins.mk
-  local dir = plugin.dir
-  local before = Git.head_commit(dir)
-  local target = repo.commit("lua/mk/extra.lua", "return 1\n")
-
-  local mark = Util.join(dir, ".git", Git.SUBMODULE_MARK)
-  local seen
-  local exec = Git.exec
-  Git.exec = function(args, o)
-    if args[1] == "checkout" and o and o.cwd == dir then
-      seen = Fs.fast_file_exists(mark)
-    end
-    return exec(args, o)
-  end
-  local ok, res = pcall(clutch.update)
-  Git.exec = exec
-  T.assert_true(ok, tostring(res))
-  T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
-  T.assert_eq(seen, true, "mark written before the checkout")
-  T.assert_true(not Fs.fast_file_exists(mark), "mark removed once done")
-  T.assert_eq(Git.head_commit(dir), target)
-
-  -- A directory where the mark goes makes writing it fail: nothing moves.
-  TestGit.run(dir, { "checkout", "-q", "--detach", before })
-  Fs.mkdir_p(mark)
-  res = clutch.update()
-  T.assert_eq(#res.failed, 1, Util.inspect(res))
-  T.assert_eq(#res.updated, 0, Util.inspect(res))
-  T.assert_eq(Git.head_commit(dir), before, "HEAD didn't move")
-  Fs.rm_rf(mark)
 end)
 
 T.finish()

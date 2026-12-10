@@ -1,5 +1,6 @@
 -- Restore puts fresh installs at the locked commit whatever the install policy, and checks
--- signatures before it changes anything, including a forced reset at the locked commit.
+-- signatures before it changes anything, including a forced reset at the locked commit. A lockfile
+-- URL that differs from the spec's is in tests/restore_lock_url_spec.lua.
 --
 --   rex config check tests/restore_lock_spec.lua
 --   luajit tests/restore_lock_spec.lua
@@ -34,36 +35,6 @@ T.test("restore installs a missing plugin at its locked commit even with lockfil
   T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
   T.assert_eq(#res.installed, 1, Util.inspect(res))
   T.assert_eq(Git.head_commit(Config.plugins.nl.dir), locked, "installed at the locked commit, not the tip")
-end)
-
-T.test("restore installs at the locked commit when the lockfile URL differs, or fails", function()
-  local repo = T.make_repo("um", "um")
-  local opts = T.options(Util.join(T.tmp, "um"))
-  local spec = { { url = repo.url, name = "um", opts = {} } }
-  T.load(spec, opts, { "um" })
-  local locked = repo.head()
-  T.assert_eq(#clutch.install().failed, 0)
-  repo.commit("newer.txt", "newer\n")
-  local dir = Config.plugins.um.dir
-  local function relock(commit)
-    Fs.write_file(
-      opts.lockfile,
-      ('{ "um": { "branch": "main", "commit": "%s", "url": "file:///elsewhere" } }\n'):format(commit)
-    )
-    Fs.rm_rf(dir)
-    T.load(spec, opts, { "um" })
-  end
-
-  relock(locked)
-  local res = clutch.restore()
-  T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
-  T.assert_eq(Git.head_commit(dir), locked, "installed at the locked commit, not the tip")
-
-  relock(("0"):rep(40))
-  res = clutch.restore()
-  T.assert_eq(#res.failed, 1, Util.inspect(res))
-  T.assert_eq(#res.installed, 0, Util.inspect(res))
-  T.assert_true(not Fs.exists(dir), "nothing installed at an unlocked revision")
 end)
 
 T.test("a forced restore at the locked commit checks the signature before discarding edits", function()

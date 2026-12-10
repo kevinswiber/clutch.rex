@@ -22,63 +22,9 @@ io.stderr:write("Running clutch.rex shell snapshot failure tests in " .. _VERSIO
 
 local assert_eq, assert_true = T.assert_eq, T.assert_true
 
---- A local plugin with one hook per shell, set up and loaded as `shplug`.
-local function fixture(name)
-  local base = Util.join(T.tmp, name)
-  local dir = Util.join(base, "plug")
-  Fs.mkdir_p(Util.join(dir, "lua"))
-  Fs.write_file(Util.join(dir, "lua", "shplug.lua"), "return { setup = function() end }\n")
-  local hooks = {
-    zsh = Util.join(dir, "shell", "zsh", "hook.zsh"),
-    bash = Util.join(dir, "shell", "bash", "hook.bash"),
-    fish = Util.join(dir, "shell", "fish", "hook.fish"),
-  }
-  for sh, path in pairs(hooks) do
-    Fs.write_file(path, "echo v1-" .. sh .. "\n")
-  end
-  clutch.setup({ { dir = dir, name = "shplug" } }, {
-    root = Util.join(base, "data"),
-    config_dir = Util.join(base, "config"),
-    lockfile = Util.join(base, "config", "clutch-lock.json"),
-    state_dir = Util.join(base, "state"),
-    git = { filter = false },
-    actions = { enabled = false },
-    install = { missing = false },
-  })
-  Fs.mkdir_p(Util.join(base, "data"))
-  return hooks
-end
+local Sh = require("helpers.shell").new(T)
+local fixture, patch, sourced, assert_sourced_exist = Sh.fixture, Sh.patch, Sh.sourced, Sh.assert_sourced_exist
 
---- Wrap `tbl[key]` with `wrapper(orig, ...)` and return a function that restores it.
-local function patch(tbl, key, wrapper)
-  local orig = tbl[key]
-  tbl[key] = function(...)
-    return wrapper(orig, ...)
-  end
-  return function()
-    tbl[key] = orig
-  end
-end
-
---- Snapshot paths each loader sources.
-local function sourced()
-  local out = {}
-  for _, sh in ipairs(Shell.SHELLS) do
-    for line in (Fs.read_file(Shell.loader_path(sh)) or ""):gmatch("[^\n]+") do
-      local path = line:match("^if .-'([^']+)'")
-      if path then
-        out[#out + 1] = path
-      end
-    end
-  end
-  return out
-end
-
-local function assert_sourced_exist(what)
-  for _, path in ipairs(sourced()) do
-    assert_true(Fs.fast_file_exists(path), what .. ": a loader sources a missing snapshot " .. path)
-  end
-end
 --- Make one snapshot step fail: reserving its temp directory, writing the copy, or renaming it
 --- into place. Returns a function that restores the original.
 local function break_snapshot(step)

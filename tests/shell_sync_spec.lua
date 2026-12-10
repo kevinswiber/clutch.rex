@@ -1,6 +1,6 @@
 -- Shell loader writers: approve, revoke, and every loader regeneration run under the operation
--- lock, publish loaders before pruning snapshots, and never write into a temp path they didn't
--- reserve.
+-- lock, and a revoke can't be overwritten by a regeneration that was already running. Pruning,
+-- failed writes, and temp paths are in tests/shell_prune_spec.lua.
 --
 --   rex config check tests/shell_sync_spec.lua
 --   luajit tests/shell_sync_spec.lua
@@ -16,7 +16,6 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 
 local Fs = require("clutch.core.fs")
 local Shell = require("clutch.manage.shell")
-local Util = require("clutch.core.util")
 local clutch = require("clutch")
 local T = require("helpers.build").new("shell_sync")
 
@@ -24,73 +23,9 @@ io.stderr:write("Running clutch.rex shell loader concurrency tests in " .. _VERS
 
 local assert_eq, assert_true = T.assert_eq, T.assert_true
 
---- A local plugin with one hook per shell, set up and loaded as `shplug`.
-local function fixture(name)
-  local base = Util.join(T.tmp, name)
-  local dir = Util.join(base, "plug")
-  Fs.mkdir_p(Util.join(dir, "lua"))
-  Fs.write_file(Util.join(dir, "lua", "shplug.lua"), "return { setup = function() end }\n")
-  local hooks = {
-    zsh = Util.join(dir, "shell", "zsh", "hook.zsh"),
-    bash = Util.join(dir, "shell", "bash", "hook.bash"),
-    fish = Util.join(dir, "shell", "fish", "hook.fish"),
-  }
-  for sh, path in pairs(hooks) do
-    Fs.write_file(path, "echo v1-" .. sh .. "\n")
-  end
-  clutch.setup({ { dir = dir, name = "shplug" } }, {
-    root = Util.join(base, "data"),
-    config_dir = Util.join(base, "config"),
-    lockfile = Util.join(base, "config", "clutch-lock.json"),
-    state_dir = Util.join(base, "state"),
-    git = { filter = false },
-    actions = { enabled = false },
-    install = { missing = false },
-  })
-  Fs.mkdir_p(Util.join(base, "data"))
-  return hooks
-end
-
---- Another process: copies of the shell and lock modules with their own state.
-local function other_process()
-  local saved_o, saved_s = package.loaded["clutch.manage.oplock"], package.loaded["clutch.manage.shell"]
-  package.loaded["clutch.manage.oplock"], package.loaded["clutch.manage.shell"] = nil, nil
-  local O = require("clutch.manage.oplock")
-  local S = require("clutch.manage.shell")
-  package.loaded["clutch.manage.oplock"], package.loaded["clutch.manage.shell"] = saved_o, saved_s
-  return S, O
-end
-
---- Wrap `tbl[key]` with `wrapper(orig, ...)` and return a function that restores it.
-local function patch(tbl, key, wrapper)
-  local orig = tbl[key]
-  tbl[key] = function(...)
-    return wrapper(orig, ...)
-  end
-  return function()
-    tbl[key] = orig
-  end
-end
-
---- Snapshot paths each loader sources.
-local function sourced()
-  local out = {}
-  for _, sh in ipairs(Shell.SHELLS) do
-    for line in (Fs.read_file(Shell.loader_path(sh)) or ""):gmatch("[^\n]+") do
-      local path = line:match("^if .-'([^']+)'")
-      if path then
-        out[#out + 1] = path
-      end
-    end
-  end
-  return out
-end
-
-local function assert_sourced_exist(what)
-  for _, path in ipairs(sourced()) do
-    assert_true(Fs.fast_file_exists(path), what .. ": a loader sources a missing snapshot " .. path)
-  end
-end
+local Sh = require("helpers.shell").new(T)
+local fixture, other_process, patch = Sh.fixture, Sh.other_process, Sh.patch
+local sourced, assert_sourced_exist = Sh.sourced, Sh.assert_sourced_exist
 
 T.test("approve, revoke, and sync report busy while another process holds the lock", function()
   fixture("busy")
@@ -135,111 +70,6 @@ T.test("a revoke can't be overwritten by a regeneration that was already running
   assert_sourced_exist("after the race")
   assert_true(S2.revoke("shplug"), "revoke runs once A is done")
   assert_eq(#sourced(), 0, "revoked")
-end)
-
-T.test("one writer can't prune the snapshot another writer just published", function()
-  local hooks = fixture("prune_race")
-  assert_true(Shell.approve("shplug"))
-  local S2 = other_process()
-  local fired, approve_ok = false, nil
-  -- A (an update) regenerates loaders from the v1 approval. While it writes them, the hooks
-  -- change and B approves the new bytes, publishing its own snapshots and pruning A's.
-  local unpatch = patch(Fs, "write_file", function(orig, path, content)
-    if not fired and path == Shell.loader_path("zsh") then
-      fired = true
-      for sh, hook in pairs(hooks) do
-        orig(hook, "echo v2-" .. sh .. "\n")
-      end
-      approve_ok = S2.approve("shplug")
-    end
-    return orig(path, content)
-  end)
-  local pok, perr = pcall(Shell.sync_loaders)
-  unpatch()
-  assert_true(pok, tostring(perr))
-  assert_true(fired, "the race was staged")
-  assert_sourced_exist("after the race")
-  if not approve_ok then
-    assert_true(S2.approve("shplug"), "B approves once A is done")
-  end
-  assert_sourced_exist("after B's approval")
-  assert_eq(#sourced(), 3, "the v2 hooks are sourced")
-end)
-
-T.test("a failed loader write keeps the snapshots existing loaders source", function()
-  local hooks = fixture("write_fail")
-  assert_true(Shell.approve("shplug"))
-  assert_eq(#sourced(), 3)
-  for sh, path in pairs(hooks) do
-    Fs.write_file(path, "echo v2-" .. sh .. "\n")
-  end
-  local unpatch = patch(Fs, "write_file", function(orig, path, content)
-    if path == Shell.loader_path("bash") then
-      return false, "disk full"
-    end
-    return orig(path, content)
-  end)
-  local pok, ok, err = pcall(Shell.approve, "shplug")
-  unpatch()
-  assert_true(pok, tostring(ok))
-  assert_true(not ok, "approve reports the failed loader write")
-  assert_true(tostring(err):find("disk full", 1, true), tostring(err))
-  assert_sourced_exist("after a failed write")
-  local st = Shell.sync_loaders()
-  assert_eq(st.error, nil, "a later sync succeeds")
-  assert_sourced_exist("after the next sync")
-  assert_eq(#sourced(), 3)
-end)
-
-T.test("a snapshot never writes into a temp path it didn't reserve", function()
-  fixture("tmp_reserve")
-  local dir = Shell.hooks_dir()
-  Fs.mkdir_p(dir)
-  -- Someone else's file sits at every temp name the writer could pick this second and the next.
-  local unpatch = patch(math, "random", function()
-    return 424242
-  end)
-  local foreign = {}
-  for t = os.time(), os.time() + 2 do
-    local path = Util.join(dir, (".tmp-%d-%d"):format(t, 424242))
-    Fs.write_file(path, "echo FOREIGN\n")
-    foreign[#foreign + 1] = path
-  end
-  -- (Pruning may delete them afterwards: the snapshot directory is clutch.rex's. What matters
-  -- is that no writer opens, overwrites, or renames them as its own temp file.)
-  local is_foreign = {}
-  for _, path in ipairs(foreign) do
-    is_foreign[path] = true
-  end
-  local touched = {}
-  local unpatch_open = patch(io, "open", function(orig, path, mode)
-    if is_foreign[path] and mode and mode:find("[wa]") then
-      touched[#touched + 1] = "open " .. path
-    end
-    return orig(path, mode)
-  end)
-  local unpatch_write = patch(Fs, "write_file", function(orig, path, content)
-    if is_foreign[path] then
-      touched[#touched + 1] = "write " .. path
-    end
-    return orig(path, content)
-  end)
-  local unpatch_rename = patch(os, "rename", function(orig, src, dst)
-    if is_foreign[src] or is_foreign[dst] then
-      touched[#touched + 1] = "rename " .. src .. " " .. dst
-    end
-    return orig(src, dst)
-  end)
-  local pok, ok = pcall(Shell.approve, "shplug", "zsh")
-  unpatch_open()
-  unpatch_write()
-  unpatch_rename()
-  unpatch()
-  assert_true(pok, tostring(ok))
-  assert_eq(#touched, 0, "wrote to a temp path it didn't reserve: " .. table.concat(touched, ", "))
-  for _, path in ipairs(sourced()) do
-    assert_true(not (Fs.read_file(path) or ""):find("FOREIGN", 1, true), "foreign bytes are never sourced")
-  end
 end)
 
 T.finish()

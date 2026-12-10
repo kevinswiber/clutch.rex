@@ -1,7 +1,8 @@
--- Tests for clutch.rex updating itself (lua/clutch/manage/me.lua): the implicit `clutch.rex`
--- entry, check/update/restore/verify/status/lockfile, and the safety checks. Pinning and
--- `cmd=self-update` are in tests/self_update_pin_spec.lua; staging and the swap in
--- tests/self_update_swap_spec.lua.
+-- Tests for clutch.rex updating itself (lua/clutch/manage/me.lua): the implicit `clutch.rex` entry,
+-- preload, and the safety checks. The operations are in tests/self_update_ops_spec.lua and
+-- tests/self_update_restore_spec.lua, pinning in tests/self_update_pin_spec.lua and
+-- tests/self_update_commit_spec.lua, `cmd=self-update` in tests/self_update_cmd_spec.lua, and
+-- staging and the swap in tests/self_update_swap_spec.lua and tests/self_update_recover_spec.lua.
 --
 --   rex config check tests/self_update_spec.lua
 --   luajit tests/self_update_spec.lua
@@ -63,14 +64,6 @@ local function contains(list, value)
   return false
 end
 
-local function names(list)
-  local out = {}
-  for _, item in ipairs(list or {}) do
-    out[#out + 1] = type(item) == "table" and item.name or item
-  end
-  return out
-end
-
 math.randomseed(os.time() + math.floor((os.clock() * 1000000) % 1000000))
 local tmp_root = "/tmp/clutch_rex_self_update_test_" .. tostring(os.time()) .. "_" .. tostring(math.random(10000, 99999))
 Fs.mkdir_p(tmp_root)
@@ -79,7 +72,6 @@ local real_me = Config.me
 
 -- The fake clutch.rex upstream; its repo name makes `{ url }` a spec for clutch.rex itself.
 local up = fx.upstream("clutch.rex")
-local plug = fx.upstream("plug-a")
 
 io.stderr:write("Running clutch.rex self-update tests in " .. _VERSION .. "...\n")
 
@@ -147,56 +139,6 @@ test("preload covers every clutch.rex module", function()
   for m in pairs(found) do
     assert_true(listed[m], "add " .. m .. " to Me.MODULES in lua/clutch/manage/me.lua")
   end
-end)
-
-test("check, update, lockfile, restore, verify, and status include clutch.rex", function()
-  local opts = fx.options(Util.join(tmp_root, "life"))
-  local me_dir = fx.clone(up.url, Util.join(opts.root, "clutch.rex"))
-  Config.me = me_dir
-  clutch.setup({ { url = plug.url, name = "plug-a" }, { up.url } }, opts)
-
-  local inst = clutch.install()
-  assert_eq(table.concat(names(inst.installed), ","), "plug-a", "install never touches clutch.rex")
-  local lock = fx.read_lock(opts)
-  assert_eq(lock["clutch.rex"].commit, up.first, "the lockfile records clutch.rex")
-  assert_eq(lock["clutch.rex"].url, up.url)
-  local saved_lock = Fs.read_file(opts.lockfile)
-
-  local up_second = up.commit("return 2\n", "second")
-  plug.commit("return 2\n", "plug second")
-
-  local chk = clutch.check()
-  assert_eq(table.concat(names(chk.updates), ","), "plug-a,clutch.rex", Util.inspect(chk))
-  assert_eq(fx.head(me_dir), up.first, "check changes nothing")
-
-  local upd = clutch.update()
-  assert_eq(#upd.failed, 0, Util.inspect(upd.failed))
-  assert_eq(table.concat(names(upd.updated), ","), "plug-a,clutch.rex", "clutch.rex updates last")
-  assert_eq(fx.head(me_dir), up_second)
-  assert_eq(fx.read_lock(opts)["clutch.rex"].commit, up_second)
-
-  -- Status and clean.
-  local st = clutch.status()
-  local me_st = st.plugins[#st.plugins]
-  assert_true(me_st.me and me_st.managed and me_st.loaded, Util.inspect(me_st))
-  assert_eq(me_st.full_commit, up_second)
-  assert_true(me_st.needs_build == nil and me_st.build == nil, "clutch.rex has no build to track")
-  local builds = Util.json_decode(Fs.read_file(Util.join(opts.state_dir, "builds.json")) or "{}") or {}
-  assert_true(builds["plug-a"] and builds["clutch.rex"] == nil, "build records cover plugins, not clutch.rex")
-  assert_true(not contains(clutch.clean({ dry_run = true }).removed, "clutch.rex"))
-
-  -- Restore rolls clutch.rex back to the locked commit, last.
-  Fs.write_file(opts.lockfile, saved_lock)
-  local rest = clutch.restore()
-  assert_eq(#rest.failed, 0, Util.inspect(rest.failed))
-  assert_eq(table.concat(names(rest.restored), ","), "plug-a,clutch.rex")
-  assert_eq(fx.head(me_dir), up.first)
-
-  local ver = clutch.verify()
-  assert_true(ver.ok, Util.inspect(ver.issues))
-  assert_true(contains(names(ver.verified), "clutch.rex"))
-
-  assert_true(#(clutch.log({ plugins = "clutch.rex" })["clutch.rex"] or {}) >= 1)
 end)
 
 test("dirty, out-of-root, and non-git checkouts are skipped and left alone", function()

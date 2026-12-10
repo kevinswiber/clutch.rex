@@ -1,6 +1,6 @@
--- Tests for how clutch.rex replaces its own checkout: staging, the swap, and recovery from a
--- swap that stopped halfway. The rest of the self-update tests are in tests/self_update_spec.lua
--- and tests/self_update_pin_spec.lua.
+-- How clutch.rex replaces its own checkout: Fs.swap_dir and staging failures. The swap and its
+-- recovery are in tests/self_update_recover_spec.lua; the rest of the self-update tests are in
+-- tests/self_update_spec.lua and the other tests/self_update_*_spec.lua files.
 --
 --   rex config check tests/self_update_swap_spec.lua
 --   luajit tests/self_update_swap_spec.lua
@@ -14,7 +14,6 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 local Config = require("clutch.core.config")
 local Fixture = require("helpers.me_fixture")
 local Fs = require("clutch.core.fs")
-local Git = require("clutch.manage.git")
 local Process = require("clutch.core.process")
 local TestGit = require("helpers.git")
 local Util = require("clutch.core.util")
@@ -129,58 +128,6 @@ test("a staging failure leaves the live checkout byte-identical", function()
   upd = clutch.update()
   assert_true(upd.self_skipped and upd.self_skipped:find("untracked files", 1, true), Util.inspect(upd))
   assert_eq(Fs.read_file(Util.join(me_dir, "notes.txt")), "mine\n")
-end)
-
-test("an update swaps in a staged checkout and keeps the repo's settings", function()
-  local opts = fx.options(Util.join(tmp_root, "swap"))
-  local me_dir = Util.join(opts.root, "clutch.rex")
-  Fs.mkdir_p(opts.root)
-  -- A partial clone, as the bootstrap makes.
-  TestGit.run(tmp_root, { "clone", "-q", "--filter=blob:none", up.url, me_dir })
-  TestGit.run(me_dir, { "config", "clutch.test", "kept" })
-  Config.me = me_dir
-  local tip = up.commit("return 'swapped'\n", "swapped")
-  local old_git = Fs.read_file(Util.join(me_dir, ".git", "HEAD"))
-  Fs.write_file(Util.join(me_dir, ".git", "swap-marker"), "live")
-
-  clutch.setup({ { up.url } }, opts)
-  local upd = clutch.update()
-  assert_eq(#upd.failed, 0, Util.inspect(upd.failed))
-  assert_eq(upd.updated[1] and upd.updated[1].name, "clutch.rex", Util.inspect(upd))
-  assert_eq(fx.head(me_dir), tip)
-  assert_eq(Fs.read_file(Util.join(me_dir, "lua", "marker.lua")), "return 'swapped'\n")
-  assert_true(not Fs.exists(Util.join(me_dir, ".git", "swap-marker")), "the directory was replaced, not checked out in place")
-  assert_eq(Fs.read_file(Util.join(me_dir, ".git", "HEAD")), old_git, "still on main")
-  assert_eq(#leftovers(opts.root), 0, Util.inspect(leftovers(opts.root)))
-
-  assert_eq(Git.get_origin(me_dir), up.url)
-  assert_eq(TestGit.run(me_dir, { "config", "clutch.test" }), "kept")
-  assert_eq(TestGit.run(me_dir, { "rev-parse", "--abbrev-ref", "main@{upstream}" }), "origin/main")
-  assert_eq(TestGit.run(me_dir, { "status", "--porcelain" }), "", "a clean checkout")
-  assert_eq(Util.json_decode(Fs.read_file(opts.lockfile))["clutch.rex"].commit, tip)
-end)
-
-test("an interrupted swap is recovered at the start of the next operation", function()
-  local opts = fx.options(Util.join(tmp_root, "recover"))
-  local me_dir = fx.clone(up.url, Util.join(opts.root, "clutch.rex"))
-  Config.me = me_dir
-  clutch.setup({ { up.url } }, opts)
-
-  -- The run died after moving clutch.rex aside: the newest `.old-` copy goes back.
-  local older = Util.join(opts.root, ".old-clutch.rex-100-5")
-  Fs.write_file(Util.join(older, "stale"), "older\n")
-  assert_true(os.rename(me_dir, Util.join(opts.root, ".old-clutch.rex-200-1")))
-  local upd = clutch.update()
-  assert_eq(#upd.failed, 0, Util.inspect(upd))
-  assert_true(Git.is_repo(me_dir) and not Fs.exists(Util.join(me_dir, "stale")), "the newest copy is restored")
-  assert_eq(#leftovers(opts.root), 0, Util.inspect(leftovers(opts.root)))
-
-  -- clutch.rex is there (say the bootstrap cloned it again): stale copies are just removed.
-  Fs.write_file(Util.join(opts.root, ".old-clutch.rex-300-1", "stale"), "x\n")
-  local before = snapshot(me_dir)
-  clutch.update()
-  assert_eq(snapshot(me_dir), before)
-  assert_eq(#leftovers(opts.root), 0)
 end)
 
 Config.me = real_me

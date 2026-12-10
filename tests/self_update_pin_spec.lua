@@ -1,6 +1,7 @@
--- Tests for pinning clutch.rex and for `bin/clutch.lua cmd=self-update`. The rest of the
--- self-update tests are in tests/self_update_spec.lua and tests/self_update_swap_spec.lua
--- (which covers verify_signature).
+-- Tests for pinning clutch.rex: pin, tag, and version. A commit pin is in
+-- tests/self_update_commit_spec.lua and `cmd=self-update` in tests/self_update_cmd_spec.lua; the
+-- rest of the self-update tests are in tests/self_update_spec.lua and
+-- tests/self_update_swap_spec.lua (which covers verify_signature).
 --
 --   rex config check tests/self_update_pin_spec.lua
 --   luajit tests/self_update_pin_spec.lua
@@ -14,8 +15,6 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 local Config = require("clutch.core.config")
 local Fixture = require("helpers.me_fixture")
 local Fs = require("clutch.core.fs")
-local Job = require("clutch.manage.job")
-local Script = require("clutch.script")
 local TestGit = require("helpers.git")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
@@ -66,16 +65,15 @@ local fx = Fixture.new(tmp_root)
 local real_me = Config.me
 
 local up = fx.upstream("clutch.rex")
-local plug = fx.upstream("plug-a")
 
 io.stderr:write("Running clutch.rex self-update pin tests in " .. _VERSION .. "...\n")
 
-test("pin, tag, version, and commit apply to clutch.rex", function()
+test("pin, tag, and version apply to clutch.rex", function()
   local opts = fx.options(Util.join(tmp_root, "pins"))
   TestGit.run(up.work, { "tag", "v0.1.0" })
   local v02 = up.commit("return 'v0.2.0'\n", "v0.2.0", "v0.2.0")
   local me_dir = fx.clone(up.url, Util.join(opts.root, "clutch.rex"), v02)
-  local newest = up.commit("return 'newest'\n", "newest")
+  up.commit("return 'newest'\n", "newest")
   Config.me = me_dir
 
   local function update_with(spec)
@@ -94,62 +92,6 @@ test("pin, tag, version, and commit apply to clutch.rex", function()
 
   update_with({ up.url, version = "^0.2" })
   assert_eq(fx.head(me_dir), v02)
-
-  update_with({ up.url, commit = up.first:sub(1, 10) })
-  assert_eq(fx.head(me_dir), up.first)
-
-  update_with({ up.url })
-  assert_eq(fx.head(me_dir), newest, "back to tracking the default branch")
-end)
-
-test("cmd=self-update updates only clutch.rex and reloads", function()
-  assert_true(Job.COMMANDS["self-update"], "bin/clutch.lua accepts self-update")
-  assert_true(Script.USAGE:find("self-update", 1, true))
-  local opts = fx.options(Util.join(tmp_root, "script"))
-  local me_dir = fx.clone(up.url, Util.join(opts.root, "clutch.rex"), up.first)
-  plug.commit("return 2\n", "plug second")
-  local plug_dir = fx.clone(plug.url, Util.join(opts.root, "plug-a"), plug.first)
-  Config.me = me_dir
-
-  local cfg = Util.join(opts.config_dir, "init.lua")
-  Fs.write_file(
-    cfg,
-    ("require('clutch').setup({ { url = %q, name = 'plug-a' }, { %q } }, %s)\n"):format(
-      plug.url,
-      up.url,
-      Util.inspect(opts)
-    )
-  )
-  local out = {}
-  local reloads = 0
-  local function run()
-    out = {}
-    return Script.main({ cmd = "self-update", config = cfg }, {
-      print = function(s)
-        out[#out + 1] = s
-      end,
-      reload = function()
-        reloads = reloads + 1
-        return { reloaded = true }
-      end,
-    })
-  end
-
-  local code = run()
-  local text = table.concat(out, "\n")
-  assert_eq(code, 0, text)
-  assert_true(text:find("updated    clutch.rex", 1, true), text)
-  assert_eq(reloads, 1, "a changed clutch.rex reloads the config")
-  assert_eq(fx.head(me_dir), fx.head(up.work))
-  assert_eq(fx.head(plug_dir), plug.first, "other plugins are left alone")
-
-  -- Skipped: the reason is printed, nothing reloads, and it isn't a failure.
-  Fs.write_file(Util.join(me_dir, "lua", "marker.lua"), "return 'edited'\n")
-  code = run()
-  text = table.concat(out, "\n")
-  assert_eq(code, 0, text)
-  assert_true(text:find("skipped    clutch.rex: ", 1, true) and text:find("local changes", 1, true), text)
-  assert_eq(reloads, 1)
 end)
 
 Config.me = real_me

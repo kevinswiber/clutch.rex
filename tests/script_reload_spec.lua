@@ -1,5 +1,7 @@
 -- bin/clutch.lua's config reload: reading `server.config_reload` diagnostics, recording the
--- outcome in the run's status file (jobs/runs/<id>/status.json, named by jobs/last.json), showing it in Last Background Run, and the exit status.
+-- outcome in the run's status file (jobs/runs/<id>/status.json, named by jobs/last.json),
+-- showing it in Last Background Run, and the exit status. Outcomes across several runs are in
+-- tests/script_reload_race_spec.lua.
 --
 --   rex config check tests/script_reload_spec.lua
 --   luajit tests/script_reload_spec.lua
@@ -29,36 +31,9 @@ local function getenv(name)
   return (v ~= nil and v ~= "") and v or nil
 end
 
--- Child processes run elsewhere, so make root_dir absolute.
-if root_dir:sub(1, 1) ~= "/" then
-  local res = Process.exec({ "pwd" }, { timeout = 5 })
-  root_dir = Util.trim(res.stdout) .. "/" .. root_dir:gsub("^%./?", "")
-  root_dir = root_dir:gsub("/$", "")
-end
-
---- A Rex config that sets clutch.rex up under `base` with `specs_lua`, then runs `after_lua`.
-local function make_config(base, specs_lua, after_lua)
-  local paths = {
-    config = Util.join(base, "config", "init.lua"),
-    root = Util.join(base, "data"),
-    lockfile = Util.join(base, "config", "clutch-lock.json"),
-    state = Util.join(base, "state"),
-  }
-  Fs.write_file(
-    paths.config,
-    table.concat({
-      -- A server's config load finds clutch.rex only through package.path.
-      ("package.path = %q .. package.path"):format(root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;"),
-      ("require(%q).setup(%s, {"):format("clutch", specs_lua),
-      ("  root = %q, lockfile = %q, state_dir = %q,"):format(paths.root, paths.lockfile, paths.state),
-      "  git = { filter = false },",
-      "})",
-      after_lua or "",
-      "",
-    }, "\n")
-  )
-  return paths.config, paths
-end
+local Reload = require("helpers.reload").new(root_dir)
+root_dir = Reload.root_dir
+local make_config = Reload.make_config
 
 T.test("reload_outcome: error diagnostics fail the reload, others are warnings", function()
   local r = Script.reload_outcome({ generation = 3, diagnostics = {} })
@@ -175,126 +150,6 @@ T.test("the reload outcome doesn't overwrite a status file a later run took over
   })
   T.assert_eq(code, 1)
   T.assert_eq(Job.last().id, "other", "the newer run's status stays")
-end)
-
---- Run `fn` with background starts faked: Job.start records the argv instead of running it.
-local function with_fake_start(fn)
-  local started = {}
-  local saved_backend, saved_find = Process._backend, Process.find_rex_cli
-  Process._backend = {
-    start = function(argv, o)
-      started[#started + 1] = { argv = argv, opts = o }
-      return { pid = 1 }, nil
-    end,
-  }
-  Process.find_rex_cli = function()
-    return "/fake/rex"
-  end
-  local ok, err = pcall(fn, started)
-  Process._backend, Process.find_rex_cli = saved_backend, saved_find
-  if not ok then
-    error(err, 0)
-  end
-end
-
-local function titles(last)
-  local shown = {}
-  for _, l in ipairs(UI.job_lines(last)) do
-    shown[#shown + 1] = l.title
-  end
-  return table.concat(shown, "\n")
-end
-
-T.test("an older run's reload outcome never overwrites a newer run's status", function()
-  local repo = T.make_repo("newer", "newer")
-  local base = Util.join(T.tmp, "newer")
-  local config = make_config(base, ("{ { url = %q, name = 'newer', opts = {} } }"):format(repo.url))
-  local reloading, fired, newer, started = false, false, nil, nil
-  -- The moment this run touches the job files after its reload (right after a read, as a check
-  -- of who is latest would; right before a write), a newer run starts.
-  local saved_read, saved_write = Fs.read_file, Fs.write_file
-  local function maybe_start(path)
-    if reloading and not fired and path:find("/jobs/", 1, true) then
-      fired = true
-      with_fake_start(function(s)
-        newer = Job.start("build", { reload = true })
-        started = s
-      end)
-    end
-  end
-  Fs.read_file = function(path)
-    local content, err = saved_read(path)
-    maybe_start(path)
-    return content, err
-  end
-  Fs.write_file = function(path, content)
-    maybe_start(path)
-    return saved_write(path, content)
-  end
-  local ok, code = pcall(Script.main, { cmd = "install", config = config }, {
-    print = function() end,
-    reload = function()
-      reloading = true
-      return { reloaded = false, error = "older run's reload failed" }
-    end,
-  })
-  Fs.read_file, Fs.write_file = saved_read, saved_write
-  T.assert_true(ok, tostring(code))
-  T.assert_eq(code, 1)
-  T.assert_true(newer and newer.started, "the newer run started: " .. Util.inspect(newer))
-  T.assert_eq(#started, 1)
-  local line = table.concat(started[1].argv, " ")
-  T.assert_true(newer.id and line:find(" job=" .. newer.id, 1, true), "the run is told its id: " .. line)
-  local last = Job.last()
-  T.assert_eq(last.cmd, "build", "the newer run is the latest: " .. Util.inspect(last))
-  T.assert_eq(last.state, "started")
-  T.assert_eq(last.reload_error, nil, "the older outcome isn't written into it")
-end)
-
-T.test("a reload in flight shows as pending, not as a finished success", function()
-  local repo = T.make_repo("pend", "pend")
-  local base = Util.join(T.tmp, "pend")
-  local config = make_config(base, ("{ { url = %q, name = 'pend', opts = {} } }"):format(repo.url))
-  local during
-  local code = Script.main({ cmd = "install", config = config }, {
-    print = function() end,
-    reload = function()
-      -- What Last Background Run shows if the run is killed during the reload call.
-      during = Job.last()
-      return { reloaded = true }
-    end,
-  })
-  T.assert_eq(code, 0)
-  T.assert_true(during, "a status was recorded before reloading")
-  T.assert_true(during.state ~= "finished", "not finished while the reload is in flight: " .. Util.inspect(during))
-  local shown = titles(during)
-  T.assert_true(shown:find("reload pending", 1, true), shown)
-  T.assert_true(not shown:find("finished", 1, true), shown)
-  T.assert_true(not shown:find("Reloaded", 1, true), shown)
-  local last = Job.last()
-  T.assert_eq(last.state, "finished")
-  T.assert_eq(last.reloaded, true)
-  T.assert_eq(UI.job_lines(last)[#UI.job_lines(last)].title, "Reloaded the Rex config")
-end)
-
-T.test("old run records are pruned, and the latest is kept", function()
-  local dir = Util.join(T.tmp, "prune_state")
-  local Config = require("clutch.core.config")
-  local saved = Config.options.state_dir
-  Config.options.state_dir = dir
-  local ok, err = pcall(function()
-    with_fake_start(function()
-      for _ = 1, Job.KEEP_RUNS + 5 do
-        T.assert_true(Job.start("check").started)
-      end
-    end)
-    T.assert_eq(#Fs.list_dir(Job.runs_dir()), Job.KEEP_RUNS, "only the newest runs are kept")
-    T.assert_eq(Job.last().cmd, "check", "the latest run is still there")
-  end)
-  Config.options.state_dir = saved
-  if not ok then
-    error(err, 0)
-  end
 end)
 
 ---------------------------------------------------------------------------
