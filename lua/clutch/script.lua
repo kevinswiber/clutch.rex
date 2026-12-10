@@ -20,7 +20,8 @@ local M = {}
 M.USAGE = table.concat({
   "usage: rex do <clutch.rex>/bin/clutch.lua cmd=COMMAND [plugin=NAME[,NAME...]] [options]",
   "",
-  "commands: sync, install, update, clean, restore, build, check, status, verify, health",
+  "commands: sync, install, update, self-update, clean, restore, build, check, status, verify, health",
+  "  self-update     update clutch.rex itself (also part of update and sync)",
   "options:",
   "  plugin=NAME     only these plugins (comma-separated)",
   "  force=true      update/restore/sync: discard local changes in plugin checkouts",
@@ -126,6 +127,8 @@ local function run(cmd, args)
     return Manage.install({ plugins = plugins })
   elseif cmd == "update" then
     return Manage.update({ plugins = plugins, force = force })
+  elseif cmd == "self-update" then
+    return Manage.update({ plugins = { "clutch.rex" } })
   elseif cmd == "clean" then
     return Manage.clean({ dry_run = args.dry_run == true })
   elseif cmd == "restore" then
@@ -161,7 +164,7 @@ function M.changed(cmd, res)
       or M.changed("update", res.update or {})
   elseif cmd == "install" then
     return n(res.installed) > 0
-  elseif cmd == "update" then
+  elseif cmd == "update" or cmd == "self-update" then
     return n(res.updated) > 0
   elseif cmd == "clean" then
     return not res.dry_run and n(res.removed) > 0
@@ -224,6 +227,14 @@ end
 
 ---@param lines string[]
 ---@param res table
+local function add_self_skipped(lines, res)
+  if res.self_skipped then
+    add(lines, "skipped", "clutch.rex: " .. tostring(res.self_skipped))
+  end
+end
+
+---@param lines string[]
+---@param res table
 local function add_shell(lines, res)
   local names = {}
   for _, item in ipairs(res.shell_changed or {}) do
@@ -257,9 +268,12 @@ function formatters.update(lines, res)
   if n(res.up_to_date) > 0 then
     add(lines, "current", tostring(#res.up_to_date) .. " up to date")
   end
+  add_self_skipped(lines, res)
   add_failed(lines, res)
   add_shell(lines, res)
 end
+
+formatters["self-update"] = formatters.update
 
 function formatters.clean(lines, res)
   add_names(lines, res.dry_run and "would rm" or "removed", res.removed)
@@ -279,6 +293,7 @@ function formatters.restore(lines, res)
   if n(res.unchanged) > 0 then
     add(lines, "unchanged", tostring(#res.unchanged) .. " already at the locked commit")
   end
+  add_self_skipped(lines, res)
   add_failed(lines, res)
   add_shell(lines, res)
 end
@@ -297,6 +312,7 @@ function formatters.check(lines, res)
     add(lines, "current", tostring(#res.up_to_date) .. " up to date")
   end
   add_names(lines, "pinned", res.pinned)
+  add_self_skipped(lines, res)
   add_failed(lines, res)
 end
 
@@ -306,7 +322,11 @@ function formatters.status(lines, res)
       or (not p.installed and "not installed")
       or (p.virtual and "virtual")
       or (p.lazy and "lazy" or "installed")
-    add(lines, p.name, state .. (p.commit and (" @" .. p.commit) or ""))
+    local note = ""
+    if p.me then
+      note = p.managed and " (updates itself)" or (" (does not update itself: " .. tostring(p.skip_reason) .. ")")
+    end
+    add(lines, p.name, state .. (p.commit and (" @" .. p.commit) or "") .. note)
   end
   add_names(lines, "disabled", res.disabled)
   for _, c in ipairs(res.to_clean or {}) do
@@ -320,6 +340,9 @@ function formatters.verify(lines, res)
   end
   for _, item in ipairs(res.issues or {}) do
     add(lines, "ISSUE", item.name .. ": " .. table.concat(item.problems or {}, "; "))
+  end
+  for _, item in ipairs(res.skipped or {}) do
+    add(lines, "skipped", item.name .. ": " .. tostring(item.reason))
   end
 end
 

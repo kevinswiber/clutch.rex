@@ -11,6 +11,9 @@ do
   M.me = Util.dirname(Util.dirname(Util.dirname(Util.dirname(src))))
 end
 
+--- Where clutch.rex updates itself from, unless the spec names another URL for "clutch.rex".
+M.me_url = "https://github.com/kevinswiber/clutch.rex.git"
+
 --- Resolve Rex's XDG directories cleanly.
 ---@return {config: string, data: string, state: string}
 function M.stdpaths()
@@ -117,6 +120,10 @@ M.to_clean = {}
 ---@type table?
 M.spec = nil
 
+--- clutch.rex's own entry (see `Spec:me_plugin()`); never part of `M.plugins`.
+---@type table?
+M.me_plugin = nil
+
 --- The config file that called setup() (Rex's init.lua), when it could be found.
 ---@type string?
 M.config_file = nil
@@ -135,6 +142,7 @@ function M.reset()
   M.disabled = {}
   M.to_clean = {}
   M.spec = nil
+  M.me_plugin = nil
   M.stats = {
     start_ms = 0,
     setup_ms = 0,

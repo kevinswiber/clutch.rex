@@ -69,6 +69,7 @@ function Spec.new(spec, opts)
     _parent_stack = {},
     _seen_tables = {},
     _pkg_loaded = {},
+    me_frags = {},
   }, Spec)
   if spec ~= nil then
     self:parse(spec, opts)
@@ -361,6 +362,13 @@ function Spec:add_fragment(raw, opts)
   end
 
   local name, url, dir = extract_identity(raw)
+  if (raw.name == nil or raw.name == M.ME_NAME) and name == M.ME_NAME then
+    local derived = extract_identity({ raw[1], url = raw.url, dir = raw.dir })
+    if derived == M.ME_NAME then
+      self:add_me_fragment(raw, url, dir, opts)
+      return nil
+    end
+  end
   if not name or name == "" then
     self:error("Invalid plugin spec (missing name, url, or dir): " .. Util.inspect(raw))
     return nil
@@ -453,6 +461,87 @@ function Spec:add_fragment(raw, opts)
   self._parent_stack[#self._parent_stack] = nil
 
   return plugin
+end
+
+--- clutch.rex's own name. A spec whose repo is named `clutch.rex` (e.g. "kevinswiber/clutch.rex")
+--- configures clutch.rex itself; any other plugin may not use the name.
+M.ME_NAME = "clutch.rex"
+
+--- Fields a spec for clutch.rex itself may set: where it comes from and which version to use.
+local ME_FIELDS = {
+  name = true,
+  url = true,
+  branch = true,
+  tag = true,
+  commit = true,
+  version = true,
+  pin = true,
+  verify_signature = true,
+}
+
+--- Record a spec for clutch.rex itself. It only pins clutch.rex (and may point it at a fork);
+--- clutch.rex is never loaded, installed, cleaned, or disabled like a plugin.
+---@param raw table
+---@param url? string
+---@param dir? string
+---@param opts? {is_pkg?: boolean}
+function Spec:add_me_fragment(raw, url, dir, opts)
+  if opts and opts.is_pkg then
+    self:warn("Ignoring `" .. M.ME_NAME .. "` in plugin metadata: only your own spec can pin clutch.rex.")
+    return
+  end
+  self:check_fields(raw, M.ME_NAME)
+  local known = M.known_fields()
+  local ignored = {}
+  for k in pairs(raw) do
+    if type(k) == "string" and known[k] and not ME_FIELDS[k] then
+      ignored[#ignored + 1] = "`" .. k .. "`"
+    end
+  end
+  table.sort(ignored)
+  if dir and not raw.dir then
+    ignored[#ignored + 1] = "the local path " .. Util.inspect(raw[1])
+  end
+  if #ignored > 0 then
+    self:warn(
+      ("`%s` manages itself: a spec for it may only set url, branch, tag, commit, version, pin, and verify_signature. Ignoring %s. To run a local checkout, set REX_CLUTCH_PATH."):format(
+        M.ME_NAME,
+        table.concat(ignored, ", ")
+      )
+    )
+  end
+  self.me_frags[#self.me_frags + 1] = { spec = raw, url = url }
+end
+
+--- clutch.rex's own entry: plugin-shaped so git operations work on it, but never in `plugins`.
+---@return table
+function Spec:me_plugin()
+  local me = {
+    name = M.ME_NAME,
+    url = Config.me_url,
+    dir = Config.me,
+    submodules = false,
+    dependencies = {},
+    _ = {
+      me = true,
+      frags = {},
+      is_local = false,
+      installed = Config.me ~= nil and Fs.is_dir(Config.me),
+      kind = "me",
+    },
+  }
+  for _, frag in ipairs(self.me_frags) do
+    if frag.url then
+      me.url = frag.url
+    end
+    for k in pairs(ME_FIELDS) do
+      local v = frag.spec[k]
+      if v ~= nil and k ~= "name" and k ~= "url" and FIELD_TYPES[k][type(v)] then
+        me[k] = v
+      end
+    end
+  end
+  return me
 end
 
 ---@param spec any
@@ -1056,7 +1145,13 @@ function M.update_state()
   end
 
   -- Never mark clutch.rex's managed `shell/` loader dir or its own installation dir for cleanup.
+  -- `clutch.rex` is reserved even when Config.me is elsewhere (REX_CLUTCH_PATH): the bootstrap
+  -- uses that copy whenever REX_CLUTCH_PATH is unset.
   installed_dirs["shell"] = nil
+  installed_dirs[M.ME_NAME] = nil
+  if Config.me_plugin then
+    Config.me_plugin._.installed = Config.me ~= nil and Fs.is_dir(Config.me)
+  end
   if Config.me and Config.me:sub(1, #prefix) == prefix then
     installed_dirs[Util.basename(Config.me)] = nil
   end
@@ -1087,6 +1182,7 @@ function M.load(raw_spec)
   Config.spec = spec
   Config.plugins = spec.plugins
   Config.disabled = spec.disabled
+  Config.me_plugin = spec:me_plugin()
   M.update_state()
   return spec
 end

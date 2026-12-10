@@ -26,6 +26,7 @@ M.COMMANDS = {
   status = true,
   verify = true,
   health = true,
+  ["self-update"] = true,
 }
 
 --- How long the same set of missing plugins is not installed again on config load.

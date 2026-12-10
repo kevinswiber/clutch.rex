@@ -145,7 +145,20 @@ end
 ---@param p table
 function M.show_plugin_detail(p)
   local items = {}
-  if not p.local_plugin and not p.virtual then
+  if p.me then
+    if p.managed then
+      items[#items + 1] = { id = "self-update", title = "Update clutch.rex", icon = "arrow.triangle.2.circlepath" }
+      items[#items + 1] = { id = "restore", title = "Restore Locked Commit", icon = "lock" }
+    else
+      items[#items + 1] = {
+        id = "info:managed",
+        title = "Does not update itself",
+        subtitle = p.skip_reason,
+        icon = "exclamationmark.triangle",
+      }
+    end
+    items[#items + 1] = { id = "log", title = "View Recent Commits", icon = "clock" }
+  elseif not p.local_plugin and not p.virtual then
     if not p.installed then
       items[#items + 1] = { id = "install", title = "Install " .. p.name, icon = "arrow.down.circle" }
     else
@@ -154,7 +167,9 @@ function M.show_plugin_detail(p)
       items[#items + 1] = { id = "restore", title = "Restore Locked Commit", icon = "lock" }
     end
   end
-  items[#items + 1] = { id = "build", title = "Run Build Step", icon = "hammer" }
+  if not p.me then
+    items[#items + 1] = { id = "build", title = "Run Build Step", icon = "hammer" }
+  end
   items[#items + 1] = { id = "info:state", title = "Status", subtitle = plugin_subtitle(p), icon = plugin_icon(p) }
   if p.dir then
     items[#items + 1] = { id = "info:dir", title = "Directory", subtitle = p.dir, icon = "folder" }
@@ -188,6 +203,8 @@ function M.show_plugin_detail(p)
   }
   if choice == "log" then
     M.show_plugin_log(p.name)
+  elseif choice == "self-update" then
+    M.show_started("Plugins: Update clutch.rex", Job.start("self-update"))
   elseif choice and titles[choice] then
     M.show_started(titles[choice] .. " " .. p.name, Job.start(choice, { plugin = p.name }))
   end
@@ -427,6 +444,13 @@ function M.show_verify(res)
       icon = "checkmark.shield",
     }
   end
+  for _, item in ipairs(res.skipped or {}) do
+    lines[#lines + 1] = {
+      title = "[SKIPPED] " .. item.name,
+      subtitle = item.reason,
+      icon = "minus.circle",
+    }
+  end
   if #lines == 0 then
     lines[1] = { title = "No remote plugins to verify", icon = "checkmark.circle" }
   end
@@ -495,6 +519,7 @@ function M.show_home()
     { id = "install", title = "Install", subtitle = "Clone missing plugins", icon = "arrow.down.circle" },
     { id = "update", title = "Update", subtitle = "Fetch and update installed plugins", icon = "arrow.up.circle" },
     { id = "check", title = "Check for Updates", subtitle = "Fetch remotes without modifying working trees", icon = "magnifyingglass" },
+    { id = "self-update", title = "Update clutch.rex", subtitle = "Update the plugin manager itself", icon = "arrow.up.circle" },
     { id = "clean", title = "Clean", subtitle = "Remove unused plugins from " .. st.root, icon = "trash" },
     { id = "restore", title = "Restore", subtitle = "Checkout exact commits from clutch-lock.json", icon = "lock" },
     { id = "build", title = "Build", subtitle = "Run plugin build hooks", icon = "hammer" },
@@ -510,6 +535,7 @@ function M.show_home()
     install = "Plugins: Install",
     update = "Plugins: Update",
     check = "Plugins: Check for Updates",
+    ["self-update"] = "Plugins: Update clutch.rex",
     clean = "Plugins: Clean",
     restore = "Plugins: Restore",
     build = "Plugins: Build",

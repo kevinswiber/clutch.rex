@@ -2,6 +2,7 @@ local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
 local Lock = require("clutch.manage.lock")
+local Me = require("clutch.manage.me")
 local Oplock = require("clutch.manage.oplock")
 local Process = require("clutch.core.process")
 local Runner = require("clutch.manage.runner")
@@ -318,6 +319,96 @@ local function install_unlocked(opts)
   return summary
 end
 
+--- Check out `plugin`'s update target after a successful fetch, and record the result.
+---@param plugin table
+---@param summary table
+---@param force? boolean
+local function apply_update(plugin, summary, force)
+  local before = Git.info(plugin.dir) or {}
+  local target, terr = Git.resolve_target(plugin)
+  if not target then
+    summary.failed[#summary.failed + 1] = {
+      name = plugin.name,
+      error = terr or "Could not resolve update target",
+    }
+  elseif before.commit and target.commit and before.commit == target.commit then
+    summary.up_to_date[#summary.up_to_date + 1] = plugin.name
+  else
+    local sig_ok, sig_err = true, nil
+    if should_verify_signature(plugin) then
+      sig_ok, sig_err = Git.verify_signature(plugin.dir, target.tag or target.commit, target.tag ~= nil)
+    end
+    if not sig_ok then
+      summary.failed[#summary.failed + 1] = {
+        name = plugin.name,
+        error = "Signature verification failed (refusing update): " .. tostring(sig_err),
+      }
+    else
+      local cok, cerr = Git.checkout(plugin, target, { force = force })
+      if not cok then
+        summary.failed[#summary.failed + 1] = {
+          name = plugin.name,
+          error = cerr or "Checkout failed",
+        }
+      else
+        local after = Git.info(plugin.dir) or {}
+        local build_ok = true
+        if plugin.build then
+          local bok, berr = M.build_plugin(plugin)
+          if bok then
+            summary.built[#summary.built + 1] = plugin.name
+          else
+            summary.failed[#summary.failed + 1] = {
+              name = plugin.name,
+              error = berr,
+            }
+            build_ok = false
+          end
+        end
+        if build_ok then
+          summary.updated[#summary.updated + 1] = {
+            name = plugin.name,
+            from = before.short_commit or before.commit,
+            to = after.short_commit or after.commit,
+            branch = after.branch,
+            tag = after.tag,
+            subject = after.subject,
+          }
+        end
+      end
+    end
+  end
+end
+
+--- Update clutch.rex's own checkout in place, when that is safe (see `Me.manageable`).
+---@param me table
+---@param summary table
+local function update_me(me, summary)
+  local ok, reason = Me.manageable(me)
+  if not ok then
+    Me.skip(summary, reason)
+    return
+  end
+  if me.pin then
+    summary.pinned[#summary.pinned + 1] = me.name
+    return
+  end
+  -- Load every module now: after the checkout, a `require` would read the new code.
+  Me.preload()
+  local _, oerr = Git.sync_origin(me)
+  if oerr then
+    summary.failed[#summary.failed + 1] = { name = me.name, error = oerr }
+    return
+  end
+  local fok, ferr = Git.fetch(me)
+  if not fok then
+    summary.failed[#summary.failed + 1] = { name = me.name, error = ferr or "Fetch failed" }
+    return
+  end
+  -- Never forced: manageable() already refused a checkout with local changes.
+  apply_update(me, summary, false)
+end
+
 --- Update installed remote plugins (skipping pinned and local plugins).
 ---@param opts? {plugins?: string[]|string, lockfile?: boolean, force?: boolean}
 ---@return {updated: table[], up_to_date: string[], pinned: string[], skipped: string[], failed: table[], built: string[]}
@@ -336,6 +427,7 @@ local function update_unlocked(opts)
 
   local jobs = {}
   local candidates = {}
+  local me = Me.selected(opts)
 
   for _, plugin in ipairs(select_plugins(opts)) do
     if plugin._.is_local or plugin.virtual or not plugin._.installed or not Git.is_repo(plugin.dir) then
@@ -369,61 +461,13 @@ local function update_unlocked(opts)
         error = r and r.error or "Fetch failed",
       }
     else
-      local before = Git.info(plugin.dir) or {}
-      local target, terr = Git.resolve_target(plugin)
-      if not target then
-        summary.failed[#summary.failed + 1] = {
-          name = plugin.name,
-          error = terr or "Could not resolve update target",
-        }
-      elseif before.commit and target.commit and before.commit == target.commit then
-        summary.up_to_date[#summary.up_to_date + 1] = plugin.name
-      else
-        local sig_ok, sig_err = true, nil
-        if should_verify_signature(plugin) then
-          sig_ok, sig_err = Git.verify_signature(plugin.dir, target.tag or target.commit, target.tag ~= nil)
-        end
-        if not sig_ok then
-          summary.failed[#summary.failed + 1] = {
-            name = plugin.name,
-            error = "Signature verification failed (refusing update): " .. tostring(sig_err),
-          }
-        else
-          local cok, cerr = Git.checkout(plugin, target, { force = opts.force })
-          if not cok then
-            summary.failed[#summary.failed + 1] = {
-              name = plugin.name,
-              error = cerr or "Checkout failed",
-            }
-          else
-            local after = Git.info(plugin.dir) or {}
-            local build_ok = true
-            if plugin.build then
-              local bok, berr = M.build_plugin(plugin)
-              if bok then
-                summary.built[#summary.built + 1] = plugin.name
-              else
-                summary.failed[#summary.failed + 1] = {
-                  name = plugin.name,
-                  error = berr,
-                }
-                build_ok = false
-              end
-            end
-            if build_ok then
-              summary.updated[#summary.updated + 1] = {
-                name = plugin.name,
-                from = before.short_commit or before.commit,
-                to = after.short_commit or after.commit,
-                branch = after.branch,
-                tag = after.tag,
-                subject = after.subject,
-              }
-            end
-          end
-        end
-      end
+      apply_update(plugin, summary, opts.force)
     end
+  end
+
+  -- clutch.rex last, in place: it is running, so it can't be staged and moved like a plugin.
+  if me then
+    update_me(me, summary)
   end
 
   Spec.update_state()
@@ -494,7 +538,22 @@ local function restore_unlocked(opts)
   M.install({ plugins = opts.plugins, lockfile = false })
   Spec.update_state()
 
-  for _, plugin in ipairs(select_plugins(opts)) do
+  local plugins = select_plugins(opts)
+  -- clutch.rex last, in place, and only when it may change itself.
+  local me = Me.selected(opts)
+  if me then
+    local entry = lock[me.name]
+    local ok, reason = Me.manageable(me)
+    if not entry or not entry.commit then
+      Me.skip(summary, "the lockfile has no entry for " .. me.name)
+    elseif not ok then
+      Me.skip(summary, reason)
+    else
+      plugins[#plugins + 1] = me
+    end
+  end
+
+  for _, plugin in ipairs(plugins) do
     local entry = lock[plugin.name]
     if plugin._.is_local or plugin.virtual or not plugin._.installed or not entry or not entry.commit then
       summary.skipped[#summary.skipped + 1] = plugin.name
@@ -514,7 +573,11 @@ local function restore_unlocked(opts)
             error = "Locked commit not found: " .. entry.commit,
           }
         else
-          local cok, cerr = Git.checkout(plugin, { kind = "commit", ref = sha, commit = sha }, { force = opts.force })
+          if plugin._.me then
+            Me.preload()
+          end
+          local force = opts.force and not plugin._.me
+          local cok, cerr = Git.checkout(plugin, { kind = "commit", ref = sha, commit = sha }, { force = force })
           if not cok then
             summary.failed[#summary.failed + 1] = {
               name = plugin.name,
@@ -548,11 +611,23 @@ function M.check(opts)
   opts = opts or {}
   Spec.update_state()
 
-  local summary = { updates = {}, up_to_date = {}, pinned = {}, failed = {} }
+  local summary = { updates = {}, up_to_date = {}, pinned = {}, skipped = {}, failed = {} }
   local jobs = {}
   local candidates = {}
+  local plugins = select_plugins(opts)
 
-  for _, plugin in ipairs(select_plugins(opts)) do
+  -- clutch.rex is checked like any plugin, but only when it may update itself.
+  local me = Me.selected(opts)
+  if me then
+    local ok, reason = Me.manageable(me)
+    if not ok then
+      Me.skip(summary, reason)
+    else
+      plugins[#plugins + 1] = me
+    end
+  end
+
+  for _, plugin in ipairs(plugins) do
     if not plugin._.is_local and not plugin.virtual and plugin._.installed and Git.is_repo(plugin.dir) then
       if plugin.pin then
         summary.pinned[#summary.pinned + 1] = plugin.name
@@ -702,6 +777,10 @@ function M.log(opts)
       out[plugin.name] = Git.log(plugin.dir, extra)
     end
   end
+  local me = Me.selected(opts)
+  if me and me.dir and Git.is_repo(me.dir) then
+    out[me.name] = Git.log(me.dir, extra)
+  end
   return out
 end
 
@@ -741,6 +820,37 @@ function M.status()
     }
   end
 
+  -- clutch.rex itself: always loaded, never lazy; `managed` says whether it updates itself.
+  local me = Me.get()
+  if me then
+    local git_info = Git.is_repo(me.dir) and Git.info(me.dir) or nil
+    local managed, reason = Me.manageable(me)
+    local lock_entry = Lock.get(me)
+    plugins[#plugins + 1] = {
+      name = me.name,
+      dir = me.dir,
+      url = me.url,
+      installed = me._.installed == true,
+      loaded = true,
+      lazy = false,
+      local_plugin = false,
+      dev = false,
+      virtual = false,
+      pin = me.pin == true,
+      cond = true,
+      me = true,
+      managed = managed,
+      skip_reason = reason,
+      branch = git_info and git_info.branch or me.branch,
+      commit = git_info and git_info.short_commit or nil,
+      full_commit = git_info and git_info.commit or nil,
+      tag = git_info and git_info.tag or nil,
+      dirty = git_info and git_info.dirty or false,
+      locked_commit = lock_entry and lock_entry.commit and lock_entry.commit:sub(1, 7) or nil,
+      dependencies = {},
+    }
+  end
+
   local disabled = Util.tbl_keys(Config.disabled or {})
   table.sort(disabled)
 
@@ -769,8 +879,22 @@ function M.verify(opts)
   local lock = Lock.load()
   local verified = {}
   local issues = {}
+  local skipped = {}
 
-  for _, plugin in ipairs(select_plugins(opts)) do
+  -- clutch.rex is verified like a plugin when it lives in the plugin root. A development
+  -- checkout elsewhere is yours to manage, so it is listed as skipped instead.
+  local plugins = select_plugins(opts)
+  local me = Me.selected(opts)
+  if me then
+    local ok, reason = Me.in_place(me)
+    if ok then
+      plugins[#plugins + 1] = me
+    else
+      skipped[#skipped + 1] = { name = me.name, reason = reason }
+    end
+  end
+
+  for _, plugin in ipairs(plugins) do
     if not plugin._.is_local and not plugin.virtual then
       local plugin_issues = {}
       local ok_url, uerr = Git.validate_url(plugin.url)
@@ -830,6 +954,7 @@ function M.verify(opts)
     ok = #issues == 0,
     verified = verified,
     issues = issues,
+    skipped = skipped,
   }
 end
 
@@ -900,6 +1025,28 @@ function M.health()
         record(
           "info",
           plugin.name,
+          "HEAD (" .. info.short_commit .. ") differs from lockfile (" .. locked.commit:sub(1, 7) .. ")"
+        )
+      end
+    end
+  end
+
+  local me = Me.get()
+  if me then
+    local ok, reason, kind = Me.manageable(me)
+    if not ok then
+      record(kind == "dirty" and "warn" or "info", me.name, "does not update itself: " .. tostring(reason))
+    else
+      local info = Git.info(me.dir)
+      local origin = Git.get_origin(me.dir)
+      if me.url and origin and origin ~= me.url then
+        record("info", me.name, "origin (" .. origin .. ") differs from " .. me.url .. "; the next update switches it")
+      end
+      local locked = lock[me.name]
+      if locked and info and info.commit and locked.commit ~= info.commit then
+        record(
+          "info",
+          me.name,
           "HEAD (" .. info.short_commit .. ") differs from lockfile (" .. locked.commit:sub(1, 7) .. ")"
         )
       end

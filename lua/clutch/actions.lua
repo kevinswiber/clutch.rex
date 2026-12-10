@@ -99,6 +99,18 @@ function M.register()
   })
 
   long_action({
+    name = "clutch_self_update",
+    cmd = "self-update",
+    title = "Plugins: Update clutch.rex",
+    description = "Update clutch.rex itself and reload the config (runs in the background).",
+    keywords = "plugins clutch update upgrade self clutch.rex",
+    args = { reload = "boolean?" },
+    script_args = function(args)
+      return { reload = args.reload }
+    end,
+  })
+
+  long_action({
     name = "clutch_sync",
     cmd = "sync",
     title = "Plugins: Sync",

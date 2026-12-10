@@ -1,6 +1,7 @@
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
+local Me = require("clutch.manage.me")
 local Util = require("clutch.core.util")
 
 ---@class ClutchManageLock
@@ -48,11 +49,12 @@ end
 function M.update()
   M.load()
 
-  -- Preserve disabled and ignored optional plugin entries; drop removed plugins.
+  -- Preserve disabled and ignored optional plugin entries; drop removed plugins. clutch.rex's
+  -- own entry stays too: a development checkout (see below) keeps the one from the bootstrap copy.
   for name in pairs(M.lock) do
     local is_disabled = Config.disabled and Config.disabled[name] ~= nil
     local is_ignored = Config.spec and Config.spec.ignore_installed and Config.spec.ignore_installed[name] ~= nil
-    if not is_disabled and not is_ignored then
+    if not is_disabled and not is_ignored and name ~= Me.NAME then
       M.lock[name] = nil
     end
   end
@@ -69,6 +71,20 @@ function M.update()
           url = Git.get_origin(plugin.dir) or plugin.url,
         }
       end
+    end
+  end
+
+  -- clutch.rex records its own commit when it lives in the plugin root, like lazy.nvim does.
+  local me = Me.get()
+  if me and Me.in_place(me) then
+    local info = Git.info(me.dir)
+    if info and info.commit then
+      has_managed = true
+      M.lock[me.name] = {
+        branch = info.branch or Git.get_branch(me),
+        commit = info.commit,
+        url = Git.get_origin(me.dir) or me.url,
+      }
     end
   end
 

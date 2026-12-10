@@ -2,7 +2,8 @@
 --
 --   rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=sync
 --
--- Commands: sync, install, update, clean, restore, build, check, status, verify, health.
+-- Commands: sync, install, update, self-update, clean, restore, build, check, status, verify,
+-- health.
 -- Run it without arguments for the options. The **Plugins:** actions in Rex start this same
 -- script in the background for their long operations. See lua/clutch/script.lua.
 
