@@ -543,7 +543,7 @@ the plugin stays at its old commit.
 
 ## 20. A config reload with errors fails the run
 
-**Status:** Active (2026-12-10) · 3705a45
+**Status:** Revisited (2026-12-10), see 25 · 3705a45
 
 **Goal:** A background run reports whether its config reload worked, not only that it asked.
 
@@ -554,13 +554,20 @@ had been passing against a config that couldn't `require("clutch")`.
 
 **Decision:** A diagnostic with severity `error` fails the reload; other severities are warnings.
 A failed reload makes the script exit 1 and sets `ok = false`, `reloaded = false`, and
-`reload_error` in `jobs/last.json`, which **Plugins: Last Background Run** shows. The status file
-is rewritten after the reload only while its `id` is still this run's, since the reload can start
-another background run that takes the file over.
+`reload_error` in the run's status, which **Plugins: Last Background Run** shows.
+
+Revisited 2026-12-10 (external review): the status file was rewritten after the reload only "while
+its `id` is still this run's", but the check and the write were separate steps, and a newer run
+started by the reload could publish between them and then be overwritten by the older outcome.
+An interrupted reload also left a record that said the run had finished successfully. Each run
+now has its own status file, and a reload in flight is recorded as pending; see 25. A reply to
+`server.config_reload` without `generation` (the server always sends it, with `diagnostics`) no
+longer counts as a successful reload: it doesn't say whether the config loaded. Before, a missing
+reply body was treated as success.
 
 **Trade-offs:** A config error unrelated to plugins (say, a typo elsewhere in `init.lua`) now fails
-the run that triggered the reload. If the reload starts another run, this run's reload outcome is
-only in its own output and log.
+the run that triggered the reload. If the reload starts another run, **Plugins: Last Background
+Run** shows the newer run; the older run's reload outcome is in its own status file and log.
 
 **Revisit if:** Rex gives scripts a way to tell plugin-caused diagnostics from others, or a
 notification call to report reload failures directly.
@@ -641,3 +648,47 @@ checked (an ABA problem), and putting a wrongly moved lock back can't be made at
 **Revisit if:** Rex's Lua gains `flock` or an atomic no-replace rename, or an operation step
 legitimately runs longer than the stale threshold without a heartbeat (a long build: add a
 heartbeat around it or a build timeout).
+
+## 25. Each background run has its own status file
+
+**Status:** Active (2026-12-10)
+
+**Goal:** **Plugins: Last Background Run** shows the latest run, and each run's reload outcome is
+recorded without a race, even when the reload starts the next run.
+
+**What we had:** One file, `jobs/last.json`, held the status of whichever run wrote last. Job.start
+wrote "started" after launching the run, the run rewrote it as it went, and after its config reload
+it rewrote it again only "if the file's `id` is still ours", a read and a write with a gap between
+them. The review reproduced a newer run publishing in that gap and being overwritten. A run killed
+during the reload call left a record saying it finished successfully.
+
+**Options considered:**
+- Make the check and the write atomic. Not possible with files alone (no compare-and-swap).
+- **Per-run status files, plus a pointer to the latest run.**
+
+**Decision:**
+- Each run's status lives in `jobs/runs/<id>.json`, written only by that run (and by Job.start just
+  before it launches the run). `jobs/last.json` is now only a pointer, `{"id": "<id>"}`, written
+  once when a run starts. Job.start picks the id, writes the run's "started" status and the
+  pointer *before* launching it, and passes `job=<id>` to `bin/clutch.lua`; a run started by hand
+  makes up its own id and publishes itself. A newer run therefore always publishes after an older
+  one started, and no run ever writes another run's file.
+- Before reloading, a run records `state = "reloading"`; it becomes `finished` with the outcome once
+  the reload call returns. Last Background Run shows a reloading run as "reload pending" and, if it
+  stays that way, says the run was probably interrupted. It no longer reports such a run as a
+  finished success.
+- A run that fails to start, or whose config can't be loaded, records that as a failed run.
+- Job.start and hand-started runs prune `jobs/runs/` to the newest 20 files (by the time at the
+  start of the id), never removing the latest run's.
+- An old-format `last.json` (a full status, from an earlier version) is still shown as is.
+
+**Trade-offs:**
+- If two runs start in the same instant, the pointer names whichever published last, which may
+  not be the one that started last. Both still have their own complete records.
+- A run started by hand while a background run is going takes over Last Background Run, as before.
+- A run killed during its reload shows "reload pending" until the next run; we can't tell a slow
+  reload from a dead process without a heartbeat.
+- Pruning by count keeps 20 records however old.
+
+**Revisit if:** Users want a history view of past runs, or Rex adds a notification call for
+scripts.

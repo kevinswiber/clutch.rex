@@ -48,15 +48,46 @@ function M.log_path(cmd)
   return Util.join(M.dir(), cmd .. ".log")
 end
 
+--- Background runs keep their status in their own file, `jobs/runs/<id>.json`, which only that
+--- run (and `start`, before the run exists) writes. `jobs/last.json` only names the latest run:
+--- `{"id": "<id>"}`, written once when a run starts. So a run that finishes late (its config
+--- reload can start the next run) never overwrites a newer run's status. See docs/decisions.md
+--- (20 and 25).
 ---@return string
 function M.status_path()
   return Util.join(M.dir(), "last.json")
 end
 
---- The status file of the most recent background run, if any.
+--- How many run status files to keep.
+M.KEEP_RUNS = 20
+
+---@return string
+function M.runs_dir()
+  return Util.join(M.dir(), "runs")
+end
+
+--- Whether `id` can name a run (it becomes part of a file name).
+---@param id any
+---@return boolean
+function M.valid_id(id)
+  return type(id) == "string" and #id <= 64 and id:match("^[%w%-]+$") ~= nil
+end
+
+---@return string
+function M.new_id()
+  return ("%d-%d"):format(os.time(), math.random(100000, 999999))
+end
+
+---@param id string
+---@return string
+function M.run_path(id)
+  return Util.join(M.runs_dir(), id .. ".json")
+end
+
+---@param path string
 ---@return table?
-function M.last()
-  local content = Fs.read_file(M.status_path())
+local function read_json(path)
+  local content = Fs.read_file(path)
   if not content or content == "" then
     return nil
   end
@@ -65,6 +96,83 @@ function M.last()
     return data
   end
   return nil
+end
+
+--- The status of run `id`, if recorded.
+---@param id string
+---@return table?
+function M.run(id)
+  if not M.valid_id(id) then
+    return nil
+  end
+  return read_json(M.run_path(id))
+end
+
+--- Write run `id`'s status. Only run `id` itself (or `start`, before it exists) calls this.
+---@param id string
+---@param data table
+---@return boolean ok
+function M.write_run(id, data)
+  data.id = id
+  return (Fs.write_file(M.run_path(id), Util.json_encode(data) .. "\n"))
+end
+
+--- Make run `id` the latest one, which **Plugins: Last Background Run** shows.
+---@param id string
+function M.publish(id)
+  Fs.write_file(M.status_path(), Util.json_encode({ id = id }) .. "\n")
+end
+
+--- The status of the most recent background run, if any.
+---@return table?
+function M.last()
+  local data = read_json(M.status_path())
+  if not data then
+    return nil
+  end
+  if data.state ~= nil then
+    -- Written by an older version: the status itself.
+    return data
+  end
+  return M.run(data.id)
+end
+
+--- Remove all but the newest `KEEP_RUNS` run status files, never the latest run's or `keep`'s.
+--- Ids start with the time the run started, so they sort by age.
+---@param keep? string
+function M.prune_runs(keep)
+  local files = Fs.list_files(M.runs_dir(), "*.json")
+  if #files <= M.KEEP_RUNS then
+    return
+  end
+  local pointer = read_json(M.status_path())
+  local protect = { [tostring(keep)] = true, [tostring(pointer and pointer.id)] = true }
+  local runs = {}
+  for _, path in ipairs(files) do
+    local id = Util.basename(path):gsub("%.json$", "")
+    runs[#runs + 1] = { path = path, id = id, time = tonumber(id:match("^(%d+)")) or 0 }
+  end
+  table.sort(runs, function(a, b)
+    if a.time ~= b.time then
+      return a.time > b.time
+    end
+    return a.id > b.id
+  end)
+  local kept = 0
+  for _, r in ipairs(runs) do
+    if protect[r.id] then
+      kept = kept + 1
+    end
+  end
+  for _, r in ipairs(runs) do
+    if not protect[r.id] then
+      if kept < M.KEEP_RUNS then
+        kept = kept + 1
+      else
+        os.remove(r.path)
+      end
+    end
+  end
 end
 
 --- The end of a background run's log (at most `max` bytes, default 64 KiB).
@@ -81,25 +189,6 @@ function M.read_log(path, max)
     content = content:sub(-max)
   end
   return content
-end
-
----@param data table
-function M.write_status(data)
-  Fs.write_file(M.status_path(), Util.json_encode(data) .. "\n")
-end
-
---- Rewrite the status file with `data`, but only while it still belongs to the run `id`: a
---- run started since (e.g. by the config reload) owns it now.
----@param id string
----@param data table
----@return boolean written
-function M.update_status(id, data)
-  local last = M.last()
-  if not last or last.id ~= id then
-    return false
-  end
-  M.write_status(data)
-  return true
 end
 
 --- The address of the Rex server running this Lua, so the background run talks to it and not
@@ -206,6 +295,18 @@ function M.start(cmd, args, opts)
 
   local log = M.log_path(cmd)
   Fs.mkdir_p(M.dir())
+  -- Record and publish the run before it exists, so its own status writes always come later.
+  local id = M.new_id()
+  local started_at = os.time()
+  M.write_run(id, { cmd = cmd, state = "started", started_at = started_at, log = log })
+  M.publish(id)
+  M.prune_runs(id)
+  local script_args = { job = id }
+  for k, v in pairs(args or {}) do
+    if k ~= "job" then
+      script_args[k] = v
+    end
+  end
   local argv = {
     "/bin/sh",
     "-c",
@@ -213,7 +314,7 @@ function M.start(cmd, args, opts)
     "sh",
     log,
   }
-  for _, a in ipairs(M.script_argv(cli, cmd, args, server_address(opts.at_load))) do
+  for _, a in ipairs(M.script_argv(cli, cmd, script_args, server_address(opts.at_load))) do
     argv[#argv + 1] = a
   end
   local handle, err = Process.start(argv, {
@@ -221,10 +322,19 @@ function M.start(cmd, args, opts)
     env = { REX_CLUTCH_NO_INSTALL = "1", CLUTCH_JOB_LOG = log },
   })
   if not handle then
-    return { started = false, cmd = cmd, log = log, error = err or "Failed to start " .. M.script_path() }
+    local msg = err or ("Failed to start " .. M.script_path())
+    M.write_run(id, {
+      cmd = cmd,
+      state = "finished",
+      ok = false,
+      started_at = started_at,
+      finished_at = os.time(),
+      log = log,
+      summary = "  failed     could not start the background run: " .. tostring(msg),
+    })
+    return { started = false, cmd = cmd, log = log, error = msg }
   end
-  M.write_status({ cmd = cmd, state = "started", started_at = os.time(), log = log })
-  return { started = true, cmd = cmd, log = log }
+  return { started = true, cmd = cmd, log = log, id = id }
 end
 
 ---@return string[]
