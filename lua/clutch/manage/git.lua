@@ -690,6 +690,10 @@ function M.discard_changes(dir, commit)
     return Util.trim(res.stdout), nil
   end
 
+  -- What was staged, kept as the second parent of the saved commit (as `git stash` does), so a
+  -- file staged one way and edited another way keeps both versions. An index git can't write
+  -- as a tree (one with unmerged entries) has no staged state to keep.
+  local staged = run({ "write-tree" })
   -- Unstage files HEAD doesn't track (staged as new, or intent-to-add), so that below they are
   -- untracked and git protects them like any other untracked file.
   -- (`--ita-visible-in-index` lists `git add -N` entries, which a plain `diff --cached` hides.)
@@ -727,16 +731,24 @@ function M.discard_changes(dir, commit)
   if not tree then
     return fail(err)
   end
+  local commit_args = { "commit-tree", "--no-gpg-sign", "-p", head }
+  if staged then
+    local index_commit = run({
+      "commit-tree",
+      "--no-gpg-sign",
+      "-p",
+      head,
+      "-m",
+      "clutch.rex: staged changes discarded by force",
+      staged,
+    }, DISCARD_IDENTITY)
+    if index_commit then
+      Util.list_extend(commit_args, { "-p", index_commit })
+    end
+  end
+  Util.list_extend(commit_args, { "-m", "clutch.rex: local changes discarded by force", tree })
   local saved
-  saved, err = run({
-    "commit-tree",
-    "--no-gpg-sign",
-    "-p",
-    head,
-    "-m",
-    "clutch.rex: local changes discarded by force",
-    tree,
-  }, DISCARD_IDENTITY)
+  saved, err = run(commit_args, DISCARD_IDENTITY)
   if not saved then
     return fail(err)
   end
