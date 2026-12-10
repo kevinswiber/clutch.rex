@@ -41,13 +41,10 @@ Notes for anyone, human or agent, changing clutch.rex itself. To use clutch.rex,
 ## Tests
 
 ```sh
-rex config check tests/clutch_spec.lua   # inside Rex's runtime
-rex config check tests/git_spec.lua
-luajit tests/clutch_spec.lua && luajit tests/git_spec.lua
-lua5.4 tests/clutch_spec.lua && lua5.4 tests/git_spec.lua
+for t in tests/*_spec.lua; do rex config check "$t"; luajit "$t"; lua5.4 "$t"; done
 ```
 
-Tests build local git repos with `file://` URLs in a temp directory and never touch `~/.local/share/rex`. Add a test with each behavior change, and run all three runtimes before committing.
+`tests/bootstrap_spec.lua` runs the README's bootstrap block end to end, so changing that block or the install path can break it. Fixture git goes through `tests/helpers/git.lua`, which isolates git from your own config. Tests build local `file://` repos in a temp directory and never touch `~/.local/share/rex`. Add a test with each behavior change, and run all three runtimes before committing.
 
 ## Conventions
 
