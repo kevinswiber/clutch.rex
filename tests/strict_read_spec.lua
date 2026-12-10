@@ -14,6 +14,9 @@ local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."
 package.path = root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;" .. package.path
 package.path = root_dir .. "/tests/?.lua;" .. package.path
 
+-- The coroutine library before anything here calls setup().
+local coroutine_before = { resume = coroutine.resume, wrap = coroutine.wrap, create = coroutine.create }
+
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Util = require("clutch.core.util")
@@ -34,6 +37,39 @@ T.test("during the config load, a module read compares HEAD and starts no git pr
   end)
   T.assert_eq(#calls, 0, "git calls for a read inside the config chunk: " .. Util.inspect(calls))
 
+  -- setup() leaves the coroutine library alone.
+  T.assert_true(coroutine.resume == coroutine_before.resume, "coroutine.resume replaced")
+  T.assert_true(coroutine.wrap == coroutine_before.wrap, "coroutine.wrap replaced")
+  T.assert_true(coroutine.create == coroutine_before.create, "coroutine.create replaced")
+
+  -- A coroutine run during the config load has its own stack, so its reads get the per-file
+  -- check: a clean module loads (with git), an edited one is refused.
+  load()
+  local extra = Util.join(dir, "lua", main, "extra.lua")
+  local inside, vok, v
+  calls = T.git_calls(function()
+    coroutine.wrap(function()
+      inside = require("clutch.core.loader").in_config_load()
+      vok, v = pcall(function()
+        return require(main .. ".extra").v
+      end)
+    end)()
+  end)
+  T.assert_eq(inside, false, "a coroutine doesn't count as the config load")
+  T.assert_true(vok, tostring(v))
+  T.assert_eq(v, 1)
+  T.assert_eq(table.concat(calls, " "), "ls-tree cat-file", Util.inspect(calls))
+  load()
+  Fs.write_file(extra, "_G.__cfgload_ran = true\nreturn { v = 2 }\n")
+  local cok, cerr
+  coroutine.wrap(function()
+    cok, cerr = pcall(require, main .. ".extra")
+  end)()
+  T.assert_true(not cok, "an edited module read from a coroutine must not load")
+  T.assert_true(tostring(cerr):find("strict_lockfile", 1, true), tostring(cerr))
+  T.assert_eq(_G.__cfgload_ran, nil)
+  TestGit.run(dir, { "checkout", "-q", "--", "." })
+
   -- HEAD moved after the plugin loaded: refused without a git process.
   load()
   Fs.write_file(Util.join(dir, "lua", main, "extra.lua"), "_G.__cfgload_ran = true\nreturn { v = 3 }\n")
@@ -42,40 +78,6 @@ T.test("during the config load, a module read compares HEAD and starts no git pr
   T.assert_true(not ok, "a module from a moved HEAD must not load")
   T.assert_true(tostring(err):find("strict_lockfile", 1, true), tostring(err))
   T.assert_eq(_G.__cfgload_ran, nil)
-end)
-
-T.test("a coroutine counts as the config load only while the config load resumes it", function()
-  local Loader = require("clutch.core.loader")
-  Loader.record_config_chunk()
-  T.assert_true(Loader._config_chunk ~= nil, "this file's main chunk is the config")
-  T.assert_eq(Loader.in_config_load(), true)
-  local seen = {}
-  coroutine.wrap(function()
-    seen[#seen + 1] = Loader.in_config_load()
-    -- One coroutine resumed from another that the config load resumed.
-    local inner = coroutine.create(function()
-      seen[#seen + 1] = Loader.in_config_load()
-    end)
-    coroutine.resume(inner)
-  end)()
-  T.assert_eq(table.concat({ tostring(seen[1]), tostring(seen[2]) }, " "), "true true")
-
-  -- Created during the config load, resumed during it and again after it.
-  local co = coroutine.create(function()
-    coroutine.yield(Loader.in_config_load())
-    return Loader.in_config_load()
-  end)
-  local _, during = coroutine.resume(co)
-  T.assert_eq(during, true)
-  local ok, rok, after = T.at_runtime(coroutine.resume, co)
-  T.assert_true(ok and rok, tostring(rok))
-  T.assert_eq(after, false, "a coroutine resumed after the config load is not part of it")
-
-  -- coroutine.wrap still reports errors with their position.
-  local wok, werr = pcall(coroutine.wrap(function()
-    error("boom")
-  end))
-  T.assert_true(not wok and tostring(werr):find("boom", 1, true), tostring(werr))
 end)
 
 -- Module reads after the config load ---------------------------------------------------------

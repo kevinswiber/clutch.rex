@@ -1093,16 +1093,21 @@ warning to the `rex config check` report. `bin/clutch.lua` runs under `rex do`, 
 get the per-file check. Outside Rex (the tests under LuaJIT and Lua 5.4) the outermost file counts
 as the config.
 
-For coroutines: when it records a chunk, `M.startup` replaces `coroutine.resume` and
-`coroutine.wrap` (once) with versions that mark a coroutine for the length of a resume made from
-inside the config load (by the stack walk, or from a coroutine itself marked). `in_config_load()`
-is true when the chunk is on the stack or the running coroutine is marked. A coroutine created
-during the config load and resumed later from a callback isn't marked then. There is no "config
-load ended" signal to clear a flag with, and marking each resume needs none. (On a scratch server,
-Rex can't resume such a coroutine after the load anyway: it fails with "context canceled".) The
-tests run reads "after the config load" in a coroutine resumed with Lua's own
-`coroutine.wrap` (`M._raw_coroutine`), which the loader can't see, under all three runtimes; tests
-that only need "after the config load" run as `rex do` scripts.
+A coroutine has its own stack, so a read from a coroutine that the config load runs counts as after
+the config load and gets the per-file check: more git inside the five seconds, never less
+checking. Considered and rejected: replacing `coroutine.resume` and `coroutine.wrap` with versions
+that mark a coroutine while code in the config load resumes it (briefly implemented, then
+removed). It changes those functions for every plugin and for the user's own config in that Lua
+state (error re-raising, Lua 5.4's closing of a failed coroutine), a plugin manager rewriting a
+standard library table looks alarming in a security review, and all it buys is speed in a rare
+case: a strict plugin's module first read from a coroutine during the config load. clutch.rex
+assigns to no field of `coroutine` or any other library table, and a test checks that `setup()`
+leaves `coroutine.resume`, `coroutine.wrap`, and `coroutine.create` as they were. No signal that
+doesn't touch shared state was found: Rex gives a config load and a later action the same `rex`
+fields (checked on a scratch server), and a coroutine doesn't know what resumed it. (Rex also
+can't resume a coroutine made during the config load after the load ends: it fails with "context
+canceled".) The tests run reads "after the config load" in a coroutine under all three runtimes;
+tests that only need "after the config load" run as `rex do` scripts.
 
 **Measured (inside Rex, macOS):** reading HEAD from files about 0.08 ms; the stack walk about
 0.008 ms at a depth of 25 frames. Full check on a 30-file plugin: about 23 ms before and after
@@ -1111,8 +1116,7 @@ about 24 ms before, 49 ms after (the `.lua` scan walks untracked and ignored dir
 `git ls-files` per file: about 10 to 12 ms. With the locked bytes instead (third review), ten
 modules read after the config load from a small plugin: about 13.4 ms each including the one
 `git ls-tree`, against 12.1 ms each with `git ls-files`; `git cat-file blob` alone is about
-12.5 ms; `git ls-tree -r` on a 2,000-file commit about 15 ms plus under 1 ms to parse it. The
-hooked `coroutine.resume`: about 0.0015 ms per resume against 0.0001 ms unhooked.
+12.5 ms; `git ls-tree -r` on a 2,000-file commit about 15 ms plus under 1 ms to parse it.
 
 **Trade-offs:** During the config load (at most five seconds), an edit to a tracked file that
 leaves HEAD alone, or a new untracked or ignored module, made after a plugin's full check is not
@@ -1135,16 +1139,14 @@ plus those. Telling a config load from a script rests on `rex.args`, which Rex d
 a signal; if a config load ever gets it, reads there get the per-file check (slower, not less
 safe). A callback that runs a file with `dofile()` while its own Lua frames sit below it doesn't
 record that file; but a callback whose outermost Lua frame is a file chunk (Rex calling a file
-directly) would count as a config load until it returns. Replacing `coroutine.resume` and
-`coroutine.wrap` changes them for all code in that Lua state: `coroutine.wrap` is rebuilt on
-`coroutine.create`, so an error from a wrapped coroutine is raised again at level 2 rather than by
-Lua's own wrapper (same message and position in Lua 5.1; Lua 5.4 also closes the coroutine, which
-this doesn't). Code that kept the old functions (`local resume = coroutine.resume` before
-`setup()`) bypasses the marking, so its coroutines count as after the config load.
+directly) would count as a config load until it returns. A strict plugin's module first read from
+a coroutine during the config load (the config, a plugin's `config`, or `setup()` itself run in
+one) costs the per-file git processes, about 12 ms each, against the five-second limit; a plugin
+that lazy-loads many modules that way could make the load noticeably slower.
 
 **Revisit if:** Rex exposes file metadata (mtime) to Lua, which would let the working tree check be
 cached until something changes; Rex adds a "config loaded" event or a way to tell callback context
-from config load (which would replace both the stack walk and the coroutine hooks); `rex do`
+from config load (which would replace the stack walk and cover coroutines); `rex do`
 scripts stop getting `rex.args`; or users report the per-module cost after startup.
 
 ## 25. The operation lock is an OS file lock held by a helper process

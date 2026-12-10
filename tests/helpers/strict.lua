@@ -13,7 +13,6 @@
 
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
-local Loader = require("clutch.core.loader")
 local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
 local TestGit = require("helpers.git")
@@ -78,12 +77,11 @@ function M.new(label)
   end
 
   --- `pcall(fn, ...)` the way Rex runs a callback after the config load: not from the config's
-  --- main chunk. It runs in a coroutine resumed with Lua's own `coroutine.wrap`, which the loader
-  --- doesn't see, so the loader can't tell that the config chunk resumed it.
+  --- main chunk. It runs in a coroutine, which has its own stack.
   function T.at_runtime(fn, ...)
     local args = { n = select("#", ...), ... }
     local res
-    Loader._raw_coroutine.wrap(function()
+    coroutine.wrap(function()
       res = { n = 0 }
       local function keep(...)
         res = { n = select("#", ...), ... }
