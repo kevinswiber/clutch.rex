@@ -304,6 +304,9 @@ function M.package_loader(modname)
       and not M._loading[plugin.name]
     then
       local file = M.find_mod_file(plugin.dir, modname)
+      if file and M.held_back_now(plugin) then
+        return "\n\t[clutch] not loading `" .. plugin.name .. "`: " .. plugin._.held_back
+      end
       if file then
         -- The same integrity check as `M.load`: require() must not run what loading refuses.
         -- Then the module itself, like every module read after it.
@@ -535,7 +538,7 @@ function M.load(plugins, reason, opts)
         Util.log("warn", "Plugin `" .. plugin.name .. "` is not installed (run `clutch_install` or `clutch_sync`).")
       elseif plugin._.cond == false and not (opts and opts.force) then
         -- skipped by cond
-      elseif plugin._.held_back then
+      elseif M.held_back_now(plugin) then
         -- its build hasn't run for this checkout, or its submodules aren't set up; `M.startup`
         -- warned about it
       else
@@ -635,6 +638,27 @@ function M.hold_back_unbuilt()
     Util.log("warn", ("Not loading `%s`: %s. %s."):format(plugin.name, plugin._.held_back, fix))
   end
   return held
+end
+
+--- Whether `plugin` is held back: since the config load (`M.hold_back_unbuilt`), or because a run
+--- has since started changing its checkout (`Git.incomplete_reason`, a file read or two). Checked
+--- on every activation, so a lazy plugin doesn't load from a checkout that changed under us.
+---@param plugin table
+---@return boolean
+function M.held_back_now(plugin)
+  if plugin._.held_back then
+    return true
+  end
+  if not plugin._.installed or not plugin.dir or require("clutch.manage.builds").exempt(plugin) then
+    return false
+  end
+  local reason = require("clutch.manage.git").incomplete_reason(plugin)
+  if not reason then
+    return false
+  end
+  plugin._.held_back = reason
+  Util.log("warn", ("Not loading `%s`: %s."):format(plugin.name, reason))
+  return true
 end
 
 --- Run startup sequence: init hooks -> lazy triggers -> eager plugins in priority order.

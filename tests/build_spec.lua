@@ -222,4 +222,24 @@ T.test("a build whose result can't be saved is reported as failed", function()
   T.assert_true(res.failed[1].error:find("build record", 1, true), res.failed[1].error)
 end)
 
+T.test("a build record that can't be saved isn't saved by a later write either", function()
+  local Builds = require("clutch.manage.builds")
+  local opts = T.options(Util.join(T.tmp, "rs"))
+  T.load({}, opts, {})
+  local plugin = { name = "rs", build = "true" }
+  T.assert_true(Builds.pending(plugin, string.rep("a", 40)))
+  local save = Builds.save
+  Builds.save = function()
+    return false, "injected failure"
+  end
+  local ok, saved = pcall(Builds.record, plugin, string.rep("a", 40), true)
+  Builds.save = save
+  T.assert_true(ok, tostring(saved))
+  T.assert_eq(saved, false)
+  T.assert_eq(Builds.get("rs").pending, true, "the pending record is back in memory")
+  -- A later write in the same run saves the pending record, not the lost success.
+  T.assert_true(Builds.pending({ name = "other", build = "true" }, string.rep("b", 40)))
+  T.assert_eq(T.records(opts).rs.pending, true, Util.inspect(T.records(opts)))
+end)
+
 T.finish()

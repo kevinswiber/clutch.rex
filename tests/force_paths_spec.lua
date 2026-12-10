@@ -107,6 +107,7 @@ T.test("a forced update blocked by an untracked file keeps tracked edits", funct
   T.assert_eq(Fs.read_file(Util.join(dir, "added.txt")), "my copy\n")
   T.assert_eq(Fs.read_file(file), "return 'edit'\n", "tracked edit kept")
   T.assert_eq(Git.head_commit(dir), before)
+  T.assert_eq(Git.incomplete_reason(Config.plugins.ut), nil, "not held back: nothing changed")
 end)
 
 T.test("a forced update discards tracked edits, keeps unrelated untracked files, and saves the edits", function()
@@ -127,6 +128,19 @@ T.test("a forced update discards tracked edits, keeps unrelated untracked files,
   local saved = TestGit.run(dir, { "show", Git.DISCARDED_REF .. ":lua/ok/init.lua" })
   T.assert_eq(saved, "return 'edit'")
   T.assert_true(not Fs.exists(Util.join(dir, ".git", "clutch-discard")), "private git dir removed")
+end)
+
+T.test("the discard ref keeps both the staged and the unstaged version of a file", function()
+  local repo, dir, file = installed("both")
+  local target = repo.commit("lua/both/extra.lua", "return 1\n")
+  Fs.write_file(file, "return 'staged'\n")
+  TestGit.run(dir, { "add", "lua/both/init.lua" })
+  Fs.write_file(file, "return 'unstaged'\n")
+  local res = clutch.update({ force = true })
+  T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
+  T.assert_eq(Git.head_commit(dir), target)
+  T.assert_eq(TestGit.run(dir, { "show", Git.DISCARDED_REF .. ":lua/both/init.lua" }), "return 'unstaged'")
+  T.assert_eq(TestGit.run(dir, { "show", Git.DISCARDED_REF .. "^2:lua/both/init.lua" }), "return 'staged'")
 end)
 
 T.finish()

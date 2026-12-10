@@ -363,7 +363,9 @@ function formatters.status(lines, res)
       or (not p.installed and "not installed")
       or (p.virtual and "virtual")
       or (p.lazy and "lazy" or "installed")
-    if p.submodules_incomplete then
+    if p.discard_incomplete then
+      state = state .. (p.held_back and ", not loaded" or "") .. ", forced update unfinished (run it again with force=true)"
+    elseif p.submodules_incomplete then
       state = state .. (p.held_back and ", not loaded" or "") .. ", submodules not set up (run cmd=update or cmd=restore)"
     elseif p.needs_build then
       state = state .. (p.held_back and ", not loaded" or "") .. ", needs build: " .. p.needs_build

@@ -141,4 +141,67 @@ T.test("the mark is on disk before the checkout moves HEAD, and an unwritable ma
   Fs.rm_rf(mark)
 end)
 
+T.test("a lazy plugin marked after the config load doesn't load on require()", function()
+  local repo = T.make_repo("lz", "lz")
+  local opts = T.options(Util.join(T.tmp, "lz"))
+  local spec = { { url = repo.url, name = "lz", lazy = true, opts = {} } }
+  T.load(spec, opts, { "lz" })
+  T.assert_eq(#clutch.install().failed, 0)
+  T.load(spec, opts, { "lz" })
+  T.assert_eq(Config.plugins.lz._.held_back, nil)
+  -- A run starts changing the checkout after the config loaded.
+  Fs.write_file(Util.join(Config.plugins.lz.dir, ".git", Git.SUBMODULE_MARK), "x\n")
+  local ok = pcall(require, "lz")
+  T.assert_true(not ok, "require() checks the mark on disk")
+  T.assert_true(not _G.__lz, "not loaded")
+  T.assert_eq(Config.plugins.lz._.held_back, Git.SUBMODULES_INCOMPLETE)
+end)
+
+--- A plugin with a build, installed and built, whose checkout is marked at the same commit.
+local function marked_with_build(name)
+  local repo = T.make_repo(name, name)
+  local opts = T.options(Util.join(T.tmp, name))
+  local spec = { { url = repo.url, name = name, opts = {}, build = "echo built >> built.txt" } }
+  T.load(spec, opts, { name })
+  T.assert_eq(#clutch.install().failed, 0)
+  T.assert_eq(T.records(opts)[name].ok, true)
+  local mark = Util.join(Config.plugins[name].dir, ".git", Git.SUBMODULE_MARK)
+  Fs.write_file(mark, "x\n")
+  return spec, opts, mark
+end
+
+T.test("finishing the submodules records the rebuild before removing the mark", function()
+  local spec, opts, mark = marked_with_build("pw")
+  local Builds = require("clutch.manage.builds")
+  local pending = Builds.pending
+  Builds.pending = function()
+    return false, "injected failure"
+  end
+  local ok, res = pcall(clutch.restore)
+  Builds.pending = pending
+  T.assert_true(ok, tostring(res))
+  T.assert_eq(#res.failed, 1, Util.inspect(res))
+  T.assert_true(Fs.fast_file_exists(mark), "mark kept: the rebuild isn't recorded")
+  T.load(spec, opts, { "pw" })
+  T.assert_true(Config.plugins.pw._.held_back ~= nil, "still held back")
+  T.assert_true(not _G.__pw, "not loaded")
+end)
+
+T.test("a mark that can't be removed fails the run", function()
+  local _, _, mark = marked_with_build("rm")
+  local remove = os.remove
+  os.remove = function(path)
+    if path == mark then
+      return nil, "injected failure"
+    end
+    return remove(path)
+  end
+  local ok, res = pcall(clutch.restore)
+  os.remove = remove
+  T.assert_true(ok, tostring(res))
+  T.assert_eq(#res.failed, 1, Util.inspect(res))
+  T.assert_true(res.failed[1].error:find("injected failure", 1, true), res.failed[1].error)
+  T.assert_true(Fs.fast_file_exists(mark))
+end)
+
 T.finish()

@@ -412,7 +412,15 @@ local function finish_submodules(plugin, summary)
   if not Git.submodules_incomplete(plugin) then
     return nil
   end
-  local ok, err = Git.update_submodules(plugin)
+  local ok, err = true, nil
+  if plugin.build and not Builds.exempt(plugin) then
+    -- The build must run once the mark is gone: record that first, so an older success record
+    -- for this commit can't let the plugin load if this run stops in between.
+    ok, err = Builds.pending(plugin, Git.head_commit(plugin.dir))
+  end
+  if ok then
+    ok, err = Git.update_submodules(plugin)
+  end
   if not ok then
     summary.failed[#summary.failed + 1] = { name = plugin.name, error = err or "git submodule update failed" }
     return false
@@ -446,7 +454,7 @@ local function apply_update(plugin, summary, force)
     return fail(terr or "Could not resolve update target")
   end
   local same = before.commit and target.commit and before.commit == target.commit
-  local discard = force and before.dirty
+  local discard = force and (before.dirty or Git.discard_pending(plugin.dir) ~= nil)
   local incomplete = Git.submodules_incomplete(plugin)
   if same and not discard and not incomplete then
     summary.up_to_date[#summary.up_to_date + 1] = plugin.name
@@ -813,7 +821,7 @@ local function restore_plugin(plugin, entry, summary, force)
   end
   local info = Git.info(plugin.dir) or {}
   local same = info.commit == entry.commit
-  local discard = force and info.dirty
+  local discard = force and (info.dirty or Git.discard_pending(plugin.dir) ~= nil)
   local incomplete = Git.submodules_incomplete(plugin)
   if same and not discard and not incomplete then
     summary.unchanged[#summary.unchanged + 1] = plugin.name
@@ -1227,8 +1235,11 @@ function M.status()
       -- loading when the config last loaded.
       needs_build = needs_build,
       held_back = plugin._.held_back ~= nil,
-      -- The checkout's submodules aren't set up (see `Git.submodules_incomplete`).
-      submodules_incomplete = plugin._.installed and Git.submodules_incomplete(plugin) or nil,
+      -- The checkout's submodules aren't set up, or a forced discard didn't finish (see
+      -- `Git.incomplete_reason`).
+      submodules_incomplete = plugin._.installed and Git.incomplete_reason(plugin) == Git.SUBMODULES_INCOMPLETE
+        or nil,
+      discard_incomplete = plugin._.installed and Git.incomplete_reason(plugin) == Git.DISCARD_INCOMPLETE or nil,
       build = plugin.build and build_rec and {
         commit = build_rec.commit and build_rec.commit:sub(1, 7) or nil,
         ok = build_rec.ok ~= false,
@@ -1441,8 +1452,11 @@ function M.health()
       if info and info.dirty then
         record("warn", plugin.name, "working tree has uncommitted changes")
       end
-      if Git.submodules_incomplete(plugin) then
-        record("warn", plugin.name, Git.SUBMODULES_INCOMPLETE .. " (not loaded; run clutch_update or clutch_restore)")
+      local incomplete = Git.incomplete_reason(plugin)
+      if incomplete == Git.DISCARD_INCOMPLETE then
+        record("warn", plugin.name, incomplete .. " (not loaded)")
+      elseif incomplete then
+        record("warn", plugin.name, incomplete .. " (not loaded; run clutch_update or clutch_restore)")
       end
       local origin = Git.get_origin(plugin.dir)
       if plugin.url and origin and origin ~= plugin.url then

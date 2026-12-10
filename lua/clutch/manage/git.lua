@@ -628,6 +628,83 @@ local function exec_error(res, err, what)
   return what .. " failed"
 end
 
+--- Name of the file in `.git` that records a forced discard that hasn't finished: written before
+--- `discard_changes` changes any file, removed once HEAD, the index, and the files agree again.
+--- While it is there the plugin is held back (`M.submodules_incomplete`).
+M.DISCARD_RECORD = "clutch-discard-record"
+
+--- Why a plugin with an unfinished forced discard is held back.
+M.DISCARD_INCOMPLETE = "a forced update or restore didn't finish, so its files may be half changed"
+  .. " (run it again with force=true)"
+
+---@param dir string
+---@return string
+local function discard_record(dir)
+  return Util.join(dir, ".git", M.DISCARD_RECORD)
+end
+
+--- The commits an unfinished forced discard in `dir` was putting the files at, or nil when there
+--- is none. Reads one file, so the config load can use it.
+---@param dir string
+---@return string[]?
+function M.discard_pending(dir)
+  local data = Fs.read_file(discard_record(dir))
+  if not data then
+    return nil
+  end
+  local targets = {}
+  for sha in data:gmatch("target (%x+)") do
+    targets[#targets + 1] = sha
+  end
+  return targets
+end
+
+--- Remove the file at `path`; succeeds when it is already gone.
+---@param path string
+---@return boolean ok
+---@return string? err
+local function remove_file(path)
+  local ok, err = os.remove(path)
+  if ok or not Fs.fast_file_exists(path) then
+    return true, nil
+  end
+  return false, "Could not remove " .. path .. ": " .. tostring(err)
+end
+
+--- Forget the unfinished forced discard in `dir` (see `M.DISCARD_RECORD`), once HEAD, the index,
+--- and the files agree.
+---@param dir string
+---@return boolean ok
+---@return string? err
+function M.finish_discard(dir)
+  return remove_file(discard_record(dir))
+end
+
+--- Take the repo's index lock (`.git/index.lock`) as git does: create it, failing when it is
+--- there already. The new file is a hard link to an empty file of ours, since `ln` refuses an
+--- existing name and plain Lua can't open a file exclusively.
+---@param gitdir string
+---@param private string
+---@return boolean ok
+---@return string? err
+local function lock_index(gitdir, private)
+  local lock = Util.join(gitdir, "index.lock")
+  local claim = Util.join(private, "index.claim")
+  local ok, err = Fs.write_file(claim, "")
+  if not ok then
+    return false, "Can't discard local changes: " .. tostring(err)
+  end
+  local res = Process.exec({ "/bin/ln", claim, lock }, { timeout = 5 })
+  os.remove(claim)
+  if not res or not res.ok then
+    return false,
+      ("Can't discard local changes: %s exists, so another git process is using the repository or one stopped without removing it (nothing changed; if no git process is running, remove the file and retry)"):format(
+        lock
+      )
+  end
+  return true, nil
+end
+
 --- Discard uncommitted changes to tracked files, staged or not, and put the working tree at
 --- `commit` (HEAD by default). HEAD itself doesn't move: the caller's checkout does that next
 --- and finds nothing left to change. Untracked and ignored files, and files staged as new
@@ -640,13 +717,29 @@ end
 --- in `.git` that shares the repo's objects and refs through `commondir`, as a linked worktree
 --- does. Its index starts as a copy of the repo's and its HEAD is a commit of the tracked
 --- changes, so a normal `checkout --no-overwrite-ignore` from there to `commit` is the discard.
---- Only when that succeeds does its index replace the repo's. The commit of the changes is kept
---- in `M.DISCARDED_REF`.
+--- The commit of the changes is kept in `M.DISCARDED_REF`, with what was staged as its second
+--- parent.
+---
+--- It is a transaction around the repo's index. The index lock (`.git/index.lock`) is taken
+--- before the index is copied and held until the new index is renamed into place through it,
+--- so a running git command (or a lock one left behind) stops this before any file changes,
+--- and no git command changes the index in between. `M.DISCARD_RECORD` is written before the
+--- files change and stays when anything after that fails, holding the plugin back. The next
+--- forced run finishes the job: files an interrupted checkout already wrote for a recorded
+--- target are tracked again if (and only if) they have exactly the content that target has, so
+--- git can replace them; anything else is still protected. A checkout git refuses changes
+--- nothing, and then the record is removed (unless an earlier run left it).
+---
+--- With `keep_record`, the record stays after success too: the caller's checkout moves HEAD
+--- next and calls `M.finish_discard` when it has.
 ---@param dir string
 ---@param commit? string the commit the caller checks out next; defaults to HEAD
+---@param opts? {keep_record?: boolean}
 ---@return boolean ok
 ---@return string? err
-function M.discard_changes(dir, commit)
+---@return boolean? changed true when files may have changed (also on failure)
+function M.discard_changes(dir, commit, opts)
+  opts = opts or {}
   local gitdir = Util.join(dir, ".git")
   if not Fs.fast_file_exists(Util.join(gitdir, "HEAD")) then
     return false, "Can't discard local changes: " .. gitdir .. " is not a git directory"
@@ -656,29 +749,43 @@ function M.discard_changes(dir, commit)
   if not head or not target then
     return false, "Can't discard local changes: could not resolve " .. (head and tostring(commit) or "HEAD")
   end
+  local pending = M.discard_pending(dir)
 
   local private = Util.join(gitdir, M.DISCARD_DIR)
+  local lock = Util.join(gitdir, "index.lock")
   Fs.rm_rf(private)
   local ok, err = Fs.mkdir_p(private)
   if not ok then
     return false, "Can't discard local changes: " .. tostring(err)
   end
+  local locked, changed = false, false
   local function fail(msg)
+    if locked then
+      os.remove(lock)
+    end
     Fs.rm_rf(private)
-    return false, msg
+    return false, msg, changed or nil
   end
+  local function fs_fail(e)
+    return fail("Can't discard local changes: " .. tostring(e))
+  end
+  for _, item in ipairs({ { "commondir", "..\n" }, { "HEAD", head .. "\n" } }) do
+    ok, err = Fs.write_file(Util.join(private, item[1]), item[2])
+    if not ok then
+      return fs_fail(err)
+    end
+  end
+  ok, err = lock_index(gitdir, private)
+  if not ok then
+    return fail(err)
+  end
+  locked = true
   local private_index = Util.join(private, "index")
-  local files = {
-    { "commondir", "..\n" },
-    { "index", Fs.read_file(Util.join(gitdir, "index")) },
-    { "HEAD", head .. "\n" },
-  }
-  for _, item in ipairs(files) do
-    if item[2] then
-      ok, err = Fs.write_file(Util.join(private, item[1]), item[2])
-      if not ok then
-        return fail("Can't discard local changes: " .. tostring(err))
-      end
+  local index = Fs.read_file(Util.join(gitdir, "index"))
+  if index then
+    ok, err = Fs.write_file(private_index, index)
+    if not ok then
+      return fs_fail(err)
     end
   end
   local env = { GIT_DIR = private, GIT_WORK_TREE = dir, GIT_INDEX_FILE = private_index }
@@ -690,6 +797,45 @@ function M.discard_changes(dir, commit)
     return Util.trim(res.stdout), nil
   end
 
+  --- Files at paths `to` adds to `from` (regular files only) that hold exactly the content `to`
+  --- has there.
+  local function matching_files(from, to)
+    local raw, rerr = list_z(dir, { "diff-tree", "-r", "-z", "--no-renames", "--diff-filter=A", from, to }, env)
+    if not raw then
+      return nil, rerr
+    end
+    local paths, blobs = {}, {}
+    for i = 1, #raw - 1, 2 do
+      local mode, blob = raw[i]:match("^:%d+ (%d+) %x+ (%x+) A$")
+      local path = raw[i + 1]
+      if (mode == "100644" or mode == "100755") and Fs.fast_file_exists(Util.join(dir, path)) then
+        paths[#paths + 1] = path
+        blobs[#blobs + 1] = blob
+      end
+    end
+    if #paths == 0 then
+      return paths, nil
+    end
+    local args = { "hash-object", "--" }
+    Util.list_extend(args, paths)
+    local out, herr = run(args)
+    if not out then
+      return nil, herr
+    end
+    local same, i = {}, 0
+    for line in (out .. "\n"):gmatch("([^\n]*)\n") do
+      i = i + 1
+      if line ~= "" and line == blobs[i] then
+        same[#same + 1] = paths[i]
+      end
+    end
+    return same, nil
+  end
+
+  -- What was staged, kept as the second parent of the saved commit (as `git stash` does), so a
+  -- file staged one way and edited another way keeps both versions. An index git can't write
+  -- as a tree (one with unmerged entries) has no staged state to keep.
+  local staged = run({ "write-tree" })
   -- Unstage files HEAD doesn't track (staged as new, or intent-to-add), so that below they are
   -- untracked and git protects them like any other untracked file.
   -- (`--ita-visible-in-index` lists `git add -N` entries, which a plain `diff --cached` hides.)
@@ -722,27 +868,51 @@ function M.discard_changes(dir, commit)
   if not out then
     return fail(err)
   end
+  -- Take back what an unfinished run already put in place (see above).
+  for _, t in ipairs(pending or {}) do
+    local own
+    own, err = matching_files(head, t)
+    if not own then
+      return fail(err)
+    end
+    if #own > 0 then
+      local args = { "update-index", "--add", "--" }
+      Util.list_extend(args, own)
+      out, err = run(args)
+      if not out then
+        return fail(err)
+      end
+    end
+  end
   local tree
   tree, err = run({ "write-tree" })
   if not tree then
     return fail(err)
   end
+  local commit_args = { "commit-tree", "--no-gpg-sign", "-p", head }
+  if staged then
+    local index_commit = run({
+      "commit-tree",
+      "--no-gpg-sign",
+      "-p",
+      head,
+      "-m",
+      "clutch.rex: staged changes discarded by force",
+      staged,
+    }, DISCARD_IDENTITY)
+    if index_commit then
+      Util.list_extend(commit_args, { "-p", index_commit })
+    end
+  end
+  Util.list_extend(commit_args, { "-m", "clutch.rex: local changes discarded by force", tree })
   local saved
-  saved, err = run({
-    "commit-tree",
-    "--no-gpg-sign",
-    "-p",
-    head,
-    "-m",
-    "clutch.rex: local changes discarded by force",
-    tree,
-  }, DISCARD_IDENTITY)
+  saved, err = run(commit_args, DISCARD_IDENTITY)
   if not saved then
     return fail(err)
   end
   ok, err = Fs.write_file(Util.join(private, "HEAD"), saved .. "\n")
   if not ok then
-    return fail("Can't discard local changes: " .. tostring(err))
+    return fs_fail(err)
   end
   local res, rerr = M.exec(
     { "update-ref", "--create-reflog", "-m", "clutch.rex: discard", M.DISCARDED_REF, saved },
@@ -751,16 +921,59 @@ function M.discard_changes(dir, commit)
   if not res or not res.ok then
     return fail(exec_error(res, rerr, "git update-ref"))
   end
+
+  -- From here files may change: record the target first, keeping what an earlier run recorded.
+  local lines = {}
+  local listed = false
+  for _, t in ipairs(pending or {}) do
+    lines[#lines + 1] = "target " .. t
+    listed = listed or t == target
+  end
+  if not listed then
+    lines[#lines + 1] = "target " .. target
+  end
+  lines[#lines + 1] = "saved " .. saved
+  ok, err = Fs.write_file(discard_record(dir), table.concat(lines, "\n") .. "\n")
+  if not ok then
+    return fs_fail(err)
+  end
   out, err = run({ "checkout", "--quiet", "--no-overwrite-ignore", "--no-recurse-submodules", "--detach", target })
   if not out then
+    -- Git checks everything before it writes a file, so a refusal changes nothing. Any other
+    -- failure may have changed tracked files, or written some of the target's new ones.
+    local same = run({ "diff", "--quiet", "--no-ext-diff", "--no-textconv", "--ignore-submodules" })
+    local written = matching_files(saved, target)
+    changed = same == nil or written == nil or #written > 0
+    if changed then
+      return fail(
+        "The checkout stopped partway ("
+          .. tostring(err)
+          .. "); the plugin is held back until a forced update or restore finishes it"
+      )
+    end
+    if not pending then
+      M.finish_discard(dir)
+    end
     return fail("Local files are in the way (nothing changed; move them and retry): " .. tostring(err))
   end
-  local rok, rename_err = os.rename(private_index, Util.join(gitdir, "index"))
+  changed = true
+  -- Publish the new index through the lock we hold, as git does.
+  local rok, rename_err = os.rename(private_index, lock)
+  if rok then
+    rok, rename_err = os.rename(lock, Util.join(gitdir, "index"))
+  end
   if not rok then
     return fail("Can't update " .. Util.join(gitdir, "index") .. ": " .. tostring(rename_err))
   end
+  locked = false
+  if not opts.keep_record then
+    ok, err = M.finish_discard(dir)
+    if not ok then
+      return fail(err)
+    end
+  end
   Fs.rm_rf(private)
-  return true, nil
+  return true, nil, true
 end
 
 --- Name of the file in `.git` that marks a checkout whose submodules aren't set up for HEAD.
@@ -779,14 +992,33 @@ local function submodule_mark(dir)
   return nil
 end
 
---- Whether a checkout may have moved HEAD without setting up the plugin's submodules for it:
---- it failed to set them up, or the run stopped before it got that far, and no later
---- `update_submodules` has finished the job. Reads one file, so the config load can use it.
+--- Why `plugin`'s checkout isn't complete, or nil when it is: a checkout may have moved HEAD
+--- without setting up the plugin's submodules for it (it failed to set them up, or the run
+--- stopped before it got that far, and no later `update_submodules` has finished the job), or a
+--- forced discard didn't finish (`M.DISCARD_RECORD`). Reads at most two files, so the config
+--- load can use it.
+---@param plugin table
+---@return string? reason
+function M.incomplete_reason(plugin)
+  local mark = plugin.dir and submodule_mark(plugin.dir)
+  if not mark then
+    return nil
+  end
+  if Fs.fast_file_exists(Util.join(plugin.dir, ".git", M.DISCARD_RECORD)) then
+    return M.DISCARD_INCOMPLETE
+  end
+  if Fs.fast_file_exists(mark) then
+    return M.SUBMODULES_INCOMPLETE
+  end
+  return nil
+end
+
+--- Whether `plugin` must be held back and not built because its checkout isn't complete (see
+--- `M.incomplete_reason`).
 ---@param plugin table
 ---@return boolean
 function M.submodules_incomplete(plugin)
-  local mark = plugin.dir and submodule_mark(plugin.dir)
-  return mark ~= nil and Fs.fast_file_exists(mark)
+  return M.incomplete_reason(plugin) ~= nil
 end
 
 --- Write the mark (see `M.submodules_incomplete`) unless it is there already.
@@ -833,7 +1065,7 @@ function M.checkout(plugin, target, opts)
   local discard = false
   if not opts.fresh then
     local info = M.info(dir)
-    if info and info.dirty then
+    if info and (info.dirty or (opts.force and M.discard_pending(dir))) then
       if not opts.force then
         return false, "Working tree has uncommitted changes (skipping checkout)"
       end
@@ -857,7 +1089,8 @@ function M.checkout(plugin, target, opts)
   end
 
   if discard then
-    local ok, err = M.discard_changes(dir, target.commit or target.ref)
+    -- Its record stays until HEAD has moved too, holding the plugin back if this run stops.
+    local ok, err = M.discard_changes(dir, target.commit or target.ref, { keep_record = true })
     if not ok then
       return refused(err)
     end
@@ -878,7 +1111,12 @@ function M.checkout(plugin, target, opts)
     return refused(err or (res and Util.trim(res.stderr)) or ("git checkout failed for " .. plugin.name))
   end
 
-  -- HEAD has moved: from here on a failure is reported with `moved`.
+  -- HEAD has moved: from here on a failure is reported with `moved`. HEAD, the index, and the
+  -- files agree, so an unfinished discard is done.
+  local fok, ferr = M.finish_discard(dir)
+  if not fok then
+    return false, ferr, true
+  end
   local sok, serr = M.update_submodules(plugin)
   if not sok then
     return false, serr, true
@@ -890,16 +1128,19 @@ end
 --- has any and `submodules` isn't false. The mark in `.git` (`M.SUBMODULE_MARK`) is written
 --- first, if it isn't there yet, and removed only when this succeeds, so an update or restore
 --- that finds HEAD already at its target still finishes the job. A mark that can't be written
---- fails this before anything runs.
+--- fails this before anything runs, and one that can't be removed fails it after.
 ---@param plugin table
 ---@return boolean ok
 ---@return string? err
 function M.update_submodules(plugin)
   local dir = plugin.dir
+  if M.discard_pending(dir) then
+    return false, "Not setting up submodules: " .. M.DISCARD_INCOMPLETE
+  end
   local mark = submodule_mark(dir)
   if plugin.submodules == false or not Fs.fast_file_exists(Util.join(dir, ".gitmodules")) then
     if mark then
-      os.remove(mark)
+      return remove_file(mark)
     end
     return true, nil
   end
@@ -914,7 +1155,8 @@ function M.update_submodules(plugin)
     return false, err or (res and Util.trim(res.stderr)) or "git submodule update failed"
   end
   if mark then
-    os.remove(mark)
+    -- A mark that stays holds the plugin back, so this hasn't finished until it is gone.
+    return remove_file(mark)
   end
   return true, nil
 end

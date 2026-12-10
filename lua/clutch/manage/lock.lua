@@ -12,8 +12,22 @@ local M = {}
 M.lock = {}
 M._loaded = false
 
+--- Stands for JSON `null` while the lockfile is read, so `"name": null` or `"branch": null`
+--- isn't taken for an absent key.
+local NULL = setmetatable({}, {
+  __tostring = function()
+    return "null"
+  end,
+})
+
+--- For each entry as read: the table put in `M.lock`, and the decoded value it came from (with
+--- `NULL`). An entry `check_entry` rejects is written back as it was read (see `M.update`).
+---@type table<string, {entry: table, value: any}>
+M._read = {}
+
 function M.reset()
   M.lock = {}
+  M._read = {}
   M._loaded = false
 end
 
@@ -23,19 +37,34 @@ function M.load()
     return M.lock
   end
   M.lock = {}
+  M._read = {}
   M._loaded = true
   local content = Fs.read_file(Config.options.lockfile)
   if content and Util.trim(content) ~= "" then
-    local decoded, err = Util.json_decode(content)
-    if type(decoded) == "table" then
+    local decoded, err = Util.json_decode(content, { null = NULL })
+    if type(decoded) == "table" and decoded ~= NULL then
       -- An entry that isn't an object becomes one with no commit, which every reader handles
-      -- and `check_entry` rejects, naming what it was.
-      for name, entry in pairs(decoded) do
-        if type(entry) ~= "table" then
-          decoded[name] = { invalid = type(entry) }
+      -- and `check_entry` rejects, naming what it was. A member that is `null` is dropped from
+      -- the entry, which remembers it in `null_field` for `check_entry` to reject.
+      for name, value in pairs(decoded) do
+        local entry
+        if value == NULL then
+          entry = { invalid = "null" }
+        elseif type(value) ~= "table" then
+          entry = { invalid = type(value) }
+        else
+          entry = {}
+          for k, v in pairs(value) do
+            if v == NULL then
+              entry.null_field = entry.null_field or k
+            else
+              entry[k] = v
+            end
+          end
         end
+        M.lock[name] = entry
+        M._read[name] = { entry = entry, value = value }
       end
-      M.lock = decoded
     else
       Util.log("warn", "Failed to parse lockfile " .. Config.options.lockfile .. ": " .. tostring(err))
     end
@@ -64,6 +93,9 @@ function M.check_entry(name, entry)
   end
   if type(entry) ~= "table" or entry.invalid then
     return bad("is not an object (it is a " .. tostring(type(entry) == "table" and entry.invalid or type(entry)) .. ")")
+  end
+  if entry.null_field then
+    return bad(("has a %s that is null"):format(tostring(entry.null_field)))
   end
   if not Git.is_full_sha(entry.commit) then
     return bad("has no full commit SHA: " .. tostring(entry.commit))
@@ -141,19 +173,26 @@ function M.update()
 
   local lines = { "{" }
   for i, name in ipairs(names) do
-    -- An unusable entry that is kept (see above) stays unusable: one that wasn't an object is
-    -- written with an empty commit, which `check_entry` rejects too.
+    -- An unusable entry that is kept (see above) is written back as it was read, so it stays
+    -- unusable until the user fixes it, rather than becoming a valid pin of something else.
     local entry = M.lock[name]
     local comma = i < #names and "," or ""
+    local read = M._read[name]
+    local raw = read and read.entry == entry and not M.check_entry(name, entry)
+      and Util.json_encode(read.value, { null = NULL })
     local url = type(entry.url) == "string" and string.format(', "url": %s', Util.json_encode(entry.url)) or ""
-    lines[#lines + 1] = string.format(
-      '  %s: { "branch": %s, "commit": %s%s }%s',
-      Util.json_encode(name),
-      Util.json_encode(type(entry.branch) == "string" and entry.branch or "main"),
-      Util.json_encode(type(entry.commit) == "string" and entry.commit or ""),
-      url,
-      comma
-    )
+    if raw then
+      lines[#lines + 1] = string.format("  %s: %s%s", Util.json_encode(name), raw, comma)
+    else
+      lines[#lines + 1] = string.format(
+        '  %s: { "branch": %s, "commit": %s%s }%s',
+        Util.json_encode(name),
+        Util.json_encode(type(entry.branch) == "string" and entry.branch or "main"),
+        Util.json_encode(type(entry.commit) == "string" and entry.commit or ""),
+        url,
+        comma
+      )
+    end
   end
   lines[#lines + 1] = "}\n"
 

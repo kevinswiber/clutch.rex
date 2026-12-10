@@ -169,6 +169,17 @@ for installed plugins and clutch.rex too. Only a missing entry is skipped. `Lock
 entry that isn't an object into one with no commit, so status, verify, health, and
 `strict_lockfile` read it without raising, and health reports it.
 
+Revisited a fourth time 2026-12-10 (external review): both JSON decoders (Rex's and ours) read a
+member whose value is `null` as an absent key, so `"name": null` lost the entry (restore then
+installed the remote tip with no failure) and `"branch": null` passed the check. And `Lock.update`
+rewrote an entry it kept but couldn't use in its normal shape, so a boolean `branch` became
+`"main"` and the next run accepted the pin. Now `Lock.load` decodes with our own decoder and a
+stand-in value for `null` (`Util.json_decode(s, { null = ... })`); an entry that is `null`
+counts as not an object, and a `null` member is remembered so `check_entry` rejects it. An
+entry `check_entry` rejects that `Lock.update` keeps is written back as it was read (same
+values, compact, keys sorted), never normalized. The lockfile is read by our Lua decoder rather
+than Rex's at config load too (only with `strict_lockfile`); it is small, so that costs little.
+
 **Trade-offs:** Restore compares commits only, so it accepts the locked commit from a fork the
 lockfile didn't name. A malformed entry blocks installing its plugin with `lockfile_install` on
 until it is fixed or removed, rather than falling back to the remote tip.
@@ -338,6 +349,12 @@ couldn't be saved was reported as built, while the next config load read the pen
 still on disk and held the plugin back. `Builds.record` now returns whether it saved, and
 `run_build` reports a failed save as a failed build ("The build succeeded, but could not save
 the build record ..."), so the run's result matches what the next load will do.
+
+Revisited a fourth time 2026-12-10 (external review): `Builds.record` changed the record in
+memory before saving, so after a failed save any later save in the same run (another plugin's
+build, `forget`, `adopt`) wrote the unsaved success after all. A failed save now puts the
+previous record (the pending one) back in memory. A pending record written by
+`finish_submodules` before it removes the submodule mark is covered by the same rule (see 21).
 
 **Trade-offs:**
 - A plugin that depends on a held-back plugin still loads without it (as with `cond = false`).
@@ -663,12 +680,50 @@ for earlier ones. We considered
 overwrites ignored files, and moving the real HEAD to the commit first would leave the plugin
 on it if the run died.
 
-**Trade-offs:** A forced discard runs about seven git commands per plugin with local changes.
-Submodule working trees aren't checked; `submodule update` protects their untracked files but
-not their ignored ones. A plugin whose `.git` is a file (a linked worktree) can't be forced. If
-the run dies after the private checkout but before the index is copied back, the plugin's files
-are at the target while its index and HEAD aren't; the changes are still in
-`refs/clutch/discarded` (or its reflog), and the next forced run finishes the job.
+Revisited a third time 2026-12-10 (external review): the private checkout ignored the repo's
+own index lock and wasn't a transaction. With a stale `.git/index.lock`, force rewrote the
+files and replaced the index anyway, the real checkout then failed, and the hold-back mark was
+removed. A failure at the index rename left the target's new files untracked, and the next
+forced run refused to overwrite them, so "the next forced run finishes the job" was false. The
+recovery ref also lost what was staged when it differed from the working tree. Now:
+- The real `.git/index.lock` is created first, exclusively, as git does (a hard link with `ln`,
+  which refuses an existing name; plain Lua can't open a file exclusively), and held until the
+  new index is renamed into place through it. A running git command, or a lock one left
+  behind, fails the plugin before anything changes, and the index can't change under us.
+- A record (`.git/clutch-discard-record`: the target commit, and the saved one) is written
+  before any file changes. It stays after any later failure, and while it is there the plugin
+  is held back like one with unfinished submodules, isn't built, and a forced update or
+  restore discards again even with a clean tree. It is removed only when HEAD, the index, and
+  the files agree: after the caller's checkout moves HEAD, or at the end of a same-commit
+  discard. A checkout git refuses writes nothing, so after a refusal the record is removed
+  again, unless `git diff` or the files at the target's new paths show the checkout got
+  partway.
+- The next forced run takes back what the interrupted one wrote: a file at a path a recorded
+  target adds that has exactly that target's content (`hash-object`) is tracked again before
+  the snapshot, so the checkout may replace it. A file with any other content is still
+  untracked, and git still protects it.
+- The saved commit has what was staged (a `write-tree` of the index before anything is
+  unstaged) as its second parent, as `git stash` does.
+
+We considered doing without the private directory now that git's lock is involved: save the
+edits with `git stash create`, then `read-tree -m -u` or `reset --keep` in the real repo, which
+take the lock themselves. `read-tree -u` overwrites ignored files (see above), and
+`reset --keep` and `reset --merge` keep local changes or refuse; none both discards tracked
+edits and refuses for untracked and ignored ones. We also considered rolling back
+instead of rolling forward on failure, but a rollback is one more checkout that can fail the
+same way; the record lets any later forced run finish from wherever the last one stopped.
+
+**Trade-offs:** A forced discard runs about ten git commands (plus `ln`) per plugin with local
+changes; a failed checkout runs three more to see whether anything changed. Submodule working
+trees aren't checked; `submodule update` protects their untracked files but not their ignored
+ones. A plugin whose `.git` is a file (a linked worktree) can't be forced. A run killed while
+holding the index lock leaves `.git/index.lock` behind, as a killed git command does; git and
+clutch.rex then refuse until it is removed. After an interrupted run, `refs/clutch/discarded`
+points at the second run's snapshot, which may hold half-updated files; the user's edits are
+in its reflog. Recovery adopts a file the user created after the crash only when it is
+identical to the target's, so nothing is lost, but a tracked file edited after the crash is
+discarded with the rest (it is in the snapshot). A plugin held back by an unfinished discard
+stays held back until a run with `force=true`.
 
 **Revisit if:** Users lose work to this, e.g. want edits stashed instead of discarded, or git
 grows a way to discard tracked changes that refuses to touch untracked files.
@@ -750,6 +805,20 @@ that step left no mark, and a mark that couldn't be written was ignored. Now:
   the plugin sets `submodules = false`, and removes it only when `submodule update` succeeds or
   there are no submodules, or when git refuses the checkout and the mark is the one it wrote.
   When the mark can't be written, the checkout doesn't happen and the plugin fails.
+
+Revisited again 2026-12-10 (external review): two gaps let a plugin load while marked. The
+loader read `plugin._.held_back` from the config load only, so a lazy plugin whose checkout a
+run started changing afterwards still loaded on `require()` or a trigger. And when a retry at
+the same commit set up the submodules, the mark was removed before the build was recorded as
+pending, so a failed pending write left the old success record in charge and the next config
+load admitted the plugin. Now:
+- Every activation (`Loader.load` and the `require` hook, once it finds a module in the plugin)
+  also reads the mark and the forced-discard record (`Loader.held_back_now`, at most a few file
+  opens, no process) and holds the plugin back from then on when either is there.
+- Before a retry removes the mark of a plugin with a `build`, it writes the pending build
+  record; when that fails, the mark stays and the plugin fails.
+- Removing the mark is part of success: when `os.remove` fails and the mark is still there,
+  `update_submodules` fails instead of reporting the plugin set up.
 
 **Trade-offs:** A plugin whose `.git` is a file (a linked worktree) gets no mark, so a retry
 there doesn't finish its submodules and the plugin isn't held back. A run that dies after
