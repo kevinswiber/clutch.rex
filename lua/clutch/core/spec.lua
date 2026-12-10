@@ -1140,7 +1140,7 @@ function M.update_state()
     if entry.name:sub(1, 1) == "." then
       -- clutch.rex's own bookkeeping (`.lock`, `.staging-*`); never a plugin, never cleaned here.
     elseif entry.type == "directory" or entry.type == "link" then
-      installed_dirs[entry.name] = entry.type
+      installed_dirs[entry.name] = entry.broken and "broken" or entry.type
     elseif entry.type == "file" and entry.name:sub(-8) == ".cloning" then
       cloning[entry.name:sub(1, -9)] = true
     end
@@ -1160,10 +1160,14 @@ function M.update_state()
       -- A symlink under the root points at a checkout clutch.rex doesn't manage: it is a local
       -- plugin like `dir`/`dev`, so update, restore, check, clean, the lockfile, and build
       -- tracking all leave it alone.
+      -- A dangling symlink is still the user's link: not installed, reported as broken, and
+      -- left alone like any other symlink (install won't replace it).
       local kind = installed_dirs[plugin.name]
-      plugin._.installed = kind ~= nil
-      plugin._.is_symlink = kind == "link"
-      plugin._.is_local = kind == "link"
+      local is_link = kind == "link" or kind == "broken"
+      plugin._.installed = kind ~= nil and kind ~= "broken"
+      plugin._.is_symlink = is_link
+      plugin._.is_local = is_link
+      plugin._.broken = kind == "broken" and ("symlink " .. plugin.dir .. " points to a missing target") or nil
       installed_dirs[plugin.name] = nil
     else
       plugin._.is_local = true
@@ -1202,8 +1206,8 @@ function M.update_state()
       _ = {
         kind = "clean",
         installed = true,
-        is_symlink = kind == "link",
-        is_local = kind == "link",
+        is_symlink = kind == "link" or kind == "broken",
+        is_local = kind == "link" or kind == "broken",
       },
     }
   end

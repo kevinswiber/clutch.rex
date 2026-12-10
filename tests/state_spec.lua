@@ -85,6 +85,33 @@ T.test("a symlinked plugin is a local checkout: update, restore, check, and the 
   T.assert_true(Fs.is_dir(Util.join(ext, ".git")), "external checkout intact")
 end)
 
+T.test("a dangling symlink in the plugin root is broken, not installed, and left alone", function()
+  local base = Util.join(T.tmp, "dangling")
+  local opts = T.options(base)
+  Fs.mkdir_p(opts.root)
+  local missing = Util.join(T.tmp, "dangling-target-missing")
+  local link = Util.join(opts.root, "gone")
+  local res = Process.exec({ "ln", "-s", missing, link }, { timeout = 5 })
+  T.assert_true(res and res.ok, "symlink")
+  T.load({ { url = "file://" .. Util.join(T.tmp, "nowhere"), name = "gone", opts = {} } }, opts, {})
+  local p = Config.plugins.gone
+  T.assert_eq(p._.installed, false, "a dangling symlink is not an installed plugin")
+  T.assert_true(p._.broken ~= nil, "it is reported as broken")
+  T.assert_eq(p._.is_local, true, "still the user's link: operations leave it alone")
+
+  local inst = clutch.install()
+  T.assert_eq(#inst.installed, 0, Util.inspect(inst))
+  local st
+  for _, item in ipairs(clutch.status().plugins) do
+    if item.name == "gone" then
+      st = item
+    end
+  end
+  T.assert_true(st and st.installed == false and st.broken ~= nil, Util.inspect(st))
+  T.assert_true(Fs.is_symlink(link), "link left in place")
+  T.assert_true(not Fs.exists(missing), "target not created")
+end)
+
 T.test("check resolves against the spec URL without changing origin", function()
   local repo = T.make_repo("chk", "chk")
   local base = Util.join(T.tmp, "check")

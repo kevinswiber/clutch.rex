@@ -479,6 +479,11 @@ as local (`is_local`), like `dir` and `dev`.**
 **Decision:** As in the last option. They load, but update, restore, check, origin sync, clean,
 the lockfile, verify, health's git checks, and build tracking skip them.
 
+A symlink whose target is missing is still the user's link: `Fs.list_dir` marks it `broken` (a
+second `find -L ... -type l`, run only when the plugin root has links), and `update_state`
+records it as local and not installed, with `_.broken` set, which status, the plugin picker, and
+health report. Install skips it, so the link is neither replaced nor followed.
+
 **Trade-offs:** A symlink can't be used to have clutch.rex manage a checkout stored elsewhere;
 use the plugin root (or `root`) for that.
 

@@ -41,6 +41,8 @@ local function plugin_subtitle(p)
   local parts = {}
   if p.error then
     parts[#parts + 1] = "ERROR"
+  elseif p.broken then
+    parts[#parts + 1] = "broken symlink"
   elseif not p.installed then
     parts[#parts + 1] = "not installed"
   elseif p.needs_build then
@@ -199,6 +201,14 @@ function M.show_plugin_detail(p)
       title = "Dependencies",
       subtitle = table.concat(p.dependencies, ", "),
       icon = "shippingbox",
+    }
+  end
+  if p.broken then
+    items[#items + 1] = {
+      id = "info:broken",
+      title = "Broken",
+      subtitle = p.broken,
+      icon = "exclamationmark.triangle",
     }
   end
   if p.error then
