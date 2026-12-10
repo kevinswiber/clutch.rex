@@ -41,6 +41,8 @@ function M.run_parallel(jobs, opts)
     local limit = math.min(total, index + concurrency - 1)
     for i = index, limit do
       local job = jobs[i]
+      -- Jobs change checkouts (clone, fetch, checkout): only while we hold the lock.
+      Oplock.ensure()
       if type(job.on_before) == "function" then
         job.on_before(job)
       end
@@ -71,8 +73,6 @@ function M.run_parallel(jobs, opts)
         err = res and Util.trim(res.stderr) ~= "" and Util.trim(res.stderr)
           or ("Command exited with code " .. tostring(res and res.code or -1))
       end
-      -- A long batch (a big sync) must not look like an abandoned lock to other processes.
-      Oplock.heartbeat()
       local elapsed = math.max(0, Util.now_ms() - item.start_ms)
       if type(job.on_after) == "function" then
         job.on_after(job, res, ok and nil or err)

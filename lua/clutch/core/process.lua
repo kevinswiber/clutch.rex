@@ -154,6 +154,136 @@ function M.start(argv, opts)
   }, nil
 end
 
+local popen_state = nil
+
+--- Whether `io.popen` is unavailable (Rex blocks it); checked once.
+---@return boolean
+local function popen_blocked()
+  if popen_state == nil then
+    local ok, f = pcall(io.popen, "true", "r")
+    if ok and f then
+      f:close()
+    end
+    popen_state = not (ok and f)
+  end
+  return popen_state
+end
+
+---@class ClutchProcessHolder
+---@field line string the first line the helper printed
+---@field running fun(): boolean? whether the helper still runs (nil when that can't be told cheaply)
+---@field close fun() close the helper's standard input and wait for it to exit
+
+--- Start a helper that keeps running until its standard input is closed (or the process that
+--- started it goes away), and wait for the first line it prints. Used for helpers that hold
+--- something for as long as they live, such as an OS file lock (see `clutch.manage.oplock`).
+---
+--- Inside Rex the helper is started with `rex.exec.start` (`stdin = true`); Rex stops it when
+--- the action, handler, or script that started it finishes. Outside Rex it is started with
+--- `io.popen(..., "w")`, its standard output sent to a FIFO this function reads; it sees end of
+--- file on standard input when this process exits. Never goes through `M._backend`.
+---@param argv string[]
+---@param timeout? number seconds to wait for the first line (default 10)
+---@return string? line the first line printed (without the newline), nil if none
+---@return ClutchProcessHolder? holder set only while the helper is still running
+---@return string? err why no line was read
+function M.hold(argv, timeout)
+  timeout = timeout or 10
+  if popen_blocked() then
+    if not (type(rex) == "table" and type(rex.exec) == "table" and type(rex.exec.start) == "function") then
+      return nil, nil, "Cannot start a helper process here (no io.popen, no rex.exec.start)"
+    end
+    local buf = ""
+    local h, err = rex.exec.start(argv, {
+      stdin = true,
+      stdout = function(data)
+        buf = buf .. tostring(data)
+      end,
+    })
+    if not h then
+      return nil, nil, err or ("Failed to start " .. tostring(argv[1]))
+    end
+    local deadline = os.time() + timeout
+    while true do
+      local nl = buf:find("\n", 1, true)
+      if nl then
+        local line = buf:sub(1, nl - 1)
+        if not h:running() then
+          h:wait(1)
+          return line, nil, nil
+        end
+        return line, {
+          line = line,
+          running = function()
+            return h:running()
+          end,
+          close = function()
+            h:close_stdin()
+            if not h:wait(5) then
+              h:kill("SIGKILL")
+              h:wait(1)
+            end
+          end,
+        }, nil
+      end
+      local res = h:wait(0.01)
+      if res then
+        local nl2 = buf:find("\n", 1, true)
+        if nl2 then
+          return buf:sub(1, nl2 - 1), nil, nil
+        end
+        return nil, nil, ("%s exited with code %s"):format(tostring(argv[1]), tostring(res.code))
+      end
+      if os.time() > deadline then
+        h:kill("SIGKILL")
+        return nil, nil, "Timed out waiting for " .. tostring(argv[1])
+      end
+    end
+  end
+
+  -- Outside Rex: a FIFO carries the helper's first line back.
+  local fifo = os.tmpname()
+  os.remove(fifo)
+  local mk = fallback_exec({ "/usr/bin/mkfifo", "-m", "600", fifo })
+  if not mk or not mk.ok then
+    return nil, nil, "Could not create a FIFO for " .. tostring(argv[1])
+  end
+  local parts = {}
+  for i = 1, #argv do
+    parts[i] = shell_quote(argv[i])
+  end
+  local p = io.popen("exec >" .. shell_quote(fifo) .. " 2>/dev/null; exec " .. table.concat(parts, " "), "w")
+  if not p then
+    os.remove(fifo)
+    return nil, nil, "Failed to start " .. tostring(argv[1])
+  end
+  -- Blocks until the shell above opens the FIFO for writing; reads end of file if the helper
+  -- exits without printing a line.
+  local r = io.open(fifo, "r")
+  os.remove(fifo)
+  local line = r and r:read("*l") or nil
+  if r then
+    r:close()
+  end
+  if not line then
+    p:close()
+    return nil, nil, tostring(argv[1]) .. " exited without output"
+  end
+  local closed = false
+  return line, {
+    line = line,
+    running = function()
+      return nil
+    end,
+    close = function()
+      if not closed then
+        closed = true
+        p:close()
+      end
+    end,
+  }, nil
+end
+
 --- Locate an executable binary, checking common macOS/Linux paths since the
 --- Rex server's PATH may not include Homebrew or user bin directories.
 ---@param name string

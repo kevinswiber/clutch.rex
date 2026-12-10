@@ -1,5 +1,5 @@
 -- bin/clutch.lua's config reload: reading `server.config_reload` diagnostics, recording the
--- outcome in the run's status file (jobs/runs/<id>.json, named by jobs/last.json), showing it in Last Background Run, and the exit status.
+-- outcome in the run's status file (jobs/runs/<id>/status.json, named by jobs/last.json), showing it in Last Background Run, and the exit status.
 --
 --   rex config check tests/script_reload_spec.lua
 --   luajit tests/script_reload_spec.lua
@@ -288,8 +288,7 @@ T.test("old run records are pruned, and the latest is kept", function()
         T.assert_true(Job.start("check").started)
       end
     end)
-    local files = Fs.list_files(Job.runs_dir(), "*.json")
-    T.assert_eq(#files, Job.KEEP_RUNS, "only the newest runs are kept")
+    T.assert_eq(#Fs.list_dir(Job.runs_dir()), Job.KEEP_RUNS, "only the newest runs are kept")
     T.assert_eq(Job.last().cmd, "check", "the latest run is still there")
   end)
   Config.options.state_dir = saved
@@ -381,7 +380,7 @@ else
       T.assert_true(text:find("broken after install", 1, true), text)
       T.assert_true(res.code ~= 0, "exits nonzero: " .. text)
       local pointer = Util.json_decode(Fs.read_file(Util.join(paths.state, "jobs", "last.json")) or "{}")
-      local last = Util.json_decode(Fs.read_file(Util.join(paths.state, "jobs", "runs", tostring(pointer.id) .. ".json")) or "{}")
+      local last = Util.json_decode(Fs.read_file(Util.join(paths.state, "jobs", "runs", tostring(pointer.id), "status.json")) or "{}")
       T.assert_eq(last.ok, false, Util.inspect(last))
       T.assert_eq(last.reloaded, false, Util.inspect(last))
       T.assert_true(tostring(last.reload_error):find("broken after install", 1, true), Util.inspect(last))

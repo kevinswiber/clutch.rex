@@ -38,9 +38,9 @@ Notes for anyone, human or agent, changing clutch.rex itself. To use clutch.rex,
 ## Rules that are easy to break
 
 - Plugin names are validated in `core/spec.lua` (`validate_name`). Never build a path under the plugin root from anything else.
-- Entries in the plugin root that start with `.` (`.lock`, `.lock-new-*`, `.lock-dead-*`, `.lock-stale-*`, `.staging-*`, `.old-clutch.rex-*`) belong to clutch.rex. `update_state` skips them; keep it that way.
+- Entries in the plugin root that start with `.` (`.oplock`, `.staging-*`, `.old-clutch.rex-*`, and the old `.lock*` directories the sweep removes) belong to clutch.rex. `update_state` skips them; keep it that way. Never delete or rename `.oplock`: it is a `flock` file, and replacing it would let two processes hold the lock.
 - Installs clone into a `.staging-*` directory and are moved into place only after checkout and signature checks pass. Don't check out or build in the final directory before that move. The move (`promote`) goes through `Fs.rename_noreplace`, which never replaces or deletes an existing destination; don't swap it for `os.rename` or remove the destination first.
-- Public operations that change the plugin root go through `Oplock.with_lock` (see the bottom of `manage/init.lua`). New ones should too.
+- Public operations that change the plugin root go through `Oplock.with_lock` (see the bottom of `manage/init.lua`). New ones should too. A new destructive step inside an operation (removing, moving, or rewriting a checkout, or a file other processes read) calls `Oplock.ensure()` first, so an operation that lost the lock stops before it (docs/decisions.md 28).
 - Spec fields: when you add one, add it to `SCALAR_FIELDS` or `SPEC_FIELDS` (and `FIELD_TYPES`) in `core/spec.lua`, to `lua/clutch/types.lua`, and to the Fields table in the README. Otherwise users get "unknown field" warnings for it.
 - `clutch.lua` files inside plugins run in a sandbox with an allowlist (`PKG_ALLOWED_FIELDS`). Don't widen it without a reason.
 - Every git command must go through `git.lua`, which adds the hardening flags.

@@ -62,6 +62,8 @@ jobs:
           luajit tests/trust_spec.lua
           luajit tests/oplock_spec.lua
           luajit tests/shell_sync_spec.lua
+          luajit tests/shell_snapshot_spec.lua
+          luajit tests/job_spec.lua
           luajit tests/restore_spec.lua
           luajit tests/update_spec.lua
           luajit tests/state_spec.lua
@@ -92,6 +94,8 @@ jobs:
           lua5.4 tests/trust_spec.lua
           lua5.4 tests/oplock_spec.lua
           lua5.4 tests/shell_sync_spec.lua
+          lua5.4 tests/shell_snapshot_spec.lua
+          lua5.4 tests/job_spec.lua
           lua5.4 tests/restore_spec.lua
           lua5.4 tests/update_spec.lua
           lua5.4 tests/state_spec.lua
@@ -123,6 +127,8 @@ jobs:
           rex config check tests/trust_spec.lua
           rex config check tests/oplock_spec.lua
           rex config check tests/shell_sync_spec.lua
+          rex config check tests/shell_snapshot_spec.lua
+          rex config check tests/job_spec.lua
           rex config check tests/restore_spec.lua
           rex config check tests/update_spec.lua
           rex config check tests/state_spec.lua

@@ -1,6 +1,7 @@
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
+local Oplock = require("clutch.manage.oplock")
 local Me = require("clutch.manage.me")
 local Util = require("clutch.core.util")
 
@@ -79,6 +80,7 @@ end
 ---@return boolean ok
 ---@return string? err
 function M.update()
+  Oplock.ensure()
   M.load()
 
   -- Preserve disabled and ignored optional plugin entries; drop removed plugins. clutch.rex's
@@ -155,6 +157,7 @@ function M.update()
   end
   lines[#lines + 1] = "}\n"
 
+  Oplock.ensure()
   return Fs.write_file(Config.options.lockfile, table.concat(lines, "\n"))
 end
 

@@ -81,8 +81,8 @@ function M.exec(args, opts)
     argv[#argv + 1] = args[i]
   end
   local env = Util.tbl_deep_extend("force", GIT_ENV, opts.env or {})
-  -- Long operations run many git commands; keep the operation lock looking alive.
-  Oplock.heartbeat()
+  -- Git commands change checkouts: stop here if this operation has lost the lock.
+  Oplock.ensure()
   return Process.exec(argv, {
     cwd = opts.cwd,
     timeout = opts.timeout or Config.options.git.timeout or 120,

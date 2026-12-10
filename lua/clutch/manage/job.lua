@@ -42,17 +42,13 @@ function M.dir()
   return Util.join(Config.options.state_dir, "jobs")
 end
 
----@param cmd string
----@return string
-function M.log_path(cmd)
-  return Util.join(M.dir(), cmd .. ".log")
-end
-
---- Background runs keep their status in their own file, `jobs/runs/<id>.json`, which only that
---- run (and `start`, before the run exists) writes. `jobs/last.json` only names the latest run:
---- `{"id": "<id>"}`, written once when a run starts. So a run that finishes late (its config
---- reload can start the next run) never overwrites a newer run's status. See docs/decisions.md
---- (20 and 25).
+--- Background runs keep their files in their own directory, `jobs/runs/<id>/`: `status.json`,
+--- which only that run (and `start`, before the run exists) writes, and `output.log`. The
+--- directory is reserved with `mkdir` (`reserve`), so two runs can never share an id, even when
+--- they start in the same second in processes whose `math.random` isn't seeded.
+--- `jobs/last.json` only names the latest run: `{"id": "<id>"}`, written once when a run starts.
+--- So a run that finishes late (its config reload can start the next run) never overwrites a
+--- newer run's status. See docs/decisions.md (23).
 ---@return string
 function M.status_path()
   return Util.join(M.dir(), "last.json")
@@ -73,15 +69,46 @@ function M.valid_id(id)
   return type(id) == "string" and #id <= 64 and id:match("^[%w%-]+$") ~= nil
 end
 
+--- The directory of run `id`.
+---@param id string
 ---@return string
-function M.new_id()
-  return ("%d-%d"):format(os.time(), math.random(100000, 999999))
+function M.run_dir(id)
+  return Util.join(M.runs_dir(), id)
 end
 
+--- Reserve a new run: create its directory with `mkdir`, which fails if it exists, trying new
+--- ids until one is free. The id starts with the time, so ids sort by age.
+---@return string? id
+---@return string? err
+function M.reserve()
+  Fs.mkdir_p(M.runs_dir())
+  local err
+  for attempt = 1, 50 do
+    local id = ("%d-%d-%d"):format(os.time(), math.random(100000, 999999), attempt)
+    local ok, merr = Fs.mkdir(M.run_dir(id))
+    if ok then
+      return id, nil
+    end
+    err = merr
+    if not Fs.is_dir(M.runs_dir()) then
+      break
+    end
+  end
+  return nil, "Could not reserve a run directory in " .. M.runs_dir() .. ": " .. tostring(err)
+end
+
+--- Run `id`'s status file.
 ---@param id string
 ---@return string
 function M.run_path(id)
-  return Util.join(M.runs_dir(), id .. ".json")
+  return Util.join(M.run_dir(id), "status.json")
+end
+
+--- Run `id`'s output log (background runs only).
+---@param id string
+---@return string
+function M.log_path(id)
+  return Util.join(M.run_dir(id), "output.log")
 end
 
 ---@param path string
@@ -98,6 +125,46 @@ local function read_json(path)
   return nil
 end
 
+--- Where the shell that launched background run `id` records `rex do`'s exit status once it
+--- exits. Written after the run's last status write, so when it exists the status is final.
+---@param id string
+---@return string
+function M.exit_path(id)
+  return Util.join(M.run_dir(id), "exit")
+end
+
+--- Seconds after which a run that was started but never reported in is shown as unconfirmed.
+M.CONFIRM_SECONDS = 60
+
+--- What the launcher's exit record adds to a run's status: a run that never reported in (still
+--- `started`) but whose process exited never started at all; a run that reported in but
+--- didn't finish ended without recording its result. A run that was started long ago and
+--- neither reported in nor exited is unconfirmed (its launcher may have died too).
+---@param id string
+---@param data table
+---@return table
+local function with_exit(id, data)
+  if data.state == "finished" then
+    return data
+  end
+  local raw = Fs.read_file(M.exit_path(id))
+  local code = raw and tonumber(raw:match("^%s*(%-?%d+)"))
+  if raw and data.state == "started" then
+    data.state = "finished"
+    data.ok = false
+    data.exit_code = code
+    data.summary = ("  failed     the background run exited (code %s) before it reported in; see its log"):format(
+      tostring(code)
+    )
+  elseif raw then
+    data.exit_code = code
+    data.exited = true
+  elseif data.state == "started" and type(data.started_at) == "number" then
+    data.unconfirmed = os.time() - data.started_at > M.CONFIRM_SECONDS
+  end
+  return data
+end
+
 --- The status of run `id`, if recorded.
 ---@param id string
 ---@return table?
@@ -105,7 +172,12 @@ function M.run(id)
   if not M.valid_id(id) then
     return nil
   end
-  return read_json(M.run_path(id))
+  local data = read_json(M.run_path(id))
+  if data then
+    return with_exit(id, data)
+  end
+  -- Runs of earlier versions kept their status in `runs/<id>.json`.
+  return read_json(Util.join(M.runs_dir(), id .. ".json"))
 end
 
 --- Write run `id`'s status. Only run `id` itself (or `start`, before it exists) calls this.
@@ -114,6 +186,7 @@ end
 ---@return boolean ok
 function M.write_run(id, data)
   data.id = id
+  Fs.mkdir_p(M.run_dir(id))
   return (Fs.write_file(M.run_path(id), Util.json_encode(data) .. "\n"))
 end
 
@@ -137,21 +210,28 @@ function M.last()
   return M.run(data.id)
 end
 
---- Remove all but the newest `KEEP_RUNS` run status files, never the latest run's or `keep`'s.
---- Ids start with the time the run started, so they sort by age.
+--- Remove all but the newest `KEEP_RUNS` runs (their directories, or the status files of runs
+--- of earlier versions), never the latest run's or `keep`'s. Ids start with the time the run
+--- started, so they sort by age.
 ---@param keep? string
 function M.prune_runs(keep)
-  local files = Fs.list_files(M.runs_dir(), "*.json")
-  if #files <= M.KEEP_RUNS then
+  local runs = {}
+  for _, entry in ipairs(Fs.list_dir(M.runs_dir())) do
+    local id
+    if entry.type == "directory" then
+      id = entry.name
+    elseif entry.type == "file" and entry.name:sub(-5) == ".json" then
+      id = entry.name:sub(1, -6)
+    end
+    if id then
+      runs[#runs + 1] = { path = entry.path, id = id, time = tonumber(id:match("^(%d+)")) or 0 }
+    end
+  end
+  if #runs <= M.KEEP_RUNS then
     return
   end
   local pointer = read_json(M.status_path())
   local protect = { [tostring(keep)] = true, [tostring(pointer and pointer.id)] = true }
-  local runs = {}
-  for _, path in ipairs(files) do
-    local id = Util.basename(path):gsub("%.json$", "")
-    runs[#runs + 1] = { path = path, id = id, time = tonumber(id:match("^(%d+)")) or 0 }
-  end
   table.sort(runs, function(a, b)
     if a.time ~= b.time then
       return a.time > b.time
@@ -169,7 +249,7 @@ function M.prune_runs(keep)
       if kept < M.KEEP_RUNS then
         kept = kept + 1
       else
-        os.remove(r.path)
+        Fs.rm_rf(r.path)
       end
     end
   end
@@ -293,10 +373,13 @@ function M.start(cmd, args, opts)
     end
   end
 
-  local log = M.log_path(cmd)
   Fs.mkdir_p(M.dir())
+  local id, rerr = M.reserve()
+  if not id then
+    return { started = false, cmd = cmd, error = rerr }
+  end
+  local log = M.log_path(id)
   -- Record and publish the run before it exists, so its own status writes always come later.
-  local id = M.new_id()
   local started_at = os.time()
   M.write_run(id, { cmd = cmd, state = "started", started_at = started_at, log = log })
   M.publish(id)
@@ -307,12 +390,15 @@ function M.start(cmd, args, opts)
       script_args[k] = v
     end
   end
+  -- The shell stays to record `rex do`'s exit status: if it exits before the script reports in
+  -- (say the server went away between launch and connection), the run shows as failed.
   local argv = {
     "/bin/sh",
     "-c",
-    'log=$1; shift; exec "$@" >"$log" 2>&1 </dev/null',
+    'log=$1; exitf=$2; shift 2; "$@" >"$log" 2>&1 </dev/null; printf \'%s\\n\' "$?" >"$exitf"',
     "sh",
     log,
+    M.exit_path(id),
   }
   for _, a in ipairs(M.script_argv(cli, cmd, script_args, server_address(opts.at_load))) do
     argv[#argv + 1] = a
