@@ -18,7 +18,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install LuaJIT and Lua 5.4 (Linux)
         if: runner.os == 'Linux'
@@ -228,7 +228,7 @@ jobs:
     timeout-minutes: 10
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install LuaJIT
         run: sudo apt-get update && sudo apt-get install -y luajit
