@@ -6,7 +6,7 @@ A plugin manager for [Rex](https://www.superlogical.com/rex/docs). You list plug
 - **Reproducible installs.** `clutch-lock.json` records the exact commit of every plugin; commit it with your config and restore it anywhere.
 - **Lazy loading.** A plugin can load on first `require()`, first use of one of its actions, or first press of one of its keys.
 - **Safe by default.** Installs are staged and verified before they land, git runs with hooks disabled, plugin shell hooks need your approval, and optional signature checks are supported.
-- **Commands in Rex.** Everything is in the Command Palette under **Plugins:** and scriptable with `rex do clutch_* --json`.
+- **Commands in Rex.** Everything is in the Command Palette under **Plugins:** and scriptable with `rex do clutch_* --json`. Long operations run in the background, outside Rex's time limits, and `bin/clutch.lua` runs them from a terminal.
 
 ## Requirements
 
@@ -15,7 +15,7 @@ A plugin manager for [Rex](https://www.superlogical.com/rex/docs). You list plug
 
 ## Quick start
 
-**1. Add the bootstrap to `~/.config/rex/init.lua`.** It clones clutch.rex on first start and loads your plugin specs from `~/.config/rex/plugins/`. Keep your existing `init.lua` content; add this to it.
+**1. Add the bootstrap to `~/.config/rex/init.lua`.** On first start it clones clutch.rex in the background and reloads the config when the clone is done; after that it loads your plugin specs from `~/.config/rex/plugins/`. Keep your existing `init.lua` content; add this to it.
 
 ```lua
 local home = assert(os.getenv("HOME"))
@@ -49,13 +49,15 @@ return {
 }
 ```
 
-**3. Install it.** Run **Plugins: Sync** from the Command Palette, or:
+**3. Install it.** Run **Plugins: Sync** from the Command Palette. It runs in the background: it clones missing plugins, writes `~/.config/rex/clutch-lock.json`, and reloads your config so they load. **Plugins: Last Background Run** shows what it did.
+
+From a terminal, run the same operation and watch its results:
 
 ```sh
-rex do clutch_sync reload=true
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=sync
 ```
 
-This clones missing plugins, writes `~/.config/rex/clutch-lock.json`, and reloads your config so they load. Plugins are never installed while Rex loads its config: Rex stops a config load after 5 seconds, and cloning can take longer.
+(Use `$XDG_DATA_HOME/rex/clutch/clutch.rex` if you set `XDG_DATA_HOME`.) Plugins are never cloned while Rex loads its config; see [Time limits](#time-limits) for why.
 
 **4. Check it worked.** **Plugins: Status** (`rex do clutch_status --json`) lists each plugin and whether it is installed and loaded. **Plugins: Health Check** reports spec mistakes, git problems, and lockfile drift.
 
@@ -161,7 +163,7 @@ require("clutch").setup({ { import = "plugins" } }, {
 | --- | --- | --- |
 | `root` | `~/.local/share/rex/clutch` | Where plugins are cloned |
 | `lockfile` | `~/.config/rex/clutch-lock.json` | Lockfile path |
-| `install.missing` | `false` | Install missing plugins while Rex loads its config. Rex stops a config load after 5 seconds, so leave this off unless installs are fast. `REX_CLUTCH_NO_INSTALL=1` skips it for one run |
+| `install.missing` | `false` | When the config loads with plugins missing, start a background install (as **Plugins: Install**) that reloads the config when it's done. The load itself never waits for git. The same set of missing plugins is tried at most once every 10 minutes, and not while another operation runs, so a plugin that fails to install doesn't cause a reload loop. `REX_CLUTCH_NO_INSTALL=1` skips it for one run |
 | `defaults.lazy` | `false` | Make every plugin lazy unless its spec says otherwise |
 | `defaults.version` | none | Default `version` for every plugin, e.g. `"*"` for the latest release tag |
 | `concurrency` | `8` | Parallel git and build processes |
@@ -187,19 +189,54 @@ require("clutch").setup({ { import = "plugins" } }, {
 | --- | --- | --- |
 | **Plugins: Manage…** | `rex do clutch --json` | Interactive hub in the Command Palette |
 | **Plugins: Status** | `rex do clutch_status --json` | List plugins, load times, commits, and cleanable dirs |
-| **Plugins: Sync** | `rex do clutch_sync reload=true --json` | Install missing, clean unused, update installed |
-| **Plugins: Install** | `rex do clutch_install --json` | Clone missing plugins and run `build` hooks |
-| **Plugins: Update** | `rex do clutch_update --json` | Fetch and update non-pinned plugins |
-| **Plugins: Check for Updates** | `rex do clutch_check --json` | Check remotes without modifying checkouts |
-| **Plugins: Clean Unused** | `rex do clutch_clean dry_run=true --json` | Remove unmanaged directories from plugin root |
-| **Plugins: Restore from Lockfile** | `rex do clutch_restore --json` | Checkout exact commits from `clutch-lock.json` |
-| **Plugins: Build** | `rex do clutch_build --json` | Re-run declared `build` steps |
+| **Plugins: Sync** ¹ | `rex do clutch_sync --json` | Install missing, clean unused, update installed |
+| **Plugins: Install** ¹ | `rex do clutch_install --json` | Clone missing plugins and run `build` hooks |
+| **Plugins: Update** ¹ | `rex do clutch_update --json` | Fetch and update non-pinned plugins |
+| **Plugins: Check for Updates** ¹ | `rex do clutch_check --json` | Check remotes without modifying checkouts |
+| **Plugins: Clean Unused** ¹ | `rex do clutch_clean dry_run=true --json` | Remove unmanaged directories from plugin root (`dry_run=true` lists them and answers at once) |
+| **Plugins: Restore from Lockfile** ¹ | `rex do clutch_restore --json` | Checkout exact commits from `clutch-lock.json` |
+| **Plugins: Build** ¹ | `rex do clutch_build --json` | Re-run declared `build` steps |
+| **Plugins: Last Background Run** | `rex do clutch_job --json` | Result and log of the last ¹ operation |
 | **Plugins: Log** | `rex do clutch_log plugin=foo --json` | View recent commits |
 | **Plugins: Health Check** | `rex do clutch_health --json` | Diagnose git, specs, dirty repos, lockfile drift |
 | **Plugins: Verify Integrity** | `rex do clutch_verify --json` | Verify lockfile SHAs, allowed URLs, dirty trees, and signatures |
 | **Plugins: Shell Hooks** | `rex do clutch_shell --json` | Inspect, approve, revoke, or view snippets for plugin shell hooks |
 | **Plugins: Startup Profile** | `rex do clutch_profile --json` | Inspect setup and per-plugin load timings |
 | **Plugins: Reload Rex Config** | `rex do clutch_reload --json` | Run `rex config reload` |
+
+¹ Runs in the background (see [Time limits](#time-limits)). The action returns `{ "started": true, "log": "..." }` right away. When the operation changes plugins it reloads your Rex config; pass `reload=false` to skip that. Its output goes to the log, `~/.local/state/rex/clutch/jobs/<command>.log`, and **Plugins: Last Background Run** shows the summary. Only one operation runs at a time: starting another while one runs reports that it's busy.
+
+### From a terminal
+
+`bin/clutch.lua` runs the same operations in your terminal and prints the results as they finish:
+
+```sh
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=sync
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=update plugin=session-names.rex
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=check json=true
+```
+
+| Argument | What it does |
+| --- | --- |
+| `cmd=` | `sync`, `install`, `update`, `clean`, `restore`, `build`, `check`, `status`, `verify`, or `health` |
+| `plugin=NAME` | Only these plugins (comma-separated) |
+| `force=true` | `update`, `restore`, `sync`: discard local changes in plugin checkouts |
+| `dry_run=true` | `clean`: list what would be removed |
+| `json=true` | Print the result as JSON |
+| `reload=false` | Don't reload the Rex config after a change |
+| `config=PATH` | The Rex config file to read plugin specs from. Default: `$REX_CONFIG`, else `~/.config/rex/init.lua` |
+
+The script reads your plugin specs by running your Rex config file: when the config calls `require("clutch").setup()`, clutch.rex reads the spec and options from that call and stops the config there, before any plugin loads. Specs and options therefore match what Rex loads, including `root`, `lockfile`, and spec functions. The script exits with status 1 when an operation fails (2 for a usage error), and runs `rex config reload` against the server it is connected to when plugins changed.
+
+## Time limits
+
+Rex limits how long Lua may run:
+
+- **Config load** (server start, `rex config reload`, `rex config check`): 5 seconds in total. A load that runs longer fails with "context deadline exceeded"; on reload, Rex keeps the previous config.
+- **Actions** (Command Palette, `rex do <action>`): 30 seconds, whatever `rex --timeout` says. At the deadline Rex stops the commands the action started, and the rest of its Lua never runs.
+- **Scripts** (`rex do <file>.lua`): no limit.
+
+Cloning and updating plugins over the network, and running their `build` steps, can take longer than either limit. So clutch.rex never waits on git while the config loads, and the **Plugins:** actions that fetch, clone, or build start `bin/clutch.lua` as a detached background process (`rex.exec.start` with `detach = true`) and return at once. The script holds the same lock as any other operation, writes its output to a log, and reloads the config when it is done. Read-only actions (Status, Health Check, Verify Integrity, Log, Startup Profile) answer directly.
 
 ## Keeping plugins up to date
 
@@ -216,7 +253,7 @@ Plugins that ship shell integration (`shell/zsh/*.zsh`, `shell/bash/*.bash`, `sh
 - **bash** (`~/.bashrc`): `source "${XDG_DATA_HOME:-$HOME/.local/share}/rex/clutch/shell/init.bash"`
 - **fish** (`config.fish`): `source "$HOME/.local/share/rex/clutch/shell/init.fish"`
 
-Approve hooks interactively when prompted after **Plugins: Sync** / **Plugins: Install** (SHA-256 pinned in `~/.local/state/rex/clutch/shell-trust.json`, automatically paused if an update modifies the hook), or opt in/out declaratively in your plugin spec (`shell = true`, `shell = false`, or `shell = { zsh = true, fish = true, bash = false }`).
+Approve hooks in **Plugins: Shell Hooks** after an install or update brings them in (**Plugins: Last Background Run** and the script's output list hooks that wait for approval; SHA-256 pinned in `~/.local/state/rex/clutch/shell-trust.json`, automatically paused if an update modifies the hook), or opt in/out declaratively in your plugin spec (`shell = true`, `shell = false`, or `shell = { zsh = true, fish = true, bash = false }`).
 
 ## Security
 
@@ -236,6 +273,7 @@ Approve hooks interactively when prompted after **Plugins: Sync** / **Plugins: I
 | `~/.local/share/rex/clutch/shell/` | Generated shell hook loaders |
 | `~/.config/rex/clutch-lock.json` | Lockfile |
 | `~/.local/state/rex/clutch/` | Shell hook approvals and other state |
+| `~/.local/state/rex/clutch/jobs/` | Logs and status of background operations |
 
 ## Writing a plugin
 
@@ -278,12 +316,13 @@ See [AGENTS.md](AGENTS.md) for the code layout and conventions.
 rex config check tests/clutch_spec.lua
 rex config check tests/git_spec.lua
 rex config check tests/bootstrap_spec.lua
+rex config check tests/script_spec.lua
 
 # Standalone LuaJIT / Lua
-luajit tests/clutch_spec.lua && luajit tests/git_spec.lua && luajit tests/bootstrap_spec.lua
+luajit tests/clutch_spec.lua && luajit tests/git_spec.lua && luajit tests/bootstrap_spec.lua && luajit tests/script_spec.lua
 ```
 
-`tests/bootstrap_spec.lua` runs the Quick start bootstrap from this README against a local copy of your working tree, under a temporary `HOME`, both with `rex config check` and with plain Lua. The top of that file lists its options.
+`tests/bootstrap_spec.lua` runs the Quick start bootstrap from this README against a local copy of your working tree, under a temporary `HOME`, both with `rex config check` and with plain Lua. The top of that file lists its options. `tests/script_spec.lua` tests `bin/clutch.lua`; under plain Lua it also starts a scratch Rex server (temporary socket and directories) and runs the script with `rex do` against it.
 
 ## Example plugins
 

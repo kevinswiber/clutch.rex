@@ -120,6 +120,8 @@ If your plugin needs a post-install or post-update step (compiling a helper bina
 
 Build commands receive `REX_PLUGIN_DIR`, `REX_CONFIG_DIR`, `REX_DATA_DIR`, and `REX_STATE_DIR` in their environment.
 
+Builds run in clutch.rex's background script (`rex do bin/clutch.lua`), outside Rex, so they have no time limit, but a `build` function runs in that script and not in the Rex server: it can't call `rex.action`, `rex.ui`, or other config-only APIs. Each build command is still stopped after `git.timeout` seconds (default 120).
+
 ## Testing Your Plugin
 
 Test directly inside Rex's actual GopherLua 5.1 runtime with `rex config check`:

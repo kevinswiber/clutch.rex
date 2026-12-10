@@ -8,6 +8,8 @@ Notes for anyone, human or agent, changing clutch.rex itself. To use clutch.rex,
 - Tests also run under LuaJIT and Lua 5.4, so code must work in all three.
 - Rex blocks `os.execute` and `io.popen`. Run external commands through `clutch.core.process` (which uses `rex.exec` inside Rex), never directly.
 - Nothing may call `rex.call()` while the config loads; `rex config check` has no server.
+- Rex stops a config load after 5 seconds in total and an action after 30 (killing the commands it started). Nothing in the config load may block on the network or on any command that can take more than a few milliseconds: no clones, fetches, or builds. Actions must finish well under 30 seconds; anything that may take longer starts `bin/clutch.lua` detached through `clutch.manage.job` (`Job.start`) and returns at once. `bin/clutch.lua`, run by `rex do`, has no time limit.
+- A detached command must not write to inherited stdout or stderr: when the process that started it exits (e.g. `rex config check`), the write kills it with SIGPIPE. Redirect its output to a file or `/dev/null`.
 
 ## Layout
 
@@ -23,6 +25,9 @@ Notes for anyone, human or agent, changing clutch.rex itself. To use clutch.rex,
 | `lua/clutch/manage/lock.lua` | `clutch-lock.json` |
 | `lua/clutch/manage/oplock.lua` | Cross-process lock around operations that change the plugin root |
 | `lua/clutch/manage/shell.lua` | Shell hook discovery and SHA-256 approvals |
+| `lua/clutch/manage/job.lua` | Starting `bin/clutch.lua` in the background, its log and status file, the `install.missing` guard |
+| `lua/clutch/script.lua`, `bin/clutch.lua` | The `rex do bin/clutch.lua cmd=...` script: loads the spec by running the user's config, runs one operation, reloads |
+| `bin/reload` | Finds the `rex` CLI and reloads the config; the README bootstrap runs it after cloning |
 | `lua/clutch/actions.lua`, `lua/clutch/ui.lua` | `clutch_*` Rex actions and Command Palette pickers |
 | `lua/clutch/types.lua` | lua-language-server annotations for specs; never loaded at runtime |
 | `tests/` | Test suites (see below) |
@@ -44,7 +49,7 @@ Notes for anyone, human or agent, changing clutch.rex itself. To use clutch.rex,
 for t in tests/*_spec.lua; do rex config check "$t"; luajit "$t"; lua5.4 "$t"; done
 ```
 
-`tests/bootstrap_spec.lua` runs the README's bootstrap block end to end, so changing that block or the install path can break it. Fixture git goes through `tests/helpers/git.lua`, which isolates git from your own config. Tests build local `file://` repos in a temp directory and never touch `~/.local/share/rex`. Add a test with each behavior change, and run all three runtimes before committing.
+`tests/bootstrap_spec.lua` runs the README's bootstrap block end to end, so changing that block or the install path can break it. `tests/script_spec.lua` covers `bin/clutch.lua` and `install.missing`; under plain Lua it also runs the script against a scratch Rex server. Each test file must finish in well under 5 seconds under `rex config check` (that run is a config load); put slow tests in a new file or run them only outside Rex (`type(rex) ~= "table"`). Fixture git goes through `tests/helpers/git.lua`, which isolates git from your own config. Tests build local `file://` repos in a temp directory and never touch `~/.local/share/rex`. Add a test with each behavior change, and run all three runtimes before committing.
 
 ## Conventions
 
