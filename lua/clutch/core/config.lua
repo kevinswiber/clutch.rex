@@ -117,6 +117,10 @@ M.to_clean = {}
 ---@type table?
 M.spec = nil
 
+--- The config file that called setup() (Rex's init.lua), when it could be found.
+---@type string?
+M.config_file = nil
+
 ---@type {start_ms: number, setup_ms: number, plugins: table<string, number>}
 M.stats = {
   start_ms = 0,

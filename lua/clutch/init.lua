@@ -1,6 +1,7 @@
 -- clutch.rex: A lazy.nvim-inspired plugin manager for Rex (Lua 5.1 / GopherLua).
 local Actions = require("clutch.actions")
 local Config = require("clutch.core.config")
+local Job = require("clutch.manage.job")
 local Loader = require("clutch.core.loader")
 local Lock = require("clutch.manage.lock")
 local Manage = require("clutch.manage")
@@ -11,6 +12,28 @@ local Util = require("clutch.core.util")
 local M = {}
 
 M.version = Config.version
+
+--- Set by bin/clutch.lua while it runs the user's config: {config: string, sentinel: string}.
+---@type table?
+M._script = nil
+
+--- The config file that called setup(): the outermost Lua file on the call stack.
+---@return string?
+local function config_file()
+  local found
+  for level = 2, 50 do
+    local info = debug.getinfo(level, "S")
+    if not info then
+      break
+    end
+    -- Standard Lua prefixes file sources with "@"; GopherLua gives the bare path.
+    local src = type(info.source) == "string" and info.source:gsub("^@", "") or ""
+    if src:find("^/") and not src:find("\n", 1, true) and src:find("%.lua$") then
+      found = src
+    end
+  end
+  return found
+end
 
 --- Configure and start the Rex plugin manager.
 ---
@@ -39,32 +62,24 @@ function M.setup(spec, opts)
 
   Config.stats.start_ms = start_ms
   Config.setup(options)
+  Config.config_file = (M._script and M._script.config) or config_file()
 
   -- Parse specs, merge fragments, and scan installed state.
   Spec.load(Config.options.spec)
 
-  -- Optional auto-install of missing plugins on startup (off by default).
-  if Config.options.install.missing and os.getenv("REX_CLUTCH_NO_INSTALL") ~= "1" then
-    local rounds = 0
-    while rounds < 5 do
-      rounds = rounds + 1
-      local has_missing = false
-      for _, plugin in pairs(Config.plugins) do
-        if not plugin._.installed and not plugin._.is_local and not plugin.virtual and plugin.url then
-          has_missing = true
-          break
-        end
-      end
-      if not has_missing then
-        break
-      end
-      local res = Manage.install({ lockfile = true })
-      if #(res.installed or {}) == 0 then
-        break
-      end
-      -- Re-parse specs in case newly installed plugins provide `clutch.lua` or imported specs.
-      Spec.load(Config.options.spec)
+  -- `bin/clutch.lua` runs the config only to read the spec: stop before loading plugins.
+  if M._script then
+    if Config.spec then
+      Config.spec:report()
     end
+    M._script.captured = true
+    error(M._script.sentinel, 0)
+  end
+
+  -- Optional install of missing plugins (off by default). Never waits on git: it starts a
+  -- background run of bin/clutch.lua, which reloads the config when it's done.
+  if Config.options.install.missing and os.getenv("REX_CLUTCH_NO_INSTALL") ~= "1" then
+    Job.install_missing()
   end
 
   if Config.spec then

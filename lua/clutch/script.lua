@@ -1,0 +1,455 @@
+-- Entry point of bin/clutch.lua: run one clutch.rex operation outside Rex's time limits.
+--
+--   rex do <clutch.rex>/bin/clutch.lua cmd=sync [plugin=NAME] [json=true] [reload=false] [config=PATH]
+--
+-- The script runs where `rex do` runs, as a client of the Rex server. It loads the plugin spec
+-- by running the user's Rex config file itself: `require("clutch").setup()` notices the script
+-- (`Clutch._script`), parses the spec and options exactly as the config load does, then stops
+-- the config with a sentinel error before any plugin loads. That way specs written inline, in
+-- imported files, or with functions (build, cond, opts) all behave as they do in Rex, and
+-- options such as `root` and `lockfile` come from the same setup() call.
+local Clutch = require("clutch")
+local Config = require("clutch.core.config")
+local Job = require("clutch.manage.job")
+local Manage = require("clutch.manage")
+local Util = require("clutch.core.util")
+
+---@class ClutchScript
+local M = {}
+
+M.USAGE = table.concat({
+  "usage: rex do <clutch.rex>/bin/clutch.lua cmd=COMMAND [plugin=NAME[,NAME...]] [options]",
+  "",
+  "commands: sync, install, update, clean, restore, build, check, status, verify, health",
+  "options:",
+  "  plugin=NAME     only these plugins (comma-separated)",
+  "  force=true      update/restore/sync: discard local changes in plugin checkouts",
+  "  dry_run=true    clean: list what would be removed",
+  "  json=true       print the result as JSON",
+  "  reload=false    don't run `rex config reload` after a change",
+  "  config=PATH     the Rex config file to read plugin specs from",
+  "                  (default: $REX_CONFIG, else $XDG_CONFIG_HOME/rex/init.lua)",
+}, "\n")
+
+-- Commands that install missing plugins.
+local INSTALLS = { install = true, sync = true, restore = true }
+
+-- Commands that don't record their result in the job status file.
+local READ_ONLY = { status = true, verify = true, health = true }
+
+local SENTINEL = "\0clutch.rex: spec captured\0"
+
+--- The Rex config file the script reads specs from.
+---@param args table
+---@return string
+function M.config_path(args)
+  if type(args.config) == "string" and args.config ~= "" then
+    return Util.norm(args.config)
+  end
+  local env = os.getenv("REX_CONFIG")
+  if env and env ~= "" then
+    return Util.norm(env)
+  end
+  return Util.join(Util.xdg("XDG_CONFIG_HOME", "/.config"), "rex", "init.lua")
+end
+
+-- Functions that would keep a script running (event handlers, timers) or that only make
+-- sense in Rex's own config load. Stubbed while the config file runs.
+local STUBS = { "on", "every", "after" }
+
+--- Run the user's config far enough to capture clutch.rex's spec and options.
+---@param path string
+---@return boolean ok
+---@return string? err
+function M.load_config(path)
+  local chunk, lerr = loadfile(path)
+  if not chunk then
+    return false, "Could not read Rex config " .. path .. ": " .. tostring(lerr)
+  end
+  -- Rex puts the config directory first on package.path.
+  local dir = Util.dirname(path)
+  local saved_path = package.path
+  package.path = dir .. "/?.lua;" .. dir .. "/?/init.lua;" .. package.path
+
+  local saved = {}
+  if type(rex) == "table" then
+    for _, name in ipairs(STUBS) do
+      saved[name] = rex[name]
+      if rex[name] ~= nil then
+        rex[name] = function() end
+      end
+    end
+  end
+
+  Clutch._script = { config = path, sentinel = SENTINEL, captured = false }
+  local ok, err = pcall(chunk)
+  local captured = Clutch._script.captured
+  Clutch._script = nil
+
+  if type(rex) == "table" then
+    for _, name in ipairs(STUBS) do
+      rex[name] = saved[name]
+    end
+  end
+  package.path = saved_path
+
+  if captured then
+    return true, nil
+  end
+  if not ok and err ~= SENTINEL then
+    return false, "Rex config " .. path .. " failed: " .. tostring(err)
+  end
+  return false, "Rex config " .. path .. ' never called require("clutch").setup()'
+end
+
+---@param s any
+---@return string[]?
+local function plugin_list(s)
+  if s == nil or s == "" then
+    return nil
+  end
+  local out = {}
+  for name in tostring(s):gmatch("[^,%s]+") do
+    out[#out + 1] = name
+  end
+  return out
+end
+
+---@param args table
+---@return table result
+local function run(cmd, args)
+  local plugins = plugin_list(args.plugin)
+  local force = args.force == true
+  if cmd == "sync" then
+    return Manage.sync({ plugins = plugins, force = force })
+  elseif cmd == "install" then
+    return Manage.install({ plugins = plugins })
+  elseif cmd == "update" then
+    return Manage.update({ plugins = plugins, force = force })
+  elseif cmd == "clean" then
+    return Manage.clean({ dry_run = args.dry_run == true })
+  elseif cmd == "restore" then
+    return Manage.restore({ plugins = plugins, force = force })
+  elseif cmd == "build" then
+    return Manage.build({ plugins = plugins })
+  elseif cmd == "check" then
+    return Manage.check({ plugins = plugins })
+  elseif cmd == "status" then
+    return Manage.status()
+  elseif cmd == "verify" then
+    return Manage.verify({ plugins = plugins })
+  elseif cmd == "health" then
+    return Manage.health()
+  end
+  error("unknown command " .. tostring(cmd), 0)
+end
+
+---@param list any
+---@return integer
+local function n(list)
+  return type(list) == "table" and #list or 0
+end
+
+--- Whether `res` changed the plugin root (so the config should be reloaded).
+---@param cmd string
+---@param res table
+---@return boolean
+function M.changed(cmd, res)
+  if cmd == "sync" then
+    return M.changed("install", res.install or {})
+      or M.changed("clean", res.clean or {})
+      or M.changed("update", res.update or {})
+  elseif cmd == "install" then
+    return n(res.installed) > 0
+  elseif cmd == "update" then
+    return n(res.updated) > 0
+  elseif cmd == "clean" then
+    return not res.dry_run and n(res.removed) > 0
+  elseif cmd == "restore" then
+    return n(res.restored) > 0
+  elseif cmd == "build" then
+    return n(res.built) > 0
+  end
+  return false
+end
+
+--- Whether `res` reports a failure.
+---@param cmd string
+---@param res table
+---@return boolean
+function M.failed(cmd, res)
+  if res.busy then
+    return true
+  end
+  if cmd == "sync" then
+    return M.failed("install", res.install or {})
+      or M.failed("clean", res.clean or {})
+      or M.failed("update", res.update or {})
+  elseif cmd == "verify" or cmd == "health" then
+    return res.ok == false
+  elseif cmd == "status" then
+    for _, p in ipairs(res.plugins or {}) do
+      if p.error then
+        return true
+      end
+    end
+    return false
+  end
+  return n(res.failed) > 0
+end
+
+---@param lines string[]
+---@param label string
+---@param text string
+local function add(lines, label, text)
+  lines[#lines + 1] = ("  %-10s %s"):format(label, text)
+end
+
+---@param lines string[]
+---@param label string
+---@param names string[]?
+local function add_names(lines, label, names)
+  if n(names) > 0 then
+    add(lines, label, table.concat(names, ", "))
+  end
+end
+
+---@param lines string[]
+---@param res table
+local function add_failed(lines, res)
+  for _, f in ipairs(res.failed or {}) do
+    add(lines, "FAILED", tostring(f.name) .. ": " .. Util.trim(tostring(f.error)):gsub("\n", " "))
+  end
+end
+
+---@param lines string[]
+---@param res table
+local function add_shell(lines, res)
+  local names = {}
+  for _, item in ipairs(res.shell_changed or {}) do
+    names[#names + 1] = item.name .. " (changed)"
+  end
+  for _, item in ipairs(res.shell_pending or {}) do
+    names[#names + 1] = item.name
+  end
+  if #names > 0 then
+    add(lines, "shell", "hooks need approval: " .. table.concat(names, ", ") .. " (Plugins: Shell Hooks)")
+  end
+end
+
+local formatters = {}
+
+function formatters.install(lines, res)
+  for _, item in ipairs(res.installed or {}) do
+    add(lines, "installed", item.name .. " " .. tostring(item.tag or item.branch or "") .. " @" .. tostring(item.commit))
+  end
+  add_names(lines, "built", res.built)
+  add_failed(lines, res)
+  add_shell(lines, res)
+end
+
+function formatters.update(lines, res)
+  for _, item in ipairs(res.updated or {}) do
+    add(lines, "updated", ("%s %s -> %s %s"):format(item.name, tostring(item.from), tostring(item.to), item.subject or ""))
+  end
+  add_names(lines, "built", res.built)
+  add_names(lines, "pinned", res.pinned)
+  if n(res.up_to_date) > 0 then
+    add(lines, "current", tostring(#res.up_to_date) .. " up to date")
+  end
+  add_failed(lines, res)
+  add_shell(lines, res)
+end
+
+function formatters.clean(lines, res)
+  add_names(lines, res.dry_run and "would rm" or "removed", res.removed)
+  add_failed(lines, res)
+end
+
+function formatters.sync(lines, res)
+  formatters.install(lines, res.install or {})
+  formatters.clean(lines, res.clean or {})
+  formatters.update(lines, res.update or {})
+end
+
+function formatters.restore(lines, res)
+  for _, item in ipairs(res.restored or {}) do
+    add(lines, "restored", ("%s %s -> %s"):format(item.name, tostring(item.from), tostring(item.to)))
+  end
+  if n(res.unchanged) > 0 then
+    add(lines, "unchanged", tostring(#res.unchanged) .. " already at the locked commit")
+  end
+  add_failed(lines, res)
+  add_shell(lines, res)
+end
+
+function formatters.build(lines, res)
+  add_names(lines, "built", res.built)
+  add_failed(lines, res)
+end
+
+function formatters.check(lines, res)
+  for _, item in ipairs(res.updates or {}) do
+    add(lines, "outdated", ("%s %s -> %s (%s, %s behind)"):format(
+      item.name, tostring(item.current), tostring(item.target), tostring(item.ref), tostring(item.behind)))
+  end
+  if n(res.up_to_date) > 0 then
+    add(lines, "current", tostring(#res.up_to_date) .. " up to date")
+  end
+  add_names(lines, "pinned", res.pinned)
+  add_failed(lines, res)
+end
+
+function formatters.status(lines, res)
+  for _, p in ipairs(res.plugins or {}) do
+    local state = p.error and ("ERROR " .. p.error)
+      or (not p.installed and "not installed")
+      or (p.virtual and "virtual")
+      or (p.lazy and "lazy" or "installed")
+    add(lines, p.name, state .. (p.commit and (" @" .. p.commit) or ""))
+  end
+  add_names(lines, "disabled", res.disabled)
+  for _, c in ipairs(res.to_clean or {}) do
+    add(lines, "unused", c.name .. " (" .. c.dir .. ")")
+  end
+end
+
+function formatters.verify(lines, res)
+  for _, item in ipairs(res.verified or {}) do
+    add(lines, "ok", item.name .. " @" .. tostring(item.short_commit))
+  end
+  for _, item in ipairs(res.issues or {}) do
+    add(lines, "ISSUE", item.name .. ": " .. table.concat(item.problems or {}, "; "))
+  end
+end
+
+function formatters.health(lines, res)
+  for _, c in ipairs(res.checks or {}) do
+    add(lines, c.level:upper(), c.label .. ": " .. tostring(c.detail))
+  end
+end
+
+--- Human-readable summary of `res`.
+---@param cmd string
+---@param res table
+---@return string
+function M.format(cmd, res)
+  local lines = {}
+  if res.busy then
+    add(lines, "BUSY", res.busy)
+  else
+    formatters[cmd](lines, res)
+  end
+  if #lines == 0 then
+    lines[1] = "  nothing to do"
+  end
+  return table.concat(lines, "\n")
+end
+
+--- Ask the Rex server this script talks to for a config reload.
+---@return {reloaded: boolean, error?: string}
+function M.reload()
+  if type(rex) ~= "table" or type(rex.call) ~= "function" then
+    return { reloaded = false, error = "not running under `rex do`" }
+  end
+  local ok, res, err = pcall(rex.call, "server.config_reload", {})
+  if not ok then
+    return { reloaded = false, error = tostring(res) }
+  end
+  if res == nil and err ~= nil then
+    return { reloaded = false, error = tostring(err) }
+  end
+  return { reloaded = true }
+end
+
+--- Run the script. Returns the process exit status.
+---@param args table rex.args
+---@param opts? {print?: fun(s: string), reload?: fun(): table}
+---@return integer
+function M.main(args, opts)
+  args = args or {}
+  opts = opts or {}
+  local out = opts.print or print
+  local cmd = args.cmd
+  if type(cmd) ~= "string" or not Job.COMMANDS[cmd] then
+    out(M.USAGE)
+    return 2
+  end
+
+  local config = M.config_path(args)
+  local ok, err = M.load_config(config)
+  if not ok then
+    out("clutch.rex: " .. tostring(err))
+    return 1
+  end
+
+  local started = os.time()
+  local log = os.getenv("CLUTCH_JOB_LOG")
+  local record = not READ_ONLY[cmd]
+  if record then
+    Job.write_status({ cmd = cmd, state = "running", started_at = started, log = log })
+  end
+
+  local rok, res = pcall(run, cmd, args)
+  if not rok then
+    res = { failed = { { name = "clutch.rex", error = tostring(res) } } }
+    if cmd == "sync" then
+      res = { install = res }
+    end
+  end
+
+  local changed = M.changed(cmd, res)
+  local failed = (not rok) or M.failed(cmd, res)
+  local will_reload = changed and args.reload ~= false
+  if INSTALLS[cmd] then
+    -- So the reload below doesn't start another `install.missing` run for plugins that failed.
+    pcall(Job.record_missing_attempt)
+  end
+
+  local status = {
+    cmd = cmd,
+    state = "finished",
+    ok = not failed,
+    changed = changed,
+    started_at = started,
+    finished_at = os.time(),
+    config = config,
+    log = log,
+    summary = M.format(cmd, res),
+    reload = will_reload,
+  }
+
+  -- Report before reloading: the reload can start the next background run, which takes over
+  -- the status file and log.
+  if record then
+    Job.write_status(status)
+  end
+  if args.json ~= true then
+    out(("clutch.rex %s (config %s)"):format(cmd, config))
+    out(status.summary)
+  end
+  io.stdout:flush()
+  local reload
+  if will_reload then
+    reload = (opts.reload or M.reload)()
+  end
+
+  if args.json == true then
+    out(Util.json_encode({
+      cmd = cmd,
+      ok = not failed,
+      changed = changed,
+      config = config,
+      root = Config.options.root,
+      result = res,
+      reload = reload,
+    }, { indent = true }))
+  elseif reload then
+    out(reload.reloaded and "Reloaded the Rex config." or ("Could not reload the Rex config: " .. tostring(reload.error)))
+  elseif changed then
+    out("Not reloading the Rex config (reload=false).")
+  end
+  return failed and 1 or 0
+end
+
+return M

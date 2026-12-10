@@ -1,4 +1,5 @@
 local Config = require("clutch.core.config")
+local Job = require("clutch.manage.job")
 local Manage = require("clutch.manage")
 local UI = require("clutch.ui")
 
@@ -45,131 +46,135 @@ function M.register()
     end,
   })
 
-  rex.action({
+  -- Long operations run as a background `bin/clutch.lua` script: an action has 30 seconds, and
+  -- Rex stops whatever it started when it returns. They return { started = true, log = ... }.
+  local function long_action(spec)
+    rex.action({
+      name = spec.name,
+      title = spec.title,
+      description = spec.description,
+      category = category,
+      keywords = spec.keywords,
+      args = spec.args,
+      run = function(ctx, args)
+        args = args or {}
+        if spec.sync and spec.sync(args) then
+          local res = spec.sync_run(args)
+          if UI.is_interactive(ctx) then
+            spec.show(res)
+          end
+          return res
+        end
+        local res = Job.start(spec.cmd, spec.script_args(args))
+        if UI.is_interactive(ctx) then
+          UI.show_started(spec.title, res)
+        end
+        return res
+      end,
+    })
+  end
+
+  local function plugin_args(args)
+    return { plugin = args.plugin, force = args.force == true or nil, reload = args.reload }
+  end
+
+  long_action({
     name = "clutch_install",
+    cmd = "install",
     title = "Plugins: Install",
-    description = "Install missing plugins declared in your Rex config.",
-    category = category,
+    description = "Install missing plugins declared in your Rex config (runs in the background).",
     keywords = "plugins clutch install clone",
     args = { plugin = "string?", reload = "boolean?" },
-    run = function(ctx, args)
-      local res = Manage.install({ plugins = args and args.plugin or nil })
-      if UI.is_interactive(ctx) then
-        UI.show_install_result(res)
-      elseif args and args.reload == true then
-        res.reload = Manage.reload_config()
-      end
-      return res
-    end,
+    script_args = plugin_args,
   })
 
-  rex.action({
+  long_action({
     name = "clutch_update",
+    cmd = "update",
     title = "Plugins: Update",
-    description = "Fetch and update installed git plugins.",
-    category = category,
+    description = "Fetch and update installed git plugins (runs in the background).",
     keywords = "plugins clutch update upgrade pull",
     args = { plugin = "string?", force = "boolean?", reload = "boolean?" },
-    run = function(ctx, args)
-      local res = Manage.update({
-        plugins = args and args.plugin or nil,
-        force = args and args.force == true,
-      })
-      if UI.is_interactive(ctx) then
-        UI.show_update_result(res)
-      elseif args and args.reload == true then
-        res.reload = Manage.reload_config()
-      end
-      return res
-    end,
+    script_args = plugin_args,
   })
 
-  rex.action({
+  long_action({
     name = "clutch_sync",
+    cmd = "sync",
     title = "Plugins: Sync",
-    description = "Install missing plugins, clean unused ones, and update all installed plugins.",
-    category = category,
+    description = "Install missing, clean unused, and update installed plugins (runs in the background).",
     keywords = "plugins clutch sync install update clean",
     args = { plugin = "string?", force = "boolean?", reload = "boolean?" },
-    run = function(ctx, args)
-      local res = Manage.sync({
-        plugins = args and args.plugin or nil,
-        force = args and args.force == true,
-      })
-      if UI.is_interactive(ctx) then
-        UI.show_sync_result(res)
-      elseif args and args.reload == true then
-        res.reload = Manage.reload_config()
-      end
-      return res
-    end,
+    script_args = plugin_args,
   })
 
-  rex.action({
+  long_action({
     name = "clutch_clean",
+    cmd = "clean",
     title = "Plugins: Clean Unused",
     description = "Remove plugin directories no longer referenced by your config.",
-    category = category,
     keywords = "plugins clutch clean remove prune",
-    args = { dry_run = "boolean?" },
-    run = function(ctx, args)
-      local res = Manage.clean({ dry_run = args and args.dry_run == true })
-      if UI.is_interactive(ctx) then
-        UI.show_clean_result(res)
-      end
-      return res
+    args = { dry_run = "boolean?", reload = "boolean?" },
+    -- A dry run only lists directories, so it answers right away.
+    sync = function(args)
+      return args.dry_run == true
+    end,
+    sync_run = function()
+      return Manage.clean({ dry_run = true })
+    end,
+    show = UI.show_clean_result,
+    script_args = function(args)
+      return { reload = args.reload }
     end,
   })
 
-  rex.action({
+  long_action({
     name = "clutch_restore",
+    cmd = "restore",
     title = "Plugins: Restore from Lockfile",
-    description = "Checkout exact plugin commits recorded in clutch-lock.json.",
-    category = category,
+    description = "Checkout exact plugin commits recorded in clutch-lock.json (runs in the background).",
     keywords = "plugins clutch restore lockfile rollback",
     args = { plugin = "string?", force = "boolean?", reload = "boolean?" },
-    run = function(ctx, args)
-      local res = Manage.restore({
-        plugins = args and args.plugin or nil,
-        force = args and args.force == true,
-      })
-      if UI.is_interactive(ctx) then
-        UI.show_restore_result(res)
-      elseif args and args.reload == true then
-        res.reload = Manage.reload_config()
-      end
-      return res
-    end,
+    script_args = plugin_args,
   })
 
-  rex.action({
+  long_action({
     name = "clutch_check",
+    cmd = "check",
     title = "Plugins: Check for Updates",
-    description = "Check remote repositories for available plugin updates without modifying local checkouts.",
-    category = category,
+    description = "Fetch remotes and list available updates without changing checkouts (runs in the background).",
     keywords = "plugins clutch check updates outdated",
     args = { plugin = "string?" },
-    run = function(ctx, args)
-      local res = Manage.check({ plugins = args and args.plugin or nil })
-      if UI.is_interactive(ctx) then
-        UI.show_check_result(res)
-      end
-      return res
+    script_args = function(args)
+      return { plugin = args.plugin }
+    end,
+  })
+
+  long_action({
+    name = "clutch_build",
+    cmd = "build",
+    title = "Plugins: Build",
+    description = "Run declared build hooks for installed plugins (runs in the background).",
+    keywords = "plugins clutch build compile",
+    args = { plugin = "string?", reload = "boolean?" },
+    script_args = function(args)
+      return { plugin = args.plugin, reload = args.reload }
     end,
   })
 
   rex.action({
-    name = "clutch_build",
-    title = "Plugins: Build",
-    description = "Run declared build hooks for installed plugins.",
+    name = "clutch_job",
+    title = "Plugins: Last Background Run",
+    description = "Show the result and log of the last background Plugins operation.",
     category = category,
-    keywords = "plugins clutch build compile",
-    args = { plugin = "string?" },
-    run = function(ctx, args)
-      local res = Manage.build({ plugins = args and args.plugin or nil })
+    keywords = "plugins clutch job log result background",
+    run = function(ctx)
       if UI.is_interactive(ctx) then
-        UI.show_build_result(res)
+        UI.show_job()
+        return
       end
+      local res = Job.last() or { state = "none" }
+      res.output = res.log and Job.read_log(res.log) or nil
       return res
     end,
   })

@@ -116,6 +116,27 @@ function M.start(argv, opts)
   if type(rex) == "table" and type(rex.exec) == "table" and type(rex.exec.start) == "function" then
     return rex.exec.start(argv, opts)
   end
+  if opts and opts.detach then
+    -- Outside Rex: hand the command to a background shell and return at once.
+    local inner = { "/bin/sh", "-c", '"$@" </dev/null >/dev/null 2>&1 &', "sh" }
+    for i = 1, #argv do
+      inner[#inner + 1] = argv[i]
+    end
+    local result, err = fallback_exec(inner, { cwd = opts.cwd, env = opts.env })
+    if not result or not result.ok then
+      return nil, err or "Failed to start " .. tostring(argv[1])
+    end
+    return {
+      pid = 0,
+      wait = function()
+        return nil, "detached"
+      end,
+      running = function()
+        return false
+      end,
+      kill = function() end,
+    }, nil
+  end
   -- Fallback synchronous wrapper for non-Rex environments (e.g. unit tests under luajit/lua)
   local result, err = fallback_exec(argv, opts)
   if not result then
@@ -184,11 +205,20 @@ function M.find_git()
   return M.which("git")
 end
 
+--- Locate the `rex` CLI. The Rex server's PATH often lacks it (Rex for Mac bundles its own
+--- copy), so `REX_BIN_DIR` and the app bundles are checked before the usual directories.
 ---@return string?
 function M.find_rex_cli()
-  return M.which("rex", {
-    "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex",
-  })
+  local extra = {}
+  local bin_dir = os.getenv("REX_BIN_DIR")
+  if bin_dir and bin_dir ~= "" then
+    extra[#extra + 1] = bin_dir .. "/rex"
+  end
+  local home = os.getenv("HOME") or ""
+  extra[#extra + 1] = home
+    .. "/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+  extra[#extra + 1] = "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+  return M.which("rex", extra)
 end
 
 function M.clear_cache()

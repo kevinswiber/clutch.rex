@@ -39,6 +39,25 @@ local function try_mkdir(dir)
   return res ~= nil and res.ok == true
 end
 
+--- Whether another process holds a live (not stale) lock, without taking it.
+---@return boolean held
+---@return integer? age seconds the lock has been held
+function M.held()
+  if depth > 0 then
+    return false, nil
+  end
+  local dir = M.path()
+  if not Fs.is_dir(dir) then
+    return false, nil
+  end
+  local started = lock_started(dir)
+  local age = started and (os.time() - started) or nil
+  if age and age > stale_after() then
+    return false, age
+  end
+  return true, age
+end
+
 --- Acquire the lock, or explain who holds it.
 ---@return boolean ok
 ---@return string? err

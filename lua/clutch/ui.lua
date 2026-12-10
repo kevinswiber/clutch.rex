@@ -1,3 +1,4 @@
+local Job = require("clutch.manage.job")
 local Manage = require("clutch.manage")
 
 ---@class ClutchUI
@@ -179,16 +180,99 @@ function M.show_plugin_detail(p)
   end
 
   local choice = pick("Plugin: " .. p.name, items)
-  if choice == "install" then
-    M.show_install_result(Manage.install({ plugins = p.name }))
-  elseif choice == "update" then
-    M.show_update_result(Manage.update({ plugins = p.name }))
-  elseif choice == "log" then
+  local titles = {
+    install = "Plugins: Install",
+    update = "Plugins: Update",
+    restore = "Plugins: Restore",
+    build = "Plugins: Build",
+  }
+  if choice == "log" then
     M.show_plugin_log(p.name)
-  elseif choice == "restore" then
-    M.show_restore_result(Manage.restore({ plugins = p.name }))
-  elseif choice == "build" then
-    M.show_build_result(Manage.build({ plugins = p.name }))
+  elseif choice and titles[choice] then
+    M.show_started(titles[choice] .. " " .. p.name, Job.start(choice, { plugin = p.name }))
+  end
+end
+
+--- Tell the user a background run started (or why it didn't).
+---@param title string
+---@param res {started: boolean, log?: string, error?: string, busy?: string}
+function M.show_started(title, res)
+  local lines = {}
+  if res.started then
+    lines[#lines + 1] = {
+      title = "Started in the background",
+      subtitle = "Rex reloads its config when plugins change. Results: Plugins: Last Background Run",
+      icon = "arrow.triangle.2.circlepath",
+    }
+  else
+    lines[#lines + 1] = {
+      title = res.busy and "Another operation is running" or "Could not start",
+      subtitle = res.error,
+      icon = "exclamationmark.triangle",
+    }
+  end
+  if res.log then
+    lines[#lines + 1] = { title = "Log", subtitle = res.log, icon = "doc.text" }
+  end
+  M.show_report(title, lines, false)
+end
+
+---@param t any
+---@return string
+local function fmt_time(t)
+  if type(t) ~= "number" then
+    return "?"
+  end
+  return os.date("%Y-%m-%d %H:%M:%S", t)
+end
+
+--- One-line description of the last background run.
+---@param last table?
+---@return string
+function M.job_subtitle(last)
+  if not last then
+    return "No background run yet"
+  end
+  local cmd = tostring(last.cmd or "?")
+  if last.state ~= "finished" then
+    return cmd .. " · running since " .. fmt_time(last.started_at)
+  end
+  return cmd .. " · " .. (last.ok and "finished" or "FAILED") .. " " .. fmt_time(last.finished_at)
+end
+
+--- Show the result of the last background run.
+function M.show_job()
+  local last = Job.last()
+  local lines = {
+    {
+      title = M.job_subtitle(last),
+      subtitle = last and last.log or nil,
+      icon = (last and last.state == "finished" and not last.ok) and "exclamationmark.triangle" or "clock",
+    },
+  }
+  local hooks = false
+  for line in tostring(last and last.summary or ""):gmatch("[^\n]+") do
+    local trimmed = line:gsub("^%s+", "")
+    if trimmed:sub(1, 5) == "shell" then
+      hooks = true
+    end
+    lines[#lines + 1] = { title = trimmed, icon = "circle" }
+  end
+  if last and last.state == "finished" and last.changed then
+    lines[#lines + 1] = {
+      title = last.reload and "Reloaded the Rex config" or "Rex config not reloaded (reload=false)",
+      icon = "arrow.clockwise",
+    }
+  end
+  local items = {}
+  if hooks then
+    items[1] = { id = "shell", title = "Review Shell Hooks", icon = "terminal" }
+  end
+  for i, line in ipairs(lines) do
+    items[#items + 1] = { id = "item:" .. i, title = line.title, subtitle = line.subtitle, icon = line.icon }
+  end
+  if pick("Plugins: Last Background Run", items) == "shell" then
+    M.show_shell()
   end
 end
 
@@ -226,69 +310,6 @@ function M.show_status()
     local p = by_name[choice:sub(8)]
     if p then
       M.show_plugin_detail(p)
-    end
-  end
-end
-
---- Prompt the user to approve/inspect/skip any pending or modified shell hooks.
----@param pending table[]?
----@param changed table[]?
-function M.prompt_shell_hooks(pending, changed)
-  local queue = {}
-  for _, item in ipairs(changed or {}) do
-    queue[#queue + 1] = { name = item.name, shells = item.shells, entries = item.entries, reason = "changed" }
-  end
-  for _, item in ipairs(pending or {}) do
-    queue[#queue + 1] = { name = item.name, shells = item.shells, entries = item.entries, reason = "pending" }
-  end
-
-  for _, item in ipairs(queue) do
-    local verb = item.reason == "changed" and "updated its shell hooks" or "includes shell hooks"
-    local shell_list = table.concat(item.shells or {}, ", ")
-    local done = false
-    while not done do
-      local choice = pick(
-        item.name .. " " .. verb .. " (" .. shell_list .. ")",
-        {
-          {
-            id = "approve",
-            title = "Enable Shell Hooks",
-            subtitle = "SHA-256 pin and add to " .. Manage.shell_status().loader_dir .. "/init.*",
-            icon = "checkmark.shield",
-          },
-          {
-            id = "inspect",
-            title = "Inspect Hook Files",
-            subtitle = "View hook paths and SHA-256 digests before deciding",
-            icon = "magnifyingglass",
-          },
-          {
-            id = "skip",
-            title = "Skip / Keep Disabled",
-            subtitle = "You can review later via `Plugins: Shell Hooks`",
-            icon = "xmark.circle",
-          },
-        },
-        "Review shell hooks before enabling"
-      )
-      if choice == "approve" then
-        Manage.shell_approve(item.name)
-        done = true
-      elseif choice == "inspect" then
-        local inspect_lines = {}
-        for _, sh in ipairs({ "zsh", "bash", "fish" }) do
-          for _, h in ipairs((item.entries and item.entries[sh]) or {}) do
-            inspect_lines[#inspect_lines + 1] = {
-              title = "[" .. sh .. "] " .. h.rel .. " (" .. h.state .. ")",
-              subtitle = h.path .. (h.sha256 and (" · sha256:" .. h.sha256:sub(1, 12)) or ""),
-              icon = "doc.text",
-            }
-          end
-        end
-        M.show_report("Shell Hooks: " .. item.name, inspect_lines, false)
-      else
-        done = true
-      end
     end
   end
 end
@@ -375,56 +396,6 @@ function M.show_shell()
   end
 end
 
-function M.show_install_result(res)
-  M.prompt_shell_hooks(res.shell_pending, res.shell_changed)
-  local lines = {}
-  for _, item in ipairs(res.installed or {}) do
-    lines[#lines + 1] = {
-      title = "Installed " .. item.name,
-      subtitle = (item.tag or item.branch or "") .. (item.commit and (" @" .. item.commit) or ""),
-      icon = "checkmark.circle",
-    }
-  end
-  for _, item in ipairs(res.failed or {}) do
-    lines[#lines + 1] = {
-      title = "Failed: " .. item.name,
-      subtitle = item.error,
-      icon = "exclamationmark.triangle",
-    }
-  end
-  if #lines == 0 then
-    lines[1] = { title = "All plugins already installed", icon = "checkmark.circle" }
-  end
-  M.show_report("Plugins: Install", lines, #(res.installed or {}) > 0)
-end
-
-function M.show_update_result(res)
-  M.prompt_shell_hooks(res.shell_pending, res.shell_changed)
-  local lines = {}
-  for _, item in ipairs(res.updated or {}) do
-    lines[#lines + 1] = {
-      title = "Updated " .. item.name .. " (" .. tostring(item.from or "?") .. " -> " .. tostring(item.to or "?") .. ")",
-      subtitle = item.subject,
-      icon = "checkmark.circle",
-    }
-  end
-  for _, item in ipairs(res.failed or {}) do
-    lines[#lines + 1] = {
-      title = "Failed: " .. item.name,
-      subtitle = item.error,
-      icon = "exclamationmark.triangle",
-    }
-  end
-  if #lines == 0 then
-    lines[1] = {
-      title = "All plugins up to date",
-      subtitle = #(res.pinned or {}) > 0 and ("Pinned: " .. table.concat(res.pinned, ", ")) or nil,
-      icon = "checkmark.circle",
-    }
-  end
-  M.show_report("Plugins: Update", lines, #(res.updated or {}) > 0)
-end
-
 function M.show_clean_result(res)
   local lines = {}
   local verb = res.dry_run and "Would remove " or "Removed "
@@ -438,91 +409,6 @@ function M.show_clean_result(res)
     lines[1] = { title = "No unused plugins to clean", icon = "checkmark.circle" }
   end
   M.show_report("Plugins: Clean", lines, false)
-end
-
-function M.show_restore_result(res)
-  local lines = {}
-  for _, item in ipairs(res.restored or {}) do
-    lines[#lines + 1] = {
-      title = "Restored " .. item.name .. " (" .. tostring(item.from or "?") .. " -> " .. tostring(item.to or "?") .. ")",
-      icon = "lock",
-    }
-  end
-  for _, item in ipairs(res.failed or {}) do
-    lines[#lines + 1] = { title = "Failed: " .. item.name, subtitle = item.error, icon = "exclamationmark.triangle" }
-  end
-  if #lines == 0 then
-    lines[1] = { title = "All plugins already match clutch-lock.json", icon = "checkmark.circle" }
-  end
-  M.show_report("Plugins: Restore", lines, #(res.restored or {}) > 0)
-end
-
-function M.show_check_result(res)
-  local lines = {}
-  for _, item in ipairs(res.updates or {}) do
-    lines[#lines + 1] = {
-      title = item.name .. " (" .. tostring(item.behind) .. " commit(s) behind)",
-      subtitle = tostring(item.current) .. " -> " .. tostring(item.target) .. " (" .. tostring(item.ref) .. ")",
-      icon = "arrow.down.circle",
-    }
-  end
-  for _, item in ipairs(res.failed or {}) do
-    lines[#lines + 1] = { title = "Failed: " .. item.name, subtitle = item.error, icon = "exclamationmark.triangle" }
-  end
-  if #lines == 0 then
-    lines[1] = { title = "All plugins are up to date", icon = "checkmark.circle" }
-  end
-  M.show_report("Plugins: Check Updates", lines, false)
-end
-
-function M.show_build_result(res)
-  local lines = {}
-  for _, name in ipairs(res.built or {}) do
-    lines[#lines + 1] = { title = "Built " .. name, icon = "hammer" }
-  end
-  for _, item in ipairs(res.failed or {}) do
-    lines[#lines + 1] = { title = "Failed: " .. item.name, subtitle = item.error, icon = "exclamationmark.triangle" }
-  end
-  if #lines == 0 then
-    lines[1] = { title = "No plugins had build steps to run", icon = "checkmark.circle" }
-  end
-  M.show_report("Plugins: Build", lines, false)
-end
-
-function M.show_sync_result(res)
-  local upd = res.update or {}
-  local inst = res.install or {}
-  M.prompt_shell_hooks(upd.shell_pending or inst.shell_pending, upd.shell_changed or inst.shell_changed)
-  local lines = {}
-  for _, item in ipairs(res.install and res.install.installed or {}) do
-    lines[#lines + 1] = { title = "Installed " .. item.name, subtitle = item.commit, icon = "arrow.down.circle" }
-  end
-  for _, name in ipairs(res.clean and res.clean.removed or {}) do
-    lines[#lines + 1] = { title = "Cleaned " .. name, icon = "trash" }
-  end
-  for _, item in ipairs(res.update and res.update.updated or {}) do
-    lines[#lines + 1] = {
-      title = "Updated " .. item.name .. " (" .. tostring(item.from or "?") .. " -> " .. tostring(item.to or "?") .. ")",
-      subtitle = item.subject,
-      icon = "checkmark.circle",
-    }
-  end
-  for _, bucket in ipairs({ res.install, res.clean, res.update }) do
-    for _, item in ipairs(bucket and bucket.failed or {}) do
-      lines[#lines + 1] = {
-        title = "Failed: " .. item.name,
-        subtitle = item.error,
-        icon = "exclamationmark.triangle",
-      }
-    end
-  end
-  if #lines == 0 then
-    lines[1] = { title = "Everything is already in sync", icon = "checkmark.circle" }
-  end
-  local changed = #(res.install and res.install.installed or {}) > 0
-    or #(res.update and res.update.updated or {}) > 0
-    or #(res.clean and res.clean.removed or {}) > 0
-  M.show_report("Plugins: Sync", lines, changed)
 end
 
 function M.show_verify(res)
@@ -604,6 +490,7 @@ function M.show_home()
 
   local choice = pick("Plugins (clutch)", {
     { id = "status", title = "Installed & Configured Plugins", subtitle = summary, icon = "shippingbox" },
+    { id = "job", title = "Last Background Run", subtitle = M.job_subtitle(Job.last()), icon = "clock" },
     { id = "sync", title = "Sync", subtitle = "Install missing, clean unused, and update plugins", icon = "arrow.triangle.2.circlepath" },
     { id = "install", title = "Install", subtitle = "Clone missing plugins", icon = "arrow.down.circle" },
     { id = "update", title = "Update", subtitle = "Fetch and update installed plugins", icon = "arrow.up.circle" },
@@ -618,22 +505,21 @@ function M.show_home()
     { id = "reload", title = "Reload Rex Config", subtitle = "Run `rex config reload`", icon = "arrow.clockwise" },
   }, "Choose a plugin action")
 
+  local background = {
+    sync = "Plugins: Sync",
+    install = "Plugins: Install",
+    update = "Plugins: Update",
+    check = "Plugins: Check for Updates",
+    clean = "Plugins: Clean",
+    restore = "Plugins: Restore",
+    build = "Plugins: Build",
+  }
   if choice == "status" then
     M.show_status()
-  elseif choice == "sync" then
-    M.show_sync_result(Manage.sync())
-  elseif choice == "install" then
-    M.show_install_result(Manage.install())
-  elseif choice == "update" then
-    M.show_update_result(Manage.update())
-  elseif choice == "check" then
-    M.show_check_result(Manage.check())
-  elseif choice == "clean" then
-    M.show_clean_result(Manage.clean())
-  elseif choice == "restore" then
-    M.show_restore_result(Manage.restore())
-  elseif choice == "build" then
-    M.show_build_result(Manage.build())
+  elseif choice and background[choice] then
+    M.show_started(background[choice], Job.start(choice))
+  elseif choice == "job" then
+    M.show_job()
   elseif choice == "health" then
     M.show_health(Manage.health())
   elseif choice == "verify" then
