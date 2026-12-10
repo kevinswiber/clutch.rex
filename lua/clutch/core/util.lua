@@ -341,9 +341,12 @@ local function json_escape(str)
   end) .. '"'
 end
 
+--- The value JSON `null` stands for while a call with `opts.null` runs (see `M.json_decode`).
+local null_value = nil
+
 local function pure_json_encode(val)
   local tv = type(val)
-  if val == nil then
+  if val == nil or (null_value ~= nil and rawequal(val, null_value)) then
     return "null"
   elseif tv == "boolean" then
     return val and "true" or "false"
@@ -496,7 +499,7 @@ local function pure_json_decode(str)
       return false
     elseif str:sub(pos, pos + 3) == "null" then
       pos = pos + 4
-      return nil
+      return null_value
     else
       local num = str:match("^%-?%d+%.?%d*[eE]?[%+%-]?%d*", pos)
       if num and #num > 0 then
@@ -514,11 +517,21 @@ local function pure_json_decode(str)
   return val
 end
 
+--- With `opts.null`, that value is written as `null` (and Lua's own encoder is used).
 ---@param val any
----@param opts? {indent?: boolean}
+---@param opts? {indent?: boolean, null?: any}
 ---@return string?
 ---@return string?
 function M.json_encode(val, opts)
+  if opts and opts.null ~= nil then
+    null_value = opts.null
+    local ok, res = pcall(pure_json_encode, val)
+    null_value = nil
+    if ok then
+      return res, nil
+    end
+    return nil, tostring(res)
+  end
   if type(rex) == "table" and type(rex.json) == "table" and type(rex.json.encode) == "function" then
     return rex.json.encode(val, opts)
   end
@@ -529,10 +542,22 @@ function M.json_encode(val, opts)
   return nil, tostring(res)
 end
 
+--- JSON `null` decodes as nil, so an object member that is `null` is absent, unless
+--- `opts.null` gives a value to stand for it (and Lua's own decoder is used).
 ---@param str string
+---@param opts? {null?: any}
 ---@return any
 ---@return string?
-function M.json_decode(str)
+function M.json_decode(str, opts)
+  if opts and opts.null ~= nil then
+    null_value = opts.null
+    local ok, res = pcall(pure_json_decode, str)
+    null_value = nil
+    if ok then
+      return res, nil
+    end
+    return nil, tostring(res)
+  end
   if type(rex) == "table" and type(rex.json) == "table" and type(rex.json.decode) == "function" then
     return rex.json.decode(str)
   end

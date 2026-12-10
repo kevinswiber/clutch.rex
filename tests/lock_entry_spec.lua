@@ -53,6 +53,11 @@ T.test("install and restore fail a plugin whose lockfile entry is unusable, befo
     { label = "short commit", json = ('{ "branch": "main", "commit": "%s" }'):format(repo.head():sub(1, 7)) },
     { label = "a number", json = "42" },
     { label = "a string", json = '"main"' },
+    { label = "null", json = "null" },
+    { label = "null commit", json = '{ "branch": "main", "commit": null }' },
+    { label = "null branch", json = ('{ "branch": null, "commit": "%s" }'):format(repo.head()) },
+    { label = "null url", json = ('{ "branch": "main", "commit": "%s", "url": null }'):format(repo.head()) },
+    { label = "boolean branch", json = ('{ "branch": false, "commit": "%s" }'):format(repo.head()) },
   }
   for _, case in ipairs(cases) do
     for _, op in ipairs({ "install", "restore" }) do
@@ -65,6 +70,37 @@ T.test("install and restore fail a plugin whose lockfile entry is unusable, befo
       T.assert_true(err and err:find("lockfile", 1, true), op .. " with " .. case.label .. ": " .. Util.inspect(res))
       T.assert_true(not Fs.exists(Config.plugins.le.dir), op .. " with " .. case.label .. " installed something")
       T.assert_eq(#staging_left(opts), 0, op .. " with " .. case.label .. " left staging")
+    end
+  end
+end)
+
+T.test("a rejected lockfile entry is written back unchanged and keeps failing", function()
+  local good = T.make_repo("lg", "lg")
+  local bad = T.make_repo("lb", "lb")
+  local opts = T.options(Util.join(T.tmp, "lkeep"))
+  local spec = { { url = good.url, name = "lg", opts = {} }, { url = bad.url, name = "lb", opts = {} } }
+  local cases = {
+    ('{ "branch": false, "commit": "%s" }'):format(bad.head()),
+    ('{ "branch": null, "commit": "%s" }'):format(bad.head()),
+    "null",
+  }
+  for _, json in ipairs(cases) do
+    Fs.rm_rf(opts.root)
+    Fs.mkdir_p(Util.dirname(opts.lockfile))
+    Fs.write_file(opts.lockfile, '{ "lb": ' .. json .. " }\n")
+    for run = 1, 2 do
+      -- Each run starts from a fresh config load, as a separate `rex do` would.
+      T.load(spec, opts, { "lg", "lb" })
+      require("clutch.manage.lock").reset()
+      local res = clutch.install()
+      T.assert_true(error_of(res, "lb"), json .. " run " .. run .. ": " .. Util.inspect(res))
+      T.assert_true(not Fs.exists(Config.plugins.lb.dir), json .. " run " .. run .. " installed it")
+      T.assert_true(error_of(res, "lg") == nil, Util.inspect(res))
+      -- The good plugin's pin was written, and the bad entry is as it was.
+      local text = Fs.read_file(opts.lockfile)
+      T.assert_true(text:find('"lg"', 1, true), text)
+      local compact = text:gsub("%s", "")
+      T.assert_true(compact:find('"lb":' .. json:gsub("%s", ""), 1, true), json .. " rewritten: " .. text)
     end
   end
 end)

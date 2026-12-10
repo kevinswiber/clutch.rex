@@ -169,6 +169,17 @@ for installed plugins and clutch.rex too. Only a missing entry is skipped. `Lock
 entry that isn't an object into one with no commit, so status, verify, health, and
 `strict_lockfile` read it without raising, and health reports it.
 
+Revisited a fourth time 2026-12-10 (external review): both JSON decoders (Rex's and ours) read a
+member whose value is `null` as an absent key, so `"name": null` lost the entry (restore then
+installed the remote tip with no failure) and `"branch": null` passed the check. And `Lock.update`
+rewrote an entry it kept but couldn't use in its normal shape, so a boolean `branch` became
+`"main"` and the next run accepted the pin. Now `Lock.load` decodes with our own decoder and a
+stand-in value for `null` (`Util.json_decode(s, { null = ... })`); an entry that is `null`
+counts as not an object, and a `null` member is remembered so `check_entry` rejects it. An
+entry `check_entry` rejects that `Lock.update` keeps is written back as it was read (same
+values, compact, keys sorted), never normalized. The lockfile is read by our Lua decoder rather
+than Rex's at config load too (only with `strict_lockfile`); it is small, so that costs little.
+
 **Trade-offs:** Restore compares commits only, so it accepts the locked commit from a fork the
 lockfile didn't name. A malformed entry blocks installing its plugin with `lockfile_install` on
 until it is fixed or removed, rather than falling back to the remote tip.
