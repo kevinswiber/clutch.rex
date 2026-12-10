@@ -15,7 +15,41 @@ function M.get_name(pkg)
   local name = pkg:sub(-4) == ".git" and pkg:sub(1, -5) or pkg
   name = name:sub(-1) == "/" and name:sub(1, -2) or name
   local slash = name:reverse():find("/", 1, true)
-  return slash and name:sub(#name - slash + 2) or name:gsub("[^%w%._%-]+", "_")
+  name = slash and name:sub(#name - slash + 2) or name
+  return (name:gsub("[^%w%._%-]+", "_"))
+end
+
+--- Directory names under `Config.options.root` that clutch.rex manages itself.
+---@return table<string, boolean>
+local function reserved_names()
+  local reserved = { shell = true, ["clutch.rex"] = true }
+  if Config.me then
+    reserved[Util.basename(Config.me)] = true
+  end
+  return reserved
+end
+
+--- Check that a plugin name is safe to use as a single directory under the plugin root.
+---@param name any
+---@return boolean ok
+---@return string? reason
+function M.validate_name(name)
+  if type(name) ~= "string" or name == "" then
+    return false, "must be a non-empty string"
+  end
+  if not name:match("^[%w%._%-]+$") then
+    return false, "may only contain letters, digits, `.`, `_`, and `-`"
+  end
+  if name:sub(1, 1) == "." then
+    return false, "must not start with `.`"
+  end
+  if name:sub(-8) == ".cloning" then
+    return false, "must not end with `.cloning`"
+  end
+  if reserved_names()[name] then
+    return false, "is reserved by clutch.rex"
+  end
+  return true
 end
 
 ---@param spec? any
@@ -173,6 +207,16 @@ function Spec:add_fragment(raw, opts)
   if not name or name == "" then
     self:error("Invalid plugin spec (missing name, url, or dir): " .. Util.inspect(raw))
     return nil
+  end
+  for _, candidate in ipairs({ name, raw.name }) do
+    local ok, reason = M.validate_name(candidate)
+    if candidate ~= nil and not ok then
+      self:error(("Invalid plugin name %s: %s. Set `name` to a plain directory name."):format(
+        Util.inspect(candidate),
+        reason
+      ))
+      return nil
+    end
   end
 
   -- Find existing plugin by name, url, or dir

@@ -165,6 +165,7 @@ Approve hooks interactively when prompted after **Plugins: Sync** / **Plugins: I
 ## Security
 
 - **`clutch.lua` sandboxing:** Plugin self-metadata runs in an empty Lua sandbox (no globals, no bytecode) with an explicit allowlist (`name`, `main`, `dependencies`, `opts`, `shell`). Plugins cannot inject `build`, `init`, `config`, `settings`, `keys`, or `actions`.
+- **Plugin names:** A plugin's `name` (explicit, derived from its URL, or set by its own `clutch.lua`) must be a single directory name of letters, digits, `.`, `_`, and `-`. Names starting with `.`, ending in `.cloning`, or reserved by clutch.rex (`shell`, `clutch.rex`) are rejected, so no spec can place a plugin outside the plugin root.
 - **Git hardening:** All git commands run with `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.ext.allow=never`; `http://` and `git://` URLs are rejected by default (`security.allow_insecure_urls = false`).
 - **Lockfile integrity:** `clutch_install` honors exact 40-char SHAs in `clutch-lock.json` by default (`security.lockfile_install = true`). Set `security.strict_lockfile = true` to refuse loading remote plugins whose `HEAD` or working tree diverges from `clutch-lock.json`, and `verify_signature = true` (global or per-plugin) to require valid GPG/SSH git signatures.
 

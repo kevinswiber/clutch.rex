@@ -12,6 +12,7 @@ local Loader = require("clutch.core.loader")
 local Lock = require("clutch.manage.lock")
 local Process = require("clutch.core.process")
 local Semver = require("clutch.manage.semver")
+local SpecMod = require("clutch.core.spec")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
 
@@ -425,6 +426,39 @@ test("pkg metadata: clutch.lua inside plugin repo merges optional base spec", fu
   local mod = require("pkg_plug")
   assert_eq(mod.opts.from_pkg, true)
   assert_eq(mod.opts.override_me, "user")
+end)
+
+test("spec: plugin names must be a single safe directory under the root", function()
+  local function errors_for(raw)
+    local spec = SpecMod.Spec.new({ raw })
+    local msgs = {}
+    for _, n in ipairs(spec.notifs) do
+      if n.level == "error" then
+        msgs[#msgs + 1] = n.msg
+      end
+    end
+    return msgs, spec
+  end
+
+  for _, bad in ipairs({ "../escape", "..", ".", ".hidden", "a/b", "sp ace", "shell", "clutch.rex", "x.cloning" }) do
+    local msgs, spec = errors_for({ "owner/repo", name = bad })
+    assert_eq(#msgs, 1, "expected one error for name " .. bad)
+    assert_true(msgs[1]:find("Invalid plugin name", 1, true) ~= nil, msgs[1])
+    assert_true(spec.plugins[bad] == nil, "invalid plugin must not be registered: " .. bad)
+  end
+
+  -- A URL ending in `..` must not derive a traversal name.
+  local msgs = errors_for({ url = "https://example.com/owner/.." })
+  assert_eq(#msgs, 1, "URL-derived `..` name should be rejected")
+
+  -- Unsafe characters in a derived name are sanitized rather than rejected.
+  assert_eq(SpecMod.get_name("https://example.com/owner/we ird.git"), "we_ird")
+
+  for _, good in ipairs({ "repo", "my-plugin.rex", "under_score", "v1.2" }) do
+    local ok_msgs, spec = errors_for({ "owner/repo", name = good })
+    assert_eq(#ok_msgs, 0, "valid name rejected: " .. good)
+    assert_true(spec.plugins[good] ~= nil)
+  end
 end)
 
 test("hardening: owner/repo shorthand, dev.patterns fallback, and self-clean guard", function()
