@@ -710,7 +710,9 @@ function M.partial_error(err, dir, name, opts)
       e.message = e.message
         .. (" (%s: its files may have changed in the %s)"):format(name or dir, tostring(opts.what or "step"))
     elseif opts.list == "state" then
-      e.message = e.message .. (" (%s: %s)"):format(name or dir, tostring(opts.what or "its state changed"))
+      if opts.what then
+        e.message = e.message .. (" (%s: %s)"):format(name or dir, opts.what)
+      end
     else
       e.message = e.message .. (" (%s changed before the error"):format(name or dir)
         .. (partial and ", its files may be half changed and it is " .. recovery_hint() .. ")" or ")")
@@ -1734,7 +1736,7 @@ end
 ---@param dir string
 ---@param sha string
 ---@return boolean
-local function at_commit(dir, sha)
+function M.at_commit(dir, sha)
   local idx = M.exec({ "diff-index", "--cached", "--quiet", "--ignore-submodules=none", sha, "--" }, { cwd = dir })
   if not idx or not idx.ok then
     return false
@@ -1743,9 +1745,93 @@ local function at_commit(dir, sha)
   return wt ~= nil and wt.ok == true
 end
 
+-- On a sparse checkout, ask Git which added/type-changed paths it will
+-- materialize. Both commands are read-only. The SHA and Git arguments stay
+-- separate from the shell program, and paths pass directly through a NUL pipe.
+local function sparse_targets(dir, sha)
+  local pipe = [[
+    "$@" diff-index --cached -R --name-only --no-renames --diff-filter=AT -z "$0" -- |
+      "$@" sparse-checkout check-rules -z
+  ]]
+  local argv = { "/bin/sh", "-c", pipe, sha, M.bin() }
+  Util.list_extend(argv, GIT_SAFE_FLAGS)
+  Oplock.ensure()
+  local res = Process.exec(argv, { cwd = dir, env = GIT_ENV, timeout = 30 })
+  local selected = {}
+  if res and res.ok then
+    for _, path in ipairs(split_z(res.stdout)) do
+      selected[path] = true
+    end
+  end
+  -- Git versions without check-rules leave the decision to the real, marked
+  -- checkout. Guessing sparse membership could block an otherwise valid update.
+  return selected
+end
+
+-- read-tree's dry run permits overwriting ignored files. Compare the target with
+-- the current index (which can already be at the target on a retry). Look under
+-- the affected roots so an ignored file in a leading directory is visible too.
+local function ignored_obstruction(dir, sha)
+  local raw, err = list_z(dir, { "diff-index", "--cached", "-R", "--raw", "--no-renames",
+    "--diff-filter=AT", "-z", sha, "--" })
+  if not raw or #raw == 0 then
+    return nil, err
+  end
+  local config = M.exec({ "config", "--bool", "--get-regexp", "^core\\.(ignorecase|sparsecheckout)$" }, { cwd = dir })
+  if not config or (not config.ok and config.code ~= 1) then
+    return nil, "Could not read checkout settings in " .. dir
+  end
+  local icase = config.stdout:find("core.ignorecase true", 1, true)
+  local sparse = config.stdout:find("core.sparsecheckout true", 1, true) and sparse_targets(dir, sha)
+  local function key(path)
+    return icase and path:lower() or path
+  end
+  local files, dirs, roots, seen = {}, {}, {}, {}
+  for i = 1, #raw, 2 do
+    local path = raw[i + 1]
+    if not sparse or sparse[path] then
+      local mode = raw[i]:match("^:%d+ (%d+)")
+      local root = path:match("^[^/]+")
+      if not seen[key(root)] then
+        seen[key(root)] = true
+        roots[#roots + 1] = (icase and ":(icase,literal)" or ":(literal)") .. root
+      end
+      path = key(path)
+      if mode == "160000" then
+        dirs[path] = true -- Git leaves an existing submodule directory in place.
+      else
+        files[path] = true
+      end
+      for parent in path:gmatch("()/") do
+        dirs[path:sub(1, parent - 1)] = true
+      end
+    end
+  end
+  for _, range in ipairs(arg_ranges(roots)) do
+    local args = { "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--" }
+    for i = range[1], range[2] do
+      args[#args + 1] = roots[i]
+    end
+    local paths, why = list_z(dir, args)
+    if not paths then
+      return nil, why
+    end
+    for _, path in ipairs(paths) do
+      local name = key(path)
+      if dirs[name] or files[name] then
+        return path
+      end
+      for slash in name:gmatch("()/") do
+        if files[name:sub(1, slash - 1)] then
+          return path
+        end
+      end
+    end
+  end
+end
+
 -- Record every ordinary target until the checkout is reconciled. A failed checkout
--- can create even ignored files before Git writes its index. Only Git's dry run
--- can establish a refusal before the real command starts.
+-- can create even ignored files before Git writes its index.
 local function begin_checkout(mark, sha)
   local previous, err = Fs.read_all(mark)
   if not previous then
@@ -1850,7 +1936,7 @@ end
 --- is raised as `M.partial_error`, naming the plugin.
 ---@param plugin table
 ---@param target {kind: string, ref: string, commit?: string, branch?: string, tag?: string}
----@param opts? {force?: boolean, fresh?: boolean}
+---@param opts? {force?: boolean, fresh?: boolean, before_write?: fun()}
 ---@return boolean ok
 ---@return string? err
 ---@return boolean? moved
@@ -1879,7 +1965,7 @@ function M.checkout(plugin, target, opts)
         -- changes no file, so it may finish without force; any other change stops it.
         sha = target.commit or M.rev_parse(dir, target.ref)
         local held = M.incomplete_reason(plugin) == M.CHECKOUT_INCOMPLETE
-        if not (held and sha and at_commit(dir, sha)) then
+        if not (held and sha and M.at_commit(dir, sha)) then
           return false,
             "Working tree has uncommitted changes (skipping checkout)"
               .. (held and ("; held back: " .. M.CHECKOUT_INCOMPLETE) or "")
@@ -1921,6 +2007,9 @@ function M.checkout(plugin, target, opts)
   local function body()
     if discard then
       -- Its record stays until HEAD has moved too, holding the plugin back if this run stops.
+      if opts.before_write then
+        opts.before_write()
+      end
       local ok, err, dchanged = M.discard_changes(dir, sha, { keep_record = true })
       st.changed = dchanged == true
       if not ok then
@@ -1956,11 +2045,18 @@ function M.checkout(plugin, target, opts)
       if not probe or not probe.ok then
         return refused(exec_error(probe, why, "git read-tree"))
       end
+      local blocker, problem = ignored_obstruction(dir, sha)
+      if blocker or problem then
+        return refused(problem or ("An ignored file would be overwritten by checkout: " .. blocker))
+      end
       if mark then
         local ok, merr = begin_checkout(mark, sha)
         if not ok then
           return refused("Could not record checkout target: " .. tostring(merr))
         end
+      end
+      if opts.before_write then
+        opts.before_write()
       end
       st.changed = true
     end
@@ -2054,7 +2150,7 @@ function M.update_submodules(plugin, checked_out)
     -- An ordinary checkout stopped partway: the mark goes only once the files and the index
     -- are at HEAD again (a later checkout, or a forced discard, puts them there).
     local head = M.head_commit(dir) or M.rev_parse(dir, "HEAD")
-    if not head or (checked_out ~= head and not at_commit(dir, head)) then
+    if not head or (checked_out ~= head and not M.at_commit(dir, head)) then
       return false, "Held back: " .. M.CHECKOUT_INCOMPLETE
     end
     local ok, err = check_abandoned_files(dir, mark, content, head)

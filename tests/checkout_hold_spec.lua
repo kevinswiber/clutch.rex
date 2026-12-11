@@ -99,7 +99,7 @@ for _, sub in ipairs({ true, false }) do
     local res = clutch.update()
     T.assert_eq(#res.failed, 1, Util.inspect(res))
     T.assert_true(res.failed[1].error:find("stopped partway", 1, true), res.failed[1].error)
-    T.assert_true(Script.format("update", res):find("retry Update or Restore", 1, true), Script.format("update", res))
+    T.assert_true(Script.format("update", res):find("Retry Update or Restore", 1, true), Script.format("update", res))
     T.assert_true(Script.changed("update", res), "reports a change: " .. Util.inspect(res))
     T.assert_eq(Fs.read_file(Util.join(dir, "lua", name, "new.lua")), "return 'new'\n", "git wrote the file")
     assert_partial(dir, name, before)

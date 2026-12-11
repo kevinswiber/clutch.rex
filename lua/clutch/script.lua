@@ -288,7 +288,13 @@ local function notes(item)
     list[#list + 1] = "discarded local changes"
   end
   if item.checkout_incomplete then
-    list[#list + 1] = "checkout stopped partway (retry Update or Restore)"
+    if item.checkout_retry == "plain" then
+      list[#list + 1] = "checkout stopped partway. Retry Update or Restore"
+    elseif item.checkout_retry == "force" then
+      list[#list + 1] = "checkout stopped partway. Save local edits, move any files Git reports in the way, then retry with force=true"
+    else
+      list[#list + 1] = "checkout stopped partway. A plain retry requires tracked files and index at the target. Otherwise save local edits and retry with force=true"
+    end
   elseif item.discard_incomplete then
     list[#list + 1] = "files partly changed, held back until a run with force=true finishes"
   end
@@ -465,7 +471,7 @@ function M.format(cmd, res)
       elseif c.list == "attempted" and not named[c.name] then
         named[c.name] = true
         add(lines, "touched", ("%s (files may have changed in the %s)"):format(tostring(c.name), tostring(c.what)))
-      elseif c.list == "state" and not named[c.name] then
+      elseif c.list == "state" and c.what and not named[c.name] then
         named[c.name] = true
         add(lines, "changed", ("%s (%s)"):format(tostring(c.name), tostring(c.what)))
       end

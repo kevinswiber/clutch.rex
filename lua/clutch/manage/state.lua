@@ -33,10 +33,12 @@ local function pins()
   end
   local out = {}
   local content, err, missing = Fs.read_all(Config.options.lockfile)
-  if missing then
+  if missing or (content and Util.trim(content) == "") then
     return out
   end
-  assert(content, err)
+  if not content then
+    error(err, 0)
+  end
   local ok, decoded = pcall(Util.json_decode, content, { null = NULL })
   if not ok or type(decoded) ~= "table" or decoded == NULL then
     error("Could not decode " .. Config.options.lockfile, 0)
@@ -79,7 +81,10 @@ end
 --- Read the state now.
 ---@return table<string, table>
 function M.snapshot()
-  local records = assert(Builds.read_disk())
+  local records, err = Builds.read_disk()
+  if not records then
+    error(err, 0)
+  end
   local pinned = pins()
   local snap = {}
   for name, plugin in pairs(Config.plugins or {}) do

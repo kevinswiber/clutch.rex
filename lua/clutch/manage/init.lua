@@ -73,6 +73,16 @@ local function attempt(name, dir, what)
   note_change(name, dir, "attempted", true, what)
 end
 
+--- Report a write attempt once Git has finished its read-only preflight.
+local function checkout_in_place(plugin, target, force)
+  return Git.checkout(plugin, target, {
+    force = force,
+    before_write = function()
+      attempt(plugin.name, plugin.dir, "checkout")
+    end,
+  })
+end
+
 --- The changes the latest operation recorded (see `note_change`): while one runs, its own so far.
 ---@return {name: string, dir: string, list: string, partial: boolean}[]
 function M.changes()
@@ -632,6 +642,7 @@ local function apply_update(plugin, summary, force)
       subject = before.subject,
       discard_incomplete = forced or nil,
       checkout_incomplete = not forced or nil,
+      checkout_retry = not forced and (Git.at_commit(plugin.dir, target.commit) and "plain" or "force") or nil,
     }
   end
 
@@ -665,8 +676,7 @@ local function apply_update(plugin, summary, force)
     return
   end
 
-  attempt(plugin.name, plugin.dir, "checkout")
-  local cok, cerr, moved, changed, mark_only = Git.checkout(plugin, target, { force = force })
+  local cok, cerr, moved, changed, mark_only = checkout_in_place(plugin, target, force)
   if cok or moved then
     note_change(plugin.name, plugin.dir, "updated", not cok)
   end
@@ -1160,6 +1170,7 @@ local function restore_plugin(plugin, entry, summary, force)
       to = info.short_commit,
       discard_incomplete = forced or nil,
       checkout_incomplete = not forced or nil,
+      checkout_retry = not forced and (Git.at_commit(plugin.dir, sha) and "plain" or "force") or nil,
     }
   end
   if same then
@@ -1188,8 +1199,7 @@ local function restore_plugin(plugin, entry, summary, force)
     end
     return
   end
-  attempt(plugin.name, plugin.dir, "checkout")
-  local cok, cerr, moved, changed, mark_only = Git.checkout(plugin, { kind = "commit", ref = sha, commit = sha }, { force = force })
+  local cok, cerr, moved, changed, mark_only = checkout_in_place(plugin, { kind = "commit", ref = sha, commit = sha }, force)
   if cok or moved then
     note_change(plugin.name, plugin.dir, "restored", not cok)
   end
@@ -1508,7 +1518,7 @@ local function locked(fn, fields)
       end
       --- Add what differs on disk now from the first snapshot to the acquisition's list. Runs on
       --- both exits, after a lost lock too (a difference the new owner made costs one reload).
-      local function compare()
+      local function compare(operation_error)
         local after_ok, after = pcall(State.snapshot)
         if before_ok and after_ok then
           for _, c in ipairs(State.diff(before, after)) do
@@ -1517,7 +1527,13 @@ local function locked(fn, fields)
         else
           -- Unknown counts as changed.
           local why = tostring(before_ok and after or before)
-          note_change(Me.NAME, Config.options.root, "state", false, "could not read the state: " .. why)
+          -- If the operation raised the same diagnostic, keep the reload note but
+          -- let the failure carry the message once.
+          local detail
+          if why ~= operation_error then
+            detail = "could not read the state: " .. why
+          end
+          note_change(Me.NAME, Config.options.root, "state", false, detail)
         end
       end
       local ok, res = pcall(function()
@@ -1530,7 +1546,7 @@ local function locked(fn, fields)
         return r
       end)
       if outermost then
-        compare()
+        compare(not ok and tostring(res) or nil)
       end
       if not ok then
         -- Whatever raised, what changed before it stays reported (see `note_change`).

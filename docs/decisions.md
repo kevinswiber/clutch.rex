@@ -907,6 +907,11 @@ untracked), and a merge in progress.
    checkout and plugin name; `bin/clutch.lua` reports those plugins as changed and failed,
    and reloads. An API caller gets the same error. An ordinary checkout in a plugin with a `.git` directory first runs
    `git read-tree --dry-run -u -m HEAD <target>` to detect conflicts without changing files.
+   That probe permits ignored files to be overwritten. Before recording a target,
+   clutch also checks additions and type changes against ignored files in the checkout.
+   A known obstruction leaves the previous checkout usable. Sparse checkouts use Git's
+   `sparse-checkout check-rules` to limit the probe to paths Git would write. When an older
+   Git cannot report those paths, the real checkout keeps the marker on failure.
    Before dispatching the real checkout it atomically records the target in the hold-back
    marker, even when submodules are disabled. Every real checkout failure retains this
    evidence and reports a possible change. A failing filter can leave an ignored startup file
