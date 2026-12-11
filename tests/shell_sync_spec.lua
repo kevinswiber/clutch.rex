@@ -299,7 +299,7 @@ for _, step in ipairs({ "reserve", "write", "rename" }) do
       Fs.write_file(path, "echo v2-" .. sh .. "\n")
     end
     unpatch = break_snapshot(step)
-    pok, ok, err = pcall(Shell.approve, "shplug")
+    pok, ok = pcall(Shell.approve, "shplug")
     unpatch()
     assert_true(pok, tostring(ok))
     assert_true(not ok, "the second approve fails too")

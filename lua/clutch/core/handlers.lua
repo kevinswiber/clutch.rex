@@ -147,7 +147,7 @@ function M.register_keys(plugin, loader, is_lazy)
                 rex.bind(k.key, k.target)
               end
             else
-              rex.bind(k.key, function(ctx, ev)
+              rex.bind(k.key, function()
                 if not plugin._.loaded then
                   loader.load(plugin, { key = k.key })
                 end

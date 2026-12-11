@@ -10,8 +10,6 @@ package.path = root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;" .. pa
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Loader = require("clutch.core.loader")
-local Lock = require("clutch.manage.lock")
-local Process = require("clutch.core.process")
 local Semver = require("clutch.manage.semver")
 local SpecMod = require("clutch.core.spec")
 local Util = require("clutch.core.util")
@@ -59,41 +57,6 @@ Fs.mkdir_p(tmp_root)
 package.path = root_dir .. "/tests/?.lua;" .. package.path
 local TestGit = require("helpers.git")
 TestGit.setup(tmp_root)
-
-local function run_git(dir, args)
-  return TestGit.run(dir, args)
-end
-
-local function make_remote_repo(name, files, opts)
-  local work = Util.join(tmp_root, "remote_" .. name)
-  Fs.mkdir_p(work)
-
-  run_git(work, { "init", "-b", (opts and opts.branch) or "main" })
-  for rel, content in pairs(files) do
-    local ok, err = Fs.write_file(Util.join(work, rel), content)
-    assert_true(ok, err)
-  end
-  run_git(work, { "add", "." })
-  run_git(work, { "commit", "-m", "initial commit" })
-  local first_commit = run_git(work, { "rev-parse", "HEAD" })
-
-  return {
-    work = work,
-    url = "file://" .. work,
-    first_commit = first_commit,
-    commit_file = function(rel, content, msg, tag)
-      local ok, err = Fs.write_file(Util.join(work, rel), content)
-      assert_true(ok, err)
-      run_git(work, { "add", "." })
-      run_git(work, { "commit", "-m", msg or "update" })
-      local sha = run_git(work, { "rev-parse", "HEAD" })
-      if tag then
-        run_git(work, { "tag", tag })
-      end
-      return sha
-    end,
-  }
-end
 
 io.stderr:write("Running clutch.rex tests in " .. _VERSION .. "...\n")
 

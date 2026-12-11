@@ -1756,20 +1756,20 @@ function M.verify(opts)
         if info.dirty then
           plugin_issues[#plugin_issues + 1] = "working tree has uncommitted modifications"
         end
-        local locked = lock[plugin.name]
-        if not locked or not Git.is_full_sha(locked.commit) then
+        local pin = lock[plugin.name]
+        if not pin or not Git.is_full_sha(pin.commit) then
           plugin_issues[#plugin_issues + 1] = "missing or invalid full commit SHA in clutch-lock.json"
-        elseif locked.url and plugin.url and locked.url ~= plugin.url then
+        elseif pin.url and plugin.url and pin.url ~= plugin.url then
           plugin_issues[#plugin_issues + 1] = "lockfile URL ("
-            .. locked.url
+            .. pin.url
             .. ") differs from spec URL ("
             .. plugin.url
             .. ")"
-        elseif info.commit ~= locked.commit then
+        elseif info.commit ~= pin.commit then
           plugin_issues[#plugin_issues + 1] = "HEAD ("
             .. tostring(info.short_commit or info.commit)
             .. ") does not match lockfile ("
-            .. locked.commit:sub(1, 7)
+            .. pin.commit:sub(1, 7)
             .. ")"
         end
         if should_verify_signature(plugin) then
@@ -1881,18 +1881,18 @@ function M.health()
           "origin (" .. origin .. ") differs from spec url (" .. plugin.url .. "); run clutch_update to sync"
         )
       end
-      local locked = lock[plugin.name]
+      local pin = lock[plugin.name]
       local locked_ok, locked_err = true, nil
-      if locked then
-        locked_ok, locked_err = Lock.check_entry(plugin.name, locked)
+      if pin then
+        locked_ok, locked_err = Lock.check_entry(plugin.name, pin)
       end
       if not locked_ok then
         record("warn", plugin.name, locked_err)
-      elseif locked and info and info.commit and locked.commit ~= info.commit then
+      elseif pin and info and info.commit and pin.commit ~= info.commit then
         record(
           "info",
           plugin.name,
-          "HEAD (" .. info.short_commit .. ") differs from lockfile (" .. locked.commit:sub(1, 7) .. ")"
+          "HEAD (" .. info.short_commit .. ") differs from lockfile (" .. pin.commit:sub(1, 7) .. ")"
         )
       end
       local needs_build, rec = Builds.needs_build(plugin, info and info.commit or nil)
@@ -1921,18 +1921,18 @@ function M.health()
       if me.url and origin and origin ~= me.url then
         record("info", me.name, "origin (" .. origin .. ") differs from " .. me.url .. "; the next update switches it")
       end
-      local locked = lock[me.name]
+      local pin = lock[me.name]
       local locked_ok, locked_err = true, nil
-      if locked then
-        locked_ok, locked_err = Lock.check_entry(me.name, locked)
+      if pin then
+        locked_ok, locked_err = Lock.check_entry(me.name, pin)
       end
       if not locked_ok then
         record("warn", me.name, locked_err)
-      elseif locked and info and info.commit and locked.commit ~= info.commit then
+      elseif pin and info and info.commit and pin.commit ~= info.commit then
         record(
           "info",
           me.name,
-          "HEAD (" .. info.short_commit .. ") differs from lockfile (" .. locked.commit:sub(1, 7) .. ")"
+          "HEAD (" .. info.short_commit .. ") differs from lockfile (" .. pin.commit:sub(1, 7) .. ")"
         )
       end
     end

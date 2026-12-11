@@ -46,7 +46,7 @@ T.test("a late filter failure holds back even a startup file ignored at HEAD", f
 end)
 
 T.test("the target must be recorded before checkout can write files", function()
-  local repo, dir, file = F.installed("record")
+  local repo, _, file = F.installed("record")
   local before = Fs.read_file(file)
   repo.commit("lua/record/init.lua", "return {}\n")
   local result

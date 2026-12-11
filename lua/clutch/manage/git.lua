@@ -384,7 +384,7 @@ local no_write_fetch_head
 local function fetch_head_flags()
   if no_write_fetch_head == nil then
     local ver = M.version()
-    no_write_fetch_head = ver ~= nil and not (ver < Semver.version("2.29.0"))
+    no_write_fetch_head = ver ~= nil and ver >= Semver.version("2.29.0")
   end
   return no_write_fetch_head and { "--no-write-fetch-head" } or {}
 end
@@ -843,10 +843,10 @@ local function read_record(dir)
   end
   local rec = { raw = data, targets = {}, saved = {}, new = {} }
   for line in data:gmatch("([^\n]*)\n") do
-    local kind, sha = line:match("^(%a+) (%x+)$")
-    if kind == "target" then
+    local word, sha = line:match("^(%a+) (%x+)$")
+    if word == "target" then
       rec.targets[#rec.targets + 1] = sha
-    elseif kind == "saved" then
+    elseif word == "saved" then
       rec.saved[#rec.saved + 1] = sha
     else
       -- A trailing raw hash (records written by ea57b19) is no longer used: ignored.
@@ -1245,7 +1245,7 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
       if not written then
         return nil, werr
       end
-      local entries = {}
+      local infos = {}
       for i, e in ipairs(own_files) do
         if written[i] ~= e.blob then
           return nil,
@@ -1254,14 +1254,14 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
               e.path
             )
         end
-        entries[i] = e.mode .. "," .. e.blob .. "," .. e.path
+        infos[i] = e.mode .. "," .. e.blob .. "," .. e.path
       end
       -- Batched like the paths: one `--cacheinfo` per entry.
-      for _, r in ipairs(arg_ranges(entries, #"--cacheinfo" + 3)) do
+      for _, r in ipairs(arg_ranges(infos, #"--cacheinfo" + 3)) do
         local args = { "update-index", "--add" }
         for i = r[1], r[2] do
           args[#args + 1] = "--cacheinfo"
-          args[#args + 1] = entries[i]
+          args[#args + 1] = infos[i]
         end
         local ok3, uerr = run(args)
         if not ok3 then

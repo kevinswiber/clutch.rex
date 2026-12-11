@@ -81,7 +81,8 @@ function M.load_config(path)
     for _, name in ipairs(STUBS) do
       saved[name] = rex[name]
       if rex[name] ~= nil then
-        rex[name] = function() end
+        -- Stubbed while the config chunk runs, and put back below.
+        rex[name] = function() end -- luacheck: ignore 122
       end
     end
   end
@@ -93,7 +94,7 @@ function M.load_config(path)
 
   if type(rex) == "table" then
     for _, name in ipairs(STUBS) do
-      rex[name] = saved[name]
+      rex[name] = saved[name] -- luacheck: ignore 122
     end
   end
   package.path = saved_path

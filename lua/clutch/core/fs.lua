@@ -53,7 +53,7 @@ function M.fast_file_exists(path)
   if not f then
     return false
   end
-  local ok, _, err = pcall(function()
+  local ok = pcall(function()
     return f:read(0)
   end)
   f:close()

@@ -333,9 +333,9 @@ function M.adopt()
     end
   end
   if changed then
-    local ok, err = M.save()
+    local ok, save_err = M.save()
     if not ok then
-      Util.log("warn", "Could not write build records " .. M.path() .. ": " .. tostring(err))
+      Util.log("warn", "Could not write build records " .. M.path() .. ": " .. tostring(save_err))
     end
   end
 end
@@ -357,10 +357,10 @@ function M.hold_back()
       plugin._.held_back = detail and (reason .. " (" .. detail .. ")") or reason
       held[#held + 1] = plugin
     elseif plugin.build then
-      local reason = M.needs_build(plugin)
-      if reason then
-        plugin._.needs_build = reason
-        plugin._.held_back = reason
+      local needs = M.needs_build(plugin)
+      if needs then
+        plugin._.needs_build = needs
+        plugin._.held_back = needs
         held[#held + 1] = plugin
       end
     end
