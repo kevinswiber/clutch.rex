@@ -175,18 +175,47 @@ function M.record_own_pid(id)
   end
 end
 
---- Whether process `pid` exists (whoever owns it). Anything other than a clear "no such process"
---- from `ps` counts as alive, and a reused pid looks alive too: both only delay pruning.
+--- Decides whether pid `$1` exists, and prints `dead` only on positive evidence that it doesn't.
+--- `$2` is the procfs mount (`M.PROC`):
+--- - Where `/proc` lists this shell (Linux, including BusyBox systems such as Alpine), whether
+---   `/proc/$1` exists. No `ps` is needed, so a `ps` without `-p` doesn't matter there.
+--- - Elsewhere (macOS), `ps -p` must first find this shell, a process known to be alive, so a
+---   `ps` that rejects the options or lists nothing for any pid is never trusted. Then the pid is
+---   gone only when `ps -p` exits 1 and prints nothing at all, stderr included.
+--- Anything else prints `alive` or `unknown`.
+local ALIVE_SH = [=[
+p=$1
+proc=$2
+if [ -d "$proc/$$" ]; then
+  if [ -d "$proc/$p" ]; then echo alive; else echo dead; fi
+  exit 0
+fi
+self=$(ps -p "$$" -o pid= 2>&1) || { echo unknown; exit 0; }
+[ "$(echo $self)" = "$$" ] || { echo unknown; exit 0; }
+out=$(ps -p "$p" -o pid= 2>&1)
+st=$?
+if [ "$st" -eq 1 ] && [ -z "$out" ]; then echo dead; else echo alive; fi
+]=]
+
+--- Where procfs is mounted. Tests point it elsewhere to exercise the `ps` path on Linux.
+M.PROC = "/proc"
+
+--- Whether process `pid` exists (whoever owns it). It counts as gone only on positive evidence
+--- (see `ALIVE_SH`): a `ps` that fails, rejects its options (BusyBox's), writes a diagnostic, or
+--- times out leaves it alive, and so does a reused pid. Each only delays pruning (review 6).
 ---@param pid integer
 ---@return boolean
 function M.alive(pid)
-  local res = Process.exec({ "ps", "-p", tostring(pid), "-o", "pid=" }, { timeout = 5 })
-  if not res or res.timed_out or res.ok then
+  pid = tonumber(pid)
+  if not pid or pid < 1 or pid > 2147483647 or pid ~= math.floor(pid) then
+    -- Not a pid any system hands out: nothing proves it gone.
     return true
   end
-  -- `ps` exits 1 when it lists no process (and for a pid out of range); 127 and the like mean it
-  -- didn't run.
-  return not (res.code == 1 and Util.trim(res.stdout or "") == "")
+  local res = Process.exec({ "/bin/sh", "-c", ALIVE_SH, "sh", ("%d"):format(pid), M.PROC }, { timeout = 5 })
+  if not res or res.timed_out or not res.ok then
+    return true
+  end
+  return Util.trim(res.stdout or "") ~= "dead"
 end
 
 --- Seconds after which a run that was started but never reported in is shown as unconfirmed.

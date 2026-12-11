@@ -669,30 +669,45 @@ local function named_plugins(opts)
   return named
 end
 
---- When `name`'s lockfile entry is rejected and this update doesn't name it, fail it in `summary`
---- (nothing fetched or checked out, the entry left as is) and return true. Moving the checkout
---- while keeping the bad pin would leave the two disagreeing, and silently rewriting the pin
---- would hide a broken or tampered entry behind a routine update.
+--- When `name`'s lockfile entry is rejected and this update may not replace it, fail it in
+--- `summary` (nothing fetched or checked out, the entry left as is) and return true. Moving the
+--- checkout while keeping the bad pin would leave the two disagreeing, and silently rewriting
+--- the pin would hide a broken or tampered entry behind a routine update.
+---
+--- An update may replace it only when it names the plugin and the plugin isn't pinned: a pinned
+--- plugin is never updated, so naming it can't repair the entry either. Callers check this
+--- before skipping a pinned plugin (or a clutch.rex with local changes), so an update never
+--- reports success for a plugin whose entry it can't repair (review 6). The failed item carries
+--- `rejected_pin = true`, which Sync's build step reads to leave the checkout alone.
 ---@param name string
 ---@param named table<string, boolean>
 ---@param summary table
+---@param pinned? boolean
 ---@return boolean
-local function refuse_rejected_pin(name, named, summary)
-  if named[name] then
+local function refuse_rejected_pin(name, named, summary, pinned)
+  if named[name] and not pinned then
     return false
   end
   local why = Lock.rejected(name)
   if not why then
     return false
   end
-  summary.failed[#summary.failed + 1] = {
-    name = name,
-    error = ("%s; not updating %s. Update it by name (`cmd=%s`, or from its picker) to pin the commit it lands on, or edit or remove the entry in %s"):format(
-      why,
+  local fix
+  if pinned then
+    fix = ("%s is pinned (`pin = true`), so no update changes it: edit or remove the entry in %s, or unpin it and update it by name"):format(
       name,
+      Config.options.lockfile
+    )
+  else
+    fix = ("Update it by name (`cmd=%s`, or from its picker) to pin the commit it lands on, or edit or remove the entry in %s"):format(
       name == Me.NAME and "self-update" or ("update plugin=" .. name),
       Config.options.lockfile
-    ),
+    )
+  end
+  summary.failed[#summary.failed + 1] = {
+    name = name,
+    error = ("%s; not updating %s. %s"):format(why, name, fix),
+    rejected_pin = true,
   }
   return true
 end
@@ -703,16 +718,23 @@ end
 ---@param summary table
 ---@param named table<string, boolean> the plugins this update names (see `named_plugins`)
 local function update_me(me, summary, named)
-  local ok, reason = Me.manageable(me)
+  local ok, reason, kind = Me.manageable(me)
+  -- A checkout outside the plugin root (or not one clutch.rex can read) isn't managed here, and
+  -- its lockfile entry isn't written from it: skip it whatever the entry says. A managed one
+  -- reports a rejected entry before the pinned and local-changes skips (review 6).
+  if not ok and kind == "location" then
+    Me.skip(summary, reason)
+    return
+  end
+  if refuse_rejected_pin(me.name, named, summary, me.pin) then
+    return
+  end
   if not ok then
     Me.skip(summary, reason)
     return
   end
   if me.pin then
     summary.pinned[#summary.pinned + 1] = me.name
-    return
-  end
-  if refuse_rejected_pin(me.name, named, summary) then
     return
   end
   Me.preload()
@@ -789,12 +811,15 @@ local function update_unlocked(opts)
   local named = named_plugins(opts)
 
   for _, plugin in ipairs(select_plugins(opts)) do
+    -- Local, dev and virtual plugins have no lockfile entry to keep (Lock.update drops theirs),
+    -- and a plugin that isn't installed is Install's business (it refuses a rejected entry).
     if plugin._.is_local or plugin.virtual or not plugin._.installed or not Git.is_repo(plugin.dir) then
       summary.skipped[#summary.skipped + 1] = plugin.name
+    elseif refuse_rejected_pin(plugin.name, named, summary, plugin.pin) then
+      -- Its lockfile entry is invalid and this update may not replace it: nothing changes. This
+      -- comes before the pinned skip, so a pinned plugin's bad entry is reported too.
     elseif plugin.pin then
       summary.pinned[#summary.pinned + 1] = plugin.name
-    elseif refuse_rejected_pin(plugin.name, named, summary) then
-      -- Its lockfile entry is invalid and this update doesn't name it: nothing changes.
     else
       local _, oerr = Git.sync_origin(plugin)
       if oerr then
@@ -1218,14 +1243,24 @@ local function sync_unlocked(opts)
   -- that names plugins names them for the update step too, like an update that names them.
   local upd = M.update({ plugins = opts.plugins, lockfile = true, force = opts.force })
   -- A plugin whose submodules are missing isn't built; when install or update already reported
-  -- it as failed, the build skips it instead of reporting it again.
-  local reported = {}
+  -- it as failed, the build skips it instead of reporting it again. Nor is one the update left
+  -- alone for a rejected lockfile entry: its checkout stays as it is until the entry is fixed.
+  local reported, refused = {}, {}
   for _, step in ipairs({ inst, upd }) do
     for _, item in ipairs(step.failed or {}) do
       reported[item.name] = true
+      if item.rejected_pin then
+        refused[item.name] = true
+      end
     end
   end
-  local bld = M.build({ plugins = opts.plugins, needed = true, skip_attempted = true, reported = reported })
+  local bld = M.build({
+    plugins = opts.plugins,
+    needed = true,
+    skip_attempted = true,
+    reported = reported,
+    refused = refused,
+  })
   return {
     install = inst,
     clean = cln,
@@ -1238,8 +1273,9 @@ end
 --- `force` rebuilds every installed plugin with a `build`; so does naming plugins, unless
 --- `needed` is set.
 --- A plugin whose submodules aren't set up isn't built (see `run_build`): it fails, or is
---- skipped when `reported` (a set of names) says an earlier step already reported it.
----@param opts? {plugins?: string[]|string, force?: boolean, needed?: boolean, skip_attempted?: boolean, reported?: table<string, boolean>}
+--- skipped when `reported` (a set of names) says an earlier step already reported it. Plugins in
+--- `refused` (Sync's update left them alone for a rejected lockfile entry) are skipped too.
+---@param opts? {plugins?: string[]|string, force?: boolean, needed?: boolean, skip_attempted?: boolean, reported?: table<string, boolean>, refused?: table<string, boolean>}
 ---@return {built: string[], up_to_date: string[], skipped: string[], failed: table[]}
 local function build_unlocked(opts)
   opts = opts or {}
@@ -1250,6 +1286,8 @@ local function build_unlocked(opts)
     if not plugin._.installed or not plugin.build then
       summary.skipped[#summary.skipped + 1] = plugin.name
     elseif opts.skip_attempted and Builds.attempted(plugin.name) then
+      summary.skipped[#summary.skipped + 1] = plugin.name
+    elseif opts.refused and opts.refused[plugin.name] then
       summary.skipped[#summary.skipped + 1] = plugin.name
     elseif opts.reported and opts.reported[plugin.name] and Git.submodules_incomplete(plugin) then
       summary.skipped[#summary.skipped + 1] = plugin.name

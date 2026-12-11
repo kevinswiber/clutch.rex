@@ -267,6 +267,80 @@ T.test("an unfinished run whose process is alive, or unknown, is never pruned by
   assert_true(ok, tostring(err))
 end)
 
+--- Run `fn` with the `ps` that `Job.alive` finds replaced by a script with body `body`.
+local function with_fake_ps(name, body, fn)
+  local bin = Util.join(T.tmp, "fakeps_" .. name)
+  Fs.mkdir_p(bin)
+  Fs.write_file(Util.join(bin, "ps"), "#!/bin/sh\n" .. body .. "\n")
+  Process.exec({ "chmod", "+x", Util.join(bin, "ps") }, { timeout = 5 })
+  local path = bin .. ":" .. (os.getenv("PATH") or "/usr/bin:/bin")
+  local unpatch = patch(Process, "exec", function(orig, argv, opts)
+    opts = opts or {}
+    local env = {}
+    for k, v in pairs(opts.env or {}) do
+      env[k] = v
+    end
+    env.PATH = path
+    local o = {}
+    for k, v in pairs(opts) do
+      o[k] = v
+    end
+    o.env = env
+    return orig(argv, o)
+  end)
+  -- Without procfs (as on macOS), so `ps` is what decides, on Linux too.
+  local proc = Job.PROC
+  Job.PROC = Util.join(T.tmp, "no-proc")
+  local ok, err = pcall(fn)
+  Job.PROC = proc
+  unpatch()
+  if not ok then
+    error(err, 0)
+  end
+end
+
+T.test("a ps that can't answer never proves a run's process gone (review 6)", function()
+  setup("prune_busybox")
+  local gone = tonumber(dead_pid())
+  -- BusyBox's ps: no -p, a diagnostic on stderr, exit 1, nothing on stdout.
+  local busybox = "echo 'ps: unrecognized option: p' >&2\nexit 1"
+  -- A ps that lists nothing for any pid, without a word.
+  local silent = "exit 1"
+  -- A ps that answers for the pid asked about, but writes a warning.
+  local noisy = 'echo "ps: warning" >&2\nexit 1'
+  for _, case in ipairs({ { "busybox", busybox }, { "silent", silent }, { "noisy", noisy } }) do
+    with_fake_ps(case[1], case[2], function()
+      assert_true(Job.alive(gone), case[1] .. ": a ps that can't answer counts the process as alive")
+      local old = fake_run(Job.ABANDON_SECONDS * 3, "running")
+      Fs.write_file(Job.pid_path(old), gone .. "\n")
+      local latest = fake_run(0, "finished")
+      Job.publish(latest)
+      Job.prune_runs(latest)
+      assert_true(Fs.is_dir(Job.run_dir(old)), case[1] .. ": the day-old run keeps its status and log")
+    end)
+  end
+  -- Without procfs, a ps that does answer (the system's) still tells the live from the gone.
+  with_fake_ps("real", 'PATH="${PATH#*:}" exec ps "$@"', function()
+    local pid = live_pid()
+    local alive_ok = Job.alive(tonumber(pid))
+    Process.exec({ "kill", pid }, { timeout = 5 })
+    assert_true(alive_ok, "a live process is alive")
+    -- BusyBox's ps (Alpine) has no -p: there, nothing proves the process gone without procfs.
+    local probe = Process.exec({ "/bin/sh", "-c", 'ps -p "$$" -o pid=' }, { timeout = 5 })
+    if probe and probe.ok then
+      assert_true(not Job.alive(gone), "an exited process is gone")
+    else
+      assert_true(Job.alive(gone), "a ps without -p proves nothing")
+    end
+  end)
+  -- With procfs where there is one, or ps, an exited process is gone, so its old run is pruned.
+  assert_true(not Job.alive(gone), "an exited process is gone")
+  local old = fake_run(Job.ABANDON_SECONDS * 3, "running")
+  Fs.write_file(Job.pid_path(old), gone .. "\n")
+  Job.prune_runs()
+  assert_true(not Fs.is_dir(Job.run_dir(old)), "pruned once a trusted check says the process is gone")
+end)
+
 T.test("the launcher records the pid of the run's process (review 5)", function()
   setup("launcher_pid")
   local res

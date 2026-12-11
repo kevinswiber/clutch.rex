@@ -213,6 +213,28 @@ tampered pin by overwriting it, and moving the checkout while keeping the bad pi
 two disagreeing. Clean, Install, Build, Restore, and an update limited to other plugins write the
 entry back unchanged; Install and Restore fail on it, as before.
 
+Review 6 found two holes in that. With `pin = true`, Update and Sync of everything skipped the
+plugin as pinned before looking at its entry, and reported success; and Sync, having reported the
+plugin as failed, still ran its pending build in the checkout. Now, for each early skip in an
+Update (and Sync's update step), in order:
+- local, `dev`, and virtual plugins are skipped as before: they have no entry to keep
+  (`Lock.update` drops theirs). Disabled plugins aren't in the run at all; their entry is kept as
+  written and not reported.
+- a plugin that isn't installed, or whose directory isn't a repository, is skipped as before: that
+  is Install's business, and Install fails a rejected entry.
+- a rejected entry is reported next, before the pinned skip. A pinned plugin is reported even when
+  the update names it: a pinned plugin is never updated, so naming it can't repair the entry, and
+  the message says to edit or remove the entry, or unpin the plugin and update it by name.
+- clutch.rex's own entry: a checkout outside the plugin root (or one git can't read) is skipped
+  first, since it isn't managed here and `Lock.update` doesn't write its entry from it. Otherwise
+  the rejected entry is reported before the pinned skip (as for plugins) and before the
+  local-changes skip; a self-update that names a clutch.rex with local changes still skips it for
+  those, since they must go before it can update and repair the entry.
+The failure carries `rejected_pin = true`, and Sync's build step skips those plugins (listed as
+skipped, not failed again), as it already did for missing submodules. Sync's other steps don't
+write into the checkout: Install skips installed plugins, Clean removes only unmanaged
+directories, and shell snapshots and loaders are written under the state and config directories.
+
 **Trade-offs:** Restore compares commits only, so it accepts the locked commit from a fork the
 lockfile didn't name. A malformed entry blocks installing its plugin with `lockfile_install` on
 until it is fixed or removed, rather than falling back to the remote tip. An installed plugin with
@@ -1249,12 +1271,29 @@ run's status and open log. Age is now only a precondition. Each run records the 
 process it runs in, `jobs/runs/<id>/pid`: the launcher shell runs `rex do` in the background,
 writes `$!`, and `wait`s for it (so it still records the exit status); a run started by hand
 inside Rex writes its `rex do` process's pid (`$PPID` of a command it starts, one process). An
-unfinished run older than a day is removed only when its pid is recorded and `ps -p` lists no such
-process (`Job.alive`, one process per such run per prune). A run with no pid (an earlier version's,
-a launcher that died before writing it, a hand-started run outside Rex) is never removed while
-unfinished. The 60-second policy for a reservation that never recorded a status is unchanged.
-Trade-offs: a reused pid, or `ps` failing, makes a dead run look alive, which only delays pruning;
-unfinished runs with no pid accumulate until removed by hand (they are a few small files each).
+unfinished run older than a day is removed only when its pid is recorded and there is positive
+evidence that no such process exists (`Job.alive`, one `/bin/sh` per such run per prune). A run
+with no pid (an earlier version's, a launcher that died before writing it, a hand-started run
+outside Rex) is never removed while unfinished. The 60-second policy for a reservation that never
+recorded a status is unchanged.
+
+Review 6 found that the evidence was too weak: `Job.alive` took `ps -p PID` exiting 1 with
+nothing on stdout as proof of death, and BusyBox's `ps` (Alpine) rejects `-p` exactly that way,
+with the complaint on stderr, so every day-old unfinished run there was pruned while it ran.
+Options: require stdout and stderr both empty with exit 1 (still trusts a `ps` that silently
+lists nothing for any pid); probe that the same `ps -p` finds a process known to be alive before
+trusting a negative; check `/proc/PID` on Linux. Decision: both of the last two, in one shell
+script. Where `/proc` lists the shell itself (any Linux with procfs mounted, BusyBox included),
+`/proc/PID` decides and `ps` isn't run. Elsewhere (macOS) `ps -p "$$" -o pid=` must print the
+shell's own pid; only then does `ps -p PID` exiting 1 with no output at all, stderr included,
+count as gone. A `ps` that's missing, rejects the options, warns, times out, or fails the probe
+leaves the run alive. Tested with fake `ps` programs in the suite (procfs pointed away so Linux
+takes the `ps` path) and in an Alpine container with BusyBox `ps`.
+Trade-offs: a reused pid, or a `ps` that can't be trusted (BusyBox without procfs), makes a dead
+run look alive, which only delays pruning; on Linux a thread id also passes `/proc/PID`, and
+`hidepid` hides other users' processes (the recorded pid is the user's own `rex do`, so it stays
+visible). Unfinished runs with no pid accumulate until removed by hand (they are a few small
+files each).
 The launcher's `rex do` now runs as a background job of its shell, so it ignores SIGINT (POSIX
 shells do that for asynchronous commands without job control); nothing sends it one, since the
 run is detached.
