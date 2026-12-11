@@ -142,6 +142,40 @@ T.test("pane: width counts columns, and wrap breaks at spaces under the line's o
   assert_eq(#Pane.wrap(("x"):rep(30), 30, 0), 1)
 end)
 
+T.test("pane: clean leaves only printable text", function()
+  assert_eq(Pane.clean("plain text, ~!@"), "plain text, ~!@")
+  assert_eq(Pane.clean("a\27[2Jb\tc\0d\r\n\127e"), "a[2Jb\tcde", "C0 controls and DEL go; a tab stays")
+  assert_eq(Pane.clean("é ⠋ 日本 😀 ✓"), "é ⠋ 日本 😀 ✓", "well-formed characters stay")
+  -- C1 controls: U+009B is CSI and U+009D is OSC to a terminal that takes them.
+  assert_eq(Pane.clean("a\194\155[2Jb"), "a[2Jb", "U+009B")
+  assert_eq(Pane.clean("a\194\157" .. "0;title\194\156b"), "a0;titleb", "U+009D and U+009C")
+  assert_eq(Pane.clean("\194\128x\194\159"), "x", "the first and the last of them")
+  assert_eq(Pane.clean("\194\160x"), "\194\160x", "U+00A0, the first character after them, stays")
+  -- The same controls as bare bytes, and every other byte that isn't part of a character.
+  assert_eq(Pane.clean("a\155[2Jb"), "a[2Jb", "a bare 0x9B")
+  assert_eq(Pane.clean("a\128\191\255b"), "ab", "stray continuation bytes and 0xFF")
+  assert_eq(Pane.clean("a\226\130"), "a", "a character cut short")
+  assert_eq(Pane.clean("a\226\130b"), "ab")
+  assert_eq(Pane.clean("a\192\155b"), "ab", "an overlong form of a control")
+  assert_eq(Pane.clean("a\224\130\155b"), "ab", "a longer overlong form")
+  assert_eq(Pane.clean("a\237\160\128b"), "ab", "a surrogate")
+  assert_eq(Pane.clean("a\244\144\128\128b"), "ab", "past U+10FFFF")
+  assert_eq(Pane.clean("a\194\194\155b"), "ab", "a lead byte, then a C1 control")
+  assert_eq(Pane.clean(""), "")
+  -- Whatever comes in, no byte below 0x20 but a tab comes out, and no C1 control.
+  local bytes = {}
+  for b = 0, 255 do
+    bytes[#bytes + 1] = string.char(b)
+  end
+  local all = table.concat(bytes)
+  for _, text in ipairs({ all, all:reverse(), all .. all:reverse() }) do
+    local cleaned = Pane.clean(text)
+    assert_true(not cleaned:find("[%z\1-\8\10-\31\127]"), "a control character survived")
+    assert_true(not cleaned:find("\194[\128-\159]"), "a C1 control survived")
+    assert_eq(Pane.clean(cleaned), cleaned, "cleaning again changes nothing")
+  end
+end)
+
 T.test("pane: layout cleans, wraps, and colors each line", function()
   local rows = Pane.layout({
     "  ok         fine",

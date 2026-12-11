@@ -77,13 +77,64 @@ local LABELS = {
   OK = GREEN,
 }
 
---- `line` without control characters (tabs stay).
+--- `line` with nothing in it that could drive a terminal: no control characters (C0 and DEL;
+--- tabs stay), no C1 controls (U+0080 to U+009F, which some terminals take as the start of an
+--- escape sequence, as they take the bare bytes 0x80 to 0x9F), and no byte that isn't part of a
+--- well-formed UTF-8 character. What is left is printable text.
 ---@param line string
 ---@return string
 function M.clean(line)
-  return (line:gsub("%c", function(c)
-    return c == "\t" and c or ""
-  end))
+  if not line:find("[^\32-\126]") then
+    -- Printable ASCII only: nothing to drop.
+    return line
+  end
+  local out = {}
+  local i, n = 1, #line
+  while i <= n do
+    local b = line:byte(i)
+    if b < 128 then
+      if b == 9 or (b >= 32 and b ~= 127) then
+        out[#out + 1] = string.char(b)
+      end
+      i = i + 1
+    else
+      -- How long the character is by its first byte; 0 for a byte that can't start one.
+      local len = (b >= 194 and b < 224 and 2) or (b >= 224 and b < 240 and 3) or (b >= 240 and b < 245 and 4) or 0
+      local ok = len > 0 and i + len - 1 <= n
+      if ok then
+        for j = i + 1, i + len - 1 do
+          local c = line:byte(j)
+          if c < 128 or c > 191 then
+            ok = false
+            break
+          end
+        end
+      end
+      if ok then
+        -- Not an overlong form, a surrogate, or past U+10FFFF; and not a C1 control.
+        local b2 = line:byte(i + 1)
+        if
+          (b == 224 and b2 < 160)
+          or (b == 237 and b2 > 159)
+          or (b == 240 and b2 < 144)
+          or (b == 244 and b2 > 143)
+          or (b == 194 and b2 < 160)
+        then
+          ok = false
+        end
+      end
+      if ok then
+        out[#out + 1] = line:sub(i, i + len - 1)
+        i = i + len
+      elseif len == 2 and b == 194 and i < n and line:byte(i + 1) >= 128 and line:byte(i + 1) < 160 then
+        -- A C1 control goes whole, so its second byte isn't looked at again.
+        i = i + 2
+      else
+        i = i + 1
+      end
+    end
+  end
+  return table.concat(out)
 end
 
 --- Whether `line` is laid out as a summary line: two spaces, a label of ten columns, a space.
