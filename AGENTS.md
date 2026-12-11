@@ -32,6 +32,8 @@ Notes for anyone, human or agent, changing clutch.rex itself. To use clutch.rex,
 | `bin/reload` | Finds the `rex` CLI and reloads the config; the README bootstrap runs it after cloning |
 | `lua/clutch/actions.lua`, `lua/clutch/ui.lua` | `clutch_*` Rex actions and Command Palette pickers |
 | `lua/clutch/types.lua` | lua-language-server annotations for specs; never loaded at runtime |
+| `meta/` | lua-language-server stubs for Rex's Lua API, never loaded at runtime: `rex_api.lua` is written by hand from the Lua reference, `rex_methods.lua` is generated |
+| `tools/` | `update-rex-meta.sh` and `rex_meta.lua`, which generate `meta/rex_methods.lua` from `rex api list --json` |
 | `tests/` | Test suites (see below) |
 | `examples/` | Example plugins and spec files; tests load some of them |
 
@@ -70,5 +72,7 @@ A new test file goes in the `rex do` group unless it tests config-load behavior;
 
 - Commits and PR titles use Conventional Commits without a scope: `feat: ...`, `fix: ...`, `chore: ...`.
 - Lua is formatted with StyLua and linted with Luacheck (`stylua.toml`, `.luacheckrc`). Run `stylua .` and `luacheck .` before committing; CI fails on a formatting difference or a warning. Silence a warning inline (`-- luacheck: ignore NNN`) only where the code is right as written, and say why in a comment.
+- Lua is type-checked with lua-language-server (`.luarc.json`). Run `lua-language-server --check . --checklevel=Warning` before committing; CI fails on any finding. Fix a finding by making the annotation true (`---@param`, `---@return`, `---@class`); where the code is right and the checker can't follow it, use `---@cast` or `---@diagnostic disable-next-line: <code>` with a comment saying why, never a file-wide `---@diagnostic disable`.
+- Don't edit `meta/rex_methods.lua`: run `tools/update-rex-meta.sh` after a Rex update. A Rex function that isn't a `rex.session` or `rex.client` method goes in `meta/rex_api.lua` by hand, from the Lua reference.
 - Keep docs in step with code: user-visible behavior goes in the README, plugin-author behavior in `docs/writing-plugins.md`.
 - Record design decisions and the limitations they accept in [docs/decisions.md](docs/decisions.md). A change that makes such a decision adds an entry; one that reverses it or hits its "Revisit if" trigger updates the existing entry.

@@ -14,6 +14,10 @@ local Util = require("clutch.core.util")
 ---@class ClutchManageMe
 local M = {}
 
+--- Which plugins an operation covers.
+---@class ClutchPluginSelection
+---@field plugins? string[]|string names; nil selects every plugin
+
 M.NAME = "clutch.rex"
 
 --- Every clutch.rex module a running operation may use. `preload()` requires them all before
@@ -58,7 +62,7 @@ function M.get()
 end
 
 --- clutch.rex's entry when `opts.plugins` selects it (no filter selects everything).
----@param opts? {plugins?: string[]|string}
+---@param opts? ClutchPluginSelection
 ---@return table?
 function M.selected(opts)
   local me = Config.me_plugin

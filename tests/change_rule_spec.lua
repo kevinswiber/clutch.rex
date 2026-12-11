@@ -257,7 +257,7 @@ for _, mode in ipairs({ "api", "script" }) do
       T.assert_eq(#clutch.install().failed, 0)
       T.assert_eq(Git.head_commit(Config.plugins[name].dir), target)
       -- A valid entry that pins an older commit than the checkout (edited by hand, say).
-      local lock = Fs.read_file(opts.lockfile)
+      local lock = assert(Fs.read_file(opts.lockfile))
       Fs.write_file(opts.lockfile, (lock:gsub(target, old)))
       T.load(spec, opts, { name })
       if strict then

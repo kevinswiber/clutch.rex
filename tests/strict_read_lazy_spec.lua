@@ -20,6 +20,7 @@ local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
 local T = require("helpers.strict").new("strict_read_lazy")
+local marks = _G --[[@as table<string, any>]] -- markers set by plugin code that tests load
 
 io.stderr:write("Running clutch.rex strict_lockfile module read tests in " .. _VERSION .. "...\n")
 
@@ -40,7 +41,7 @@ T.test("after the config load, a lazy activation checks the module that starts i
   local ok, err = T.at_runtime(require, main .. ".sub.evil")
   T.assert_true(not ok, "a module outside the locked commit must not start a lazy activation")
   T.assert_true(tostring(err):find("strict_lockfile", 1, true), tostring(err))
-  T.assert_eq(_G.__lazyfirst_ran, nil, "the module must not run")
+  T.assert_eq(marks.__lazyfirst_ran, nil, "the module must not run")
   T.assert_true(Config.plugins.lazyfirst._.loaded == nil)
 end)
 
@@ -60,7 +61,7 @@ T.test("after the config load, modules read while a lazy activation runs are che
   _G.__nested_between = nil
   T.assert_true(not ok, "a module edited during the activation must not load")
   T.assert_true(tostring(err):find("strict_lockfile", 1, true), tostring(err))
-  T.assert_eq(_G.__nested_extra_ran, nil, "the edited module must not run")
+  T.assert_eq(marks.__nested_extra_ran, nil, "the edited module must not run")
 end)
 
 T.test("after the config load, plugin/*.lua files are checked when a plugin loads", function()
@@ -96,7 +97,7 @@ T.test("after the config load, plugin/*.lua files are checked when a plugin load
   target = Util.join(dir, "plugin", "auto.lua")
   ok, err = T.at_runtime(clutch.load, "plugdir")
   T.assert_true(ok, tostring(err))
-  T.assert_eq(_G.__plugdir_evil, nil, "an edited plugin/*.lua file must not be sourced")
+  T.assert_eq(marks.__plugdir_evil, nil, "an edited plugin/*.lua file must not be sourced")
   T.assert_true(
     tostring(Config.plugins.plugdir._.error):find("strict_lockfile", 1, true),
     tostring(Config.plugins.plugdir._.error)

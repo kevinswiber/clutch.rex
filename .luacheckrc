@@ -16,6 +16,11 @@ files["tests/**"] = {
   read_globals = { "jit" },
 }
 
+-- Type stubs for lua-language-server; never loaded.
+exclude_files = {
+  "meta/**",
+}
+
 -- An empty branch with a comment says why a case in an if/elseif chain does nothing.
 ignore = { "542" }
 

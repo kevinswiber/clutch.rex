@@ -8,7 +8,15 @@ local Util = require("clutch.core.util")
 ---@class ClutchManageLock
 local M = {}
 
----@type table<string, {branch: string, commit: string, url?: string}>
+--- A lockfile entry as read: use it only once `M.check_entry` accepts it.
+---@class ClutchLockEntry
+---@field commit string
+---@field branch? string
+---@field url? string
+---@field invalid? string what the entry was when it wasn't an object
+---@field null_field? string a member that was `null`
+
+---@type table<string, ClutchLockEntry>
 M.lock = {}
 M._loaded = false
 
@@ -32,7 +40,7 @@ function M.reset()
   M._read_error = nil
 end
 
----@return table<string, {branch: string, commit: string, url?: string}>
+---@return table<string, ClutchLockEntry>
 function M.load()
   if M._loaded then
     return M.lock
@@ -79,7 +87,7 @@ function M.load()
 end
 
 ---@param plugin string|table
----@return {branch: string, commit: string, url?: string}?
+---@return ClutchLockEntry?
 function M.get(plugin)
   M.load()
   local name = type(plugin) == "string" and plugin or plugin.name

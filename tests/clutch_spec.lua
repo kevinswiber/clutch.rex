@@ -78,7 +78,7 @@ test("semver: parse, compare, ranges, and tag matching", function()
   assert_true(not Semver.range("1.0.0 - 2.0.0"):matches("2.0.0"))
 
   local best = Semver.match_tags("^1.0", { "v0.9.0", "v1.0.0", "v1.4.2", "v2.0.0", "not-a-tag" })
-  assert_true(best ~= nil)
+  assert(best)
   assert_eq(best.tag, "v1.4.2")
 end)
 
@@ -286,6 +286,45 @@ test("loader: priority order, dependencies, lazy require, register() fallback, a
   assert_true(Config.plugins["lazy_mod"]._.loaded == nil)
   assert_true(package.loaded["lazy_mod"] == nil)
   _G.__clutch_test_auto_entry = nil
+end)
+
+test("loader: load() reports a name no plugin has and loads the rest", function()
+  local cfg_dir = Util.join(tmp_root, "cfg_load_unknown")
+  Fs.mkdir_p(cfg_dir)
+  local ran = 0
+  clutch.setup({
+    {
+      name = "known_plug",
+      virtual = true,
+      lazy = true,
+      config = function()
+        ran = ran + 1
+      end,
+    },
+  }, {
+    root = Util.join(tmp_root, "root_load_unknown"),
+    config_dir = cfg_dir,
+    lockfile = Util.join(cfg_dir, "clutch-lock.json"),
+    actions = { enabled = false },
+  })
+  local errors = {}
+  local log = Util.log
+  Util.log = function(level, msg)
+    if level == "error" then
+      errors[#errors + 1] = msg
+    end
+  end
+  -- The name used to stand in for the plugin, and indexing it raised.
+  local ok, err = pcall(function()
+    clutch.load("no_such_plug")
+    clutch.load({ "no_such_plug", "known_plug" })
+  end)
+  Util.log = log
+  assert_true(ok, "an unknown name must not raise: " .. tostring(err))
+  assert_eq(#errors, 2, Util.inspect(errors))
+  assert_eq(errors[1], "Plugin not found: no_such_plug")
+  assert_eq(errors[2], "Plugin not found: no_such_plug")
+  assert_eq(ran, 1, "the plugin listed after the unknown name still loads")
 end)
 
 test("handlers: lazy action triggers plugin load before running", function()
@@ -580,6 +619,7 @@ end)
 test("security: sandboxed clutch.lua blocks globals/hooks and URL validator blocks insecure schemes", function()
   local Git = require("clutch.manage.git")
   local ok_http, err_http = Git.validate_url("http://example.com/repo.git")
+  assert(not ok_http and err_http, "http:// must be rejected")
   assert_true(not ok_http and err_http:find("Insecure", 1, true) ~= nil, "http:// must be rejected")
   local ok_git = Git.validate_url("git://example.com/repo.git")
   assert_true(not ok_git, "git:// must be rejected")

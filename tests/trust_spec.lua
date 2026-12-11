@@ -102,7 +102,7 @@ test("clutch.lua dependencies stay plugin metadata at every depth", function()
     { "owner/helper.rex", opts = { who = "user" } },
   }, opts)
 
-  local spec = Config.spec
+  local spec = assert(Config.spec)
   assert_eq(#spec.me_frags, 0, "plugin metadata must not reach clutch.rex's own entry: " .. Util.inspect(spec.me_frags))
   assert_eq(spec:me_plugin().url, Config.me_url)
   local warned = 0
@@ -239,7 +239,7 @@ test("shell loaders source a snapshot of the approved bytes, not the live hook",
         cmd[#cmd + 1] = a
       end
       local res = Process.exec(cmd, { timeout = 10 })
-      assert_true(res and res.ok, sh .. ": " .. Util.inspect(res))
+      assert(res and res.ok, sh .. ": " .. Util.inspect(res))
       assert_eq(Util.trim(res.stdout), "approved-" .. sh, sh .. " loader output")
       ran = ran + 1
     end

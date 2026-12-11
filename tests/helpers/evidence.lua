@@ -78,7 +78,7 @@ function M.new(T, F)
       return function(args, opts)
         local env = opts and opts.env
         if args[1] == "checkout" and env and env.GIT_DIR then
-          local saved = Fs.read_file(env.GIT_INDEX_FILE)
+          local saved = assert(Fs.read_file(env.GIT_INDEX_FILE))
           exec(args, opts)
           Fs.write_file(env.GIT_INDEX_FILE, saved)
           return { ok = false, code = 137, stdout = "", stderr = "killed" }

@@ -18,6 +18,7 @@ local Util = require("clutch.core.util")
 local TestGit = require("helpers.git")
 local clutch = require("clutch")
 
+---@diagnostic disable-next-line: deprecated -- Lua 5.1 has only `unpack`
 local unpack = table.unpack or unpack
 
 local M = {}

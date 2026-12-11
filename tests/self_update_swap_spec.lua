@@ -66,7 +66,7 @@ TestGit.run(up.work, { "config", "uploadpack.allowFilter", "true" })
 
 --- Every file under `dir` (including .git) with its content, as one string.
 local function snapshot(dir)
-  local res = Process.exec({ "/usr/bin/find", dir, "-type", "f" }, { timeout = 10 })
+  local res = assert(Process.exec({ "/usr/bin/find", dir, "-type", "f" }, { timeout = 10 }))
   local files = {}
   for line in res.stdout:gmatch("[^\n]+") do
     files[#files + 1] = line
@@ -164,7 +164,7 @@ test("an update swaps in a staged checkout and keeps the repo's settings", funct
   assert_eq(TestGit.run(me_dir, { "config", "clutch.test" }), "kept")
   assert_eq(TestGit.run(me_dir, { "rev-parse", "--abbrev-ref", "main@{upstream}" }), "origin/main")
   assert_eq(TestGit.run(me_dir, { "status", "--porcelain" }), "", "a clean checkout")
-  assert_eq(Util.json_decode(Fs.read_file(opts.lockfile))["clutch.rex"].commit, tip)
+  assert_eq(Util.json_decode(assert(Fs.read_file(opts.lockfile)))["clutch.rex"].commit, tip)
 end)
 
 test("an interrupted swap is recovered at the start of the next operation", function()
@@ -201,6 +201,7 @@ test("a swap that loses the lock halfway leaves the backup for the next owner (r
   local real_rename = os.rename
   local lost = false
   -- Right after the live checkout is moved aside, another process takes over the lock file.
+  ---@diagnostic disable-next-line: duplicate-set-field -- wraps os.rename on purpose
   os.rename = function(from, to)
     local ok, err = real_rename(from, to)
     if ok and from == me_dir and Util.basename(to):sub(1, #Me.OLD_PREFIX) == Me.OLD_PREFIX then

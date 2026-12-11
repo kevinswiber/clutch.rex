@@ -1,6 +1,8 @@
 ---@class ClutchCoreUtil
 local M = {}
 
+-- `table.unpack` on Lua 5.2 and later; `unpack` on Lua 5.1 and LuaJIT.
+---@diagnostic disable-next-line: deprecated
 M.unpack = table.unpack or unpack
 
 local home = os.getenv("HOME") or ""
@@ -451,6 +453,8 @@ local function pure_json_decode(str, members)
       if not at then
         fail("Unterminated JSON string")
       end
+      -- `fail` raises.
+      ---@cast at integer
       if byte(str, at) == 34 then
         local tail = sub(str, pos, at - 1)
         pos = at + 1

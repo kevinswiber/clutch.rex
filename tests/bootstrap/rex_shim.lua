@@ -119,7 +119,7 @@ local function start(argv, opts)
   end
   local res, err = exec(bg, { cwd = opts.cwd, env = opts.env })
   if not res or not res.ok then
-    return nil, err or "rex_shim: failed to start " .. tostring(argv[1])
+    return nil, err or ("rex_shim: failed to start " .. tostring(argv[1]))
   end
   return {
     pid = 0,

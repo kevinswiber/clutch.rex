@@ -27,6 +27,8 @@ local function pick(title, items, placeholder)
   if choice == nil and reason ~= "cancelled" then
     error("Could not open picker `" .. title .. "`: " .. tostring(detail or reason or "unknown error"), 0)
   end
+  -- Neither `multiple` nor `allow_other`: one item's id, or nil.
+  ---@cast choice string?
   return choice
 end
 
@@ -276,7 +278,7 @@ local function fmt_time(t)
   if type(t) ~= "number" then
     return "?"
   end
-  return os.date("%Y-%m-%d %H:%M:%S", t)
+  return os.date("%Y-%m-%d %H:%M:%S", t) --[[@as string]]
 end
 
 --- One-line description of the last background run.

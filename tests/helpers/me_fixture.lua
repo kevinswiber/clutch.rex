@@ -68,7 +68,7 @@ function M.new(tmp_root)
   end
 
   function fx.read_lock(opts)
-    return Util.json_decode(Fs.read_file(opts.lockfile))
+    return Util.json_decode(assert(Fs.read_file(opts.lockfile)))
   end
 
   return fx

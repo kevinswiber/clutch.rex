@@ -173,7 +173,7 @@ T.test("git lifecycle: install, build, lockfile, check, update, pin, semver, res
   assert_eq(#inst.failed, 0, "no install failures: " .. Util.inspect(inst.failed))
   assert_eq(L.built(), 1, "build hook should run on install")
   assert_true(Fs.fast_file_exists(L.lock_path), "lockfile should be written")
-  local saved_lock = Fs.read_file(L.lock_path)
+  local saved_lock = assert(Fs.read_file(L.lock_path))
 
   local st1 = L.commits(clutch.status())
   assert_eq(st1["plug-ver"], L.v12, "semver ^1.0 should pick v1.2.0 over v2.0.0")
@@ -259,7 +259,7 @@ T.test("install staging, operation lock, and lockfile URLs", function()
     assert_true(entry.name:sub(1, 1) ~= "." or entry.name == ".oplock", "no staging dirs should remain: " .. entry.name)
   end
 
-  local lock = Util.json_decode(Fs.read_file(lock_path))
+  local lock = Util.json_decode(assert(Fs.read_file(lock_path)))
   assert_eq(lock["plug-good"].url, repo.url, "lockfile should record the plugin URL")
   assert_eq(lock["plug-good"].commit, repo.first_commit)
 
@@ -311,7 +311,7 @@ T.test("integrity: verify, strict_lockfile, lockfile-first install, origin drift
   clutch.setup({ { url = repo_a.url, name = "plug-a" }, { url = repo_b.url, name = "plug-b", pin = true } }, opts)
   local inst = clutch.install()
   assert_eq(#inst.installed, 2, "no install failures: " .. Util.inspect(inst.failed))
-  local saved_lock = Fs.read_file(lock_path)
+  local saved_lock = assert(Fs.read_file(lock_path))
   repo_a.commit_file("lua/plug_a.lua", "return { version = 2 }\n", "second commit on a")
   local upd = clutch.update()
   assert_eq(#upd.updated, 1, "no update failures: " .. Util.inspect(upd.failed))
@@ -322,7 +322,7 @@ T.test("integrity: verify, strict_lockfile, lockfile-first install, origin drift
   assert_eq(#ver_ok.verified, 2)
 
   local tracked_a = Util.join(Config.plugins["plug-a"].dir, "lua", "plug_a.lua")
-  local orig_a_src = Fs.read_file(tracked_a)
+  local orig_a_src = assert(Fs.read_file(tracked_a))
   Fs.write_file(tracked_a, "return { tampered = true }\n")
   local ver_dirty = clutch.verify()
   assert_true(not ver_dirty.ok, "verify() should fail on dirty tracked file")

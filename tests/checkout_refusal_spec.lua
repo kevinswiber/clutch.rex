@@ -23,7 +23,7 @@ end
 T.test("an ignored file in the way of an ordinary update leaves the old plugin usable", function()
   local name = "generated"
   local repo, dir = F.installed(name, { [".gitignore"] = "build/\n" })
-  local before = Git.head_commit(dir)
+  local before = assert(Git.head_commit(dir))
   local path = "build/out.lua"
   publish(repo, path, "return 'upstream'\n")
   Fs.write_file(Util.join(dir, path), "return 'mine'\n")
@@ -50,7 +50,7 @@ end)
 T.test("a filter that stops checkout mid-write explains recovery for Update and Restore", function()
   local name = "mid"
   local repo, dir = F.installed(name, { [".gitattributes"] = "zz.bin filter=late\n" })
-  local old = Git.head_commit(dir)
+  local old = assert(Git.head_commit(dir))
   local tracked = "lua/mid/init.lua"
   repo.commit(tracked, "return { setup = function() end }\n")
   repo.commit("plugin/new.lua", "return true\n")

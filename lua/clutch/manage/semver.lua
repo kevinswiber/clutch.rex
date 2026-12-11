@@ -76,7 +76,7 @@ function Semver:__le(other)
   return self < other or self == other
 end
 
----@param version string|number[]
+---@param version string|number[]|ClutchSemver
 ---@return ClutchSemver?
 function M.version(version)
   if type(version) == "table" then
@@ -124,7 +124,7 @@ end
 local Range = {}
 Range.__index = Range
 
----@param version string|ClutchSemver
+---@param version string|ClutchSemver|nil
 ---@return boolean
 function Range:matches(version)
   if type(version) == "string" then
@@ -184,6 +184,8 @@ function M.range(spec)
 
   local from = semver
   local to = M.version({ semver.major, semver.minor, semver.patch })
+  -- Never nil for a table.
+  ---@cast to -?
   if mods == "" or mods == "=" then
     to.patch = to.patch + 1
   elseif mods == ">" then

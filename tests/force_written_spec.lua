@@ -46,7 +46,7 @@ T.test("a record with raw hashes on its new lines (ea57b19) still parses", funct
   local name = "kr"
   local repo, dir, path, before = E.interrupted(name, { content = "plain\n" }, F.interrupted_update)
   local record = Util.join(dir, ".git", Git.DISCARD_RECORD)
-  local data = Fs.read_file(record)
+  local data = assert(Fs.read_file(record))
   local old = data:gsub("(new %d+ %x+ %x+)\n", "%1 " .. ("ab"):rep(20) .. "\n")
   T.assert_true(old ~= data, "raw hashes added")
   Fs.write_file(record, old)

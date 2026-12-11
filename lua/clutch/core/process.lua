@@ -108,6 +108,8 @@ function M.exec(argv, opts)
     if not res then
       return nil, err or ("Failed to execute " .. tostring(argv[1]))
     end
+    -- Rex's result has every field a ClutchProcessResult has.
+    ---@diagnostic disable-next-line: return-type-mismatch
     return res, nil
   end
   return fallback_exec(argv, opts)
@@ -115,7 +117,7 @@ end
 
 --- Start a command asynchronously, returning a handle supporting :wait(), :running(), :kill().
 ---@param argv string[]
----@param opts? {cwd?: string, env?: table<string, string|false>, timeout?: number}
+---@param opts? {cwd?: string, env?: table<string, string|false>, timeout?: number, detach?: boolean, stdout?: false, stderr?: false}
 ---@return ClutchProcessHandle?
 ---@return string?
 function M.start(argv, opts)
@@ -123,6 +125,8 @@ function M.start(argv, opts)
     return M._backend.start(argv, opts)
   end
   if type(rex) == "table" and type(rex.exec) == "table" and type(rex.exec.start) == "function" then
+    -- Rex's handle has the methods a ClutchProcessHandle has.
+    ---@diagnostic disable-next-line: return-type-mismatch
     return rex.exec.start(argv, opts)
   end
   if opts and opts.detach then
@@ -133,7 +137,7 @@ function M.start(argv, opts)
     end
     local result, err = fallback_exec(inner, { cwd = opts.cwd, env = opts.env })
     if not result or not result.ok then
-      return nil, err or "Failed to start " .. tostring(argv[1])
+      return nil, err or ("Failed to start " .. tostring(argv[1]))
     end
     return {
       pid = 0,

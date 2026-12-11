@@ -61,7 +61,7 @@ local function snapshot(path)
     { "/bin/sh", "-c", 'ls -ld "$1"; ls -lAR "$1"; find "$1" -type f -exec cat {} +', "sh", path },
     { timeout = 5 }
   )
-  assert_true(res and res.ok, "snapshot failed for " .. path)
+  assert(res and res.ok, "snapshot failed for " .. path)
   -- `ls -l` shows types, sizes, mtimes, names, and link targets (`-A` skips `..`, which changes as
   -- siblings come and go); drop the "total" lines.
   return (res.stdout:gsub("total %d+\n", ""))
@@ -156,6 +156,7 @@ test("rename_noreplace: a claim that gets filled in is left alone", function()
   local ok, err = Fs.rename_noreplace(src, dest)
   Fs.mkdir = real_mkdir
   assert_true(not ok, "rename over a non-empty claim must fail")
+  assert(err, "a refused move reports why")
   assert_true(err:find("Could not move", 1, true) ~= nil, err)
   assert_eq(Fs.read_file(Util.join(dest, "intruder.txt")), "raced in\n")
   assert_eq(Fs.read_file(Util.join(src, "lua", "staged.lua")), "return 'staged'\n")
@@ -170,6 +171,7 @@ test("rename_noreplace: works where rename refuses an existing directory (Go's o
   make_src(src)
   local real_rename = os.rename
   local calls = 0
+  ---@diagnostic disable-next-line: duplicate-set-field -- stands in for Go's os.rename on purpose
   os.rename = function(from, to)
     calls = calls + 1
     if Fs.is_dir(to) then

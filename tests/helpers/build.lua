@@ -121,6 +121,15 @@ function M.new(label)
     end
   end
 
+  --- The status of the most recent background run. A missing status fails the test, as indexing
+  --- nil would.
+  ---@return table<string, any>
+  function T.last_job()
+    local last = require("clutch.manage.job").last()
+    assert(last, "no background run status")
+    return last
+  end
+
   --- The decoded builds.json.
   function T.records(opts)
     return Util.json_decode(Fs.read_file(Util.join(opts.state_dir, "builds.json")) or "{}") or {}

@@ -23,6 +23,7 @@ local Script = require("clutch.script")
 local Util = require("clutch.core.util")
 local TestGit = require("helpers.git")
 local clutch = require("clutch")
+local marks = _G --[[@as table<string, any>]] -- markers set by plugin code that tests load
 
 local passed, failed, skipped = 0, 0, 0
 
@@ -73,7 +74,7 @@ end
 
 -- Child processes run elsewhere, so make root_dir absolute.
 if root_dir:sub(1, 1) ~= "/" then
-  local res = Process.exec({ "pwd" }, { timeout = 5 })
+  local res = assert(Process.exec({ "pwd" }, { timeout = 5 }))
   root_dir = Util.trim(res.stdout) .. "/" .. root_dir:gsub("^%./?", "")
   root_dir = root_dir:gsub("/$", "")
 end
@@ -149,7 +150,7 @@ test("script: usage, unknown command, missing config, config without setup", fun
   Fs.write_file(bare, "_G.__bare_ran = true\n")
   clear(out)
   assert_eq(Script.main({ cmd = "status", config = bare }, { print = put }), 1)
-  assert_true(_G.__bare_ran, "config ran")
+  assert_true(marks.__bare_ran, "config ran")
   assert_true(table.concat(out, "\n"):find("never called", 1, true), "explains missing setup()")
 
   local broken = Util.join(tmp_root, "broken", "init.lua")
@@ -183,8 +184,8 @@ test("script: install from the config's spec, reload, status file, then nothing 
   local text = table.concat(out, "\n")
   assert_eq(code, 0, "install exit status:\n" .. text)
   assert_eq(_G.__after_setup, nil, "config stops at setup()")
-  assert_eq(_G.__alpha, nil, "plugins are not loaded by the script")
-  assert_true(_G.__alpha_built, "build function from the spec ran")
+  assert_eq(marks.__alpha, nil, "plugins are not loaded by the script")
+  assert_true(marks.__alpha_built, "build function from the spec ran")
   assert_true(text:find("installed  alpha.rex", 1, true), "summary:\n" .. text)
   assert_eq(reloads, 1, "reloads after a change")
   assert_true(Fs.is_file(Util.join(paths.root, "alpha.rex", "lua", "alpha", "init.lua")), "installed under root option")
@@ -192,7 +193,7 @@ test("script: install from the config's spec, reload, status file, then nothing 
   assert_eq(Config.config_file, config)
 
   local last = Job.last()
-  assert_true(last, "status file written")
+  assert(last, "status file written") -- built-in assert: LuaLS narrows `last` through it
   assert_eq(last.cmd, "install")
   assert_eq(last.state, "finished")
   assert_eq(last.ok, true)
@@ -420,10 +421,16 @@ else
     assert_true(up, "scratch server did not come up")
 
     local ok, err = pcall(function()
-      local res = Process.exec(
-        cmd({ "--autostart=false", "do", Util.join(root_dir, "bin", "clutch.lua"), "cmd=install", "config=" .. config }),
+      local res = assert(Process.exec(
+        cmd({
+          "--autostart=false",
+          "do",
+          Util.join(root_dir, "bin", "clutch.lua"),
+          "cmd=install",
+          "config=" .. config,
+        }),
         { timeout = 120 }
-      )
+      ))
       local text = res.stdout .. res.stderr
       assert_eq(res.code, 0, text)
       assert_true(text:find("installed  srv.rex", 1, true), text)
@@ -431,9 +438,11 @@ else
       assert_true(Fs.is_dir(Util.join(paths.root, "srv.rex")), "installed")
 
       -- A failing command exits nonzero through rex.stop.
-      res = Process.exec(
-        cmd({ "--autostart=false", "do", Util.join(root_dir, "bin", "clutch.lua"), "cmd=nope" }),
-        { timeout = 60 }
+      res = assert(
+        Process.exec(
+          cmd({ "--autostart=false", "do", Util.join(root_dir, "bin", "clutch.lua"), "cmd=nope" }),
+          { timeout = 60 }
+        )
       )
       assert_eq(res.code, 2, res.stdout .. res.stderr)
     end)
