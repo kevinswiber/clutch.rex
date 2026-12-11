@@ -1,0 +1,375 @@
+---@meta
+-- LuaLS type stubs for Rex's Lua API.
+-- Source: https://www.superlogical.com/rex/docs/reference/lua
+
+---@class RexContext
+---@field session_id? string
+---@field block_id? string
+---@field client_id? string
+---@field origin string
+---@field server? string
+
+---@class RexAction
+---@field name string Lowercase letters, digits, and underscores.
+---@field title string
+---@field description? string
+---@field category? string
+---@field keywords? string
+---@field args? table Argument types (`string`, `number?`, ...) or a JSON Schema.
+---@field repeats? boolean
+---@field run fun(ctx: RexContext, args: table): any
+
+---@class RexBinding
+---@field key string
+---@field mode? string
+---@field action? string
+---@field fn? function
+---@field args? table
+---@field source string
+
+---@class RexMode
+---@field name string
+---@field exclusive boolean
+---@field source string
+
+---@alias RexUIReason "cancelled"|"timeout"|"no_client"|"unsupported"|"busy"|"failed"
+
+---@class RexUIInputOptions
+---@field title string
+---@field placeholder? string
+---@field value? string
+---@field confirm? string
+---@field timeout? number Seconds; default 300, max 3600.
+
+---@class RexUIPickItem
+---@field id string
+---@field title? string
+---@field subtitle? string
+---@field icon? string
+---@field detail? string
+---@field selected? boolean
+
+---@class RexUIPickOptions: RexUIInputOptions
+---@field items (string|RexUIPickItem)[]
+---@field multiple? boolean
+---@field allow_other? boolean
+
+---@class RexExecOptions
+---@field cwd? string
+---@field env? table<string, string|false>
+---@field clear_env? boolean
+---@field timeout? number
+---@field stdin? string|boolean `true` keeps stdin open (`rex.exec.start` only).
+---@field stdout? false|fun(chunk: string) Functions only with `rex.exec.start`.
+---@field stderr? false|fun(chunk: string) Functions only with `rex.exec.start`.
+---@field text? boolean
+---@field detach? boolean `rex.exec.start` only.
+
+---@class RexExecResult
+---@field code integer
+---@field ok boolean
+---@field stdout string
+---@field stderr string
+---@field signal? string
+---@field timed_out boolean
+
+---@class RexExecHandle
+---@field pid integer
+local RexExecHandle = {}
+
+---@param seconds? number
+---@return RexExecResult? result
+---@return string? error
+function RexExecHandle:wait(seconds) end
+
+---@param data string
+---@return true? ok
+---@return string? error
+function RexExecHandle:write(data) end
+
+function RexExecHandle:close_stdin() end
+
+---@param signal? string|integer
+function RexExecHandle:kill(signal) end
+
+---@return boolean
+function RexExecHandle:running() end
+
+---@class RexExecSessionOptions
+---@field cwd? string
+---@field block? string|RexBlockHandle
+---@field env? table<string, string|false>
+---@field interactive? boolean
+---@field timeout? number Seconds; default 10.
+---@field max_bytes? integer
+
+---@class RexExecSessionResult
+---@field code integer
+---@field ok boolean
+---@field output string
+---@field timed_out boolean
+---@field truncated boolean
+
+---@class RexExec
+---@overload fun(argv: string[], opts?: RexExecOptions): RexExecResult?, string?
+local RexExec = {}
+
+---@param argv string[]
+---@param opts? RexExecOptions
+---@return RexExecHandle? handle
+---@return string? error
+function RexExec.start(argv, opts) end
+
+---@param argv string[]
+---@param opts? RexExecSessionOptions
+---@return RexExecSessionResult? result
+---@return string? error
+function RexExec.session(argv, opts) end
+
+---@class RexTimer
+local RexTimer = {}
+function RexTimer:cancel() end
+---@return boolean
+function RexTimer:active() end
+
+---A block handle. `b:method(args)` calls the block's method of that name.
+---@class RexBlockHandle
+---@field id string
+---@field session_id string
+---@field [string] fun(self: RexBlockHandle, args?: table): table?, string?
+local RexBlockHandle = {}
+
+---@param args? table
+---@return table? result
+---@return string? error
+function RexBlockHandle:close(args) end
+
+---@param ev table
+---@return boolean delivered
+function RexBlockHandle:event(ev) end
+
+---@param name string
+---@param args? table
+---@return table? result
+---@return string? error
+function RexBlockHandle:call(name, args) end
+
+---@class RexBlock
+---@overload fun(target?: string, creator?: string): RexBlockHandle?, string?
+local RexBlock = {}
+
+---@param creator string
+---@param method string
+---@param args? table
+---@return table? result
+---@return string? error
+function RexBlock.call(creator, method, args) end
+
+---@alias RexMethod fun(args?: table): table?, string?
+
+---@class RexSession
+---@field [string] RexMethod
+
+---@class RexClient
+---@field [string] RexMethod
+local RexClient = {}
+
+---@param name string
+---@param args? table
+function RexClient.queue(name, args) end
+
+---@class RexLayoutSpec
+---@field flavor string
+---@field options? table
+---@field label? string
+
+---@class RexLayout
+local RexLayout = {}
+
+---@param spec RexLayoutSpec
+---@return table
+function RexLayout.block(spec) end
+
+---@param ratio number
+---@param a table
+---@param b table
+---@return table
+function RexLayout.horizontal(ratio, a, b) end
+
+---@param ratio number
+---@param a table
+---@param b table
+---@return table
+function RexLayout.vertical(ratio, a, b) end
+
+---@class RexUI
+local RexUI = {}
+
+---@param opts RexUIInputOptions
+---@return string? text
+---@return RexUIReason? reason
+---@return string? detail
+function RexUI.input(opts) end
+
+---@param opts RexUIPickOptions
+---@return string|string[]|{text: string}|nil selection
+---@return RexUIReason? reason
+---@return string? detail
+function RexUI.pick(opts) end
+
+---@class RexJSON
+local RexJSON = {}
+
+---@param value any
+---@param opts? {indent: boolean?}
+---@return string? json
+---@return string? error
+function RexJSON.encode(value, opts) end
+
+---@param text string
+---@return any value
+---@return string? error
+function RexJSON.decode(text) end
+
+---@class RexMatcher
+
+---@class RexMatchOptions
+---@field prefix? string
+
+---@class RexCallableMatcher: RexMatcher
+---@overload fun(opts?: RexMatchOptions): RexMatcher
+
+---@class RexMatch
+---@field uuid RexCallableMatcher
+---@field id RexCallableMatcher
+---@field name RexCallableMatcher
+---@field any RexMatcher
+local RexMatch = {}
+
+---@param dir string
+---@return RexMatcher
+function RexMatch.under(dir) end
+
+---@class RexHostSpec
+---@field label string
+---@field endpoints? string[]
+---@field endpoint? string
+---@field id? string
+---@field icon? string
+
+---@class RexServer
+---@field session RexSession
+---@field block RexBlock
+---@field call fun(method: string, args?: table): table?, string?
+
+---@class Rex
+---@field exec RexExec
+---@field block RexBlock
+---@field session RexSession
+---@field client RexClient
+---@field layout RexLayout
+---@field ui RexUI
+---@field json RexJSON
+---@field match RexMatch
+---@field args? table Script only.
+---@field session_id? string Script only.
+---@field block_id? string Script only.
+---@field client_id? string Script only.
+rex = {}
+
+-- Key bindings
+
+---@param key string
+---@param action string|fun(ctx: RexContext, ev: {keybinding: string, prefix: string[]?}): boolean?
+---@param args? table
+function rex.bind(key, action, args) end
+
+---@param key string|RexBinding|{mode: string}
+---@param target? string|function
+---@return integer removed
+function rex.unbind(key, target) end
+
+---@param name string
+---@param options? {exclusive: boolean?}
+function rex.mode(name, options) end
+
+---@param filter? {key: string?, mode: string?, action: string?}
+---@return RexBinding[]
+function rex.bindings(filter) end
+
+---@return RexMode[]
+function rex.modes() end
+
+-- Actions
+
+---@param action RexAction
+function rex.action(action) end
+
+---@param name string
+---@param args? table
+---@return any result
+---@return string? error
+function rex.invoke(name, args) end
+
+-- Calling Rex
+
+---@param method string
+---@param args? table
+---@return table? result
+---@return string? error
+function rex.call(method, args) end
+
+-- Events (scripts only)
+
+---@param event string
+---@param handler fun(ctx: RexContext, ev: table)
+function rex.on(event, handler) end
+
+---@param event string
+---@param filter? table|fun(ev: table, ctx: RexContext): boolean
+---@param timeout? number
+---@return table|nil ev
+---@return RexContext|"timeout" ctx
+function rex.wait(event, filter, timeout) end
+
+---@param seconds number
+function rex.sleep(seconds) end
+
+---@param code? integer
+function rex.stop(code) end
+
+-- Hosts and other servers
+
+---@param spec RexHostSpec
+function rex.host(spec) end
+
+---@return string[]
+function rex.servers() end
+
+---@param label string
+---@return RexServer
+function rex.server(label) end
+
+-- Settings
+
+---@param key string
+---@param value boolean|number|string|table|RexMatcher
+function rex.set(key, value) end
+
+-- Timers (scripts only)
+
+---@param seconds number
+---@param fn fun(ctx: RexContext)
+---@return RexTimer
+function rex.after(seconds, fn) end
+
+---@param seconds number
+---@param fn fun(ctx: RexContext)
+---@return RexTimer
+function rex.every(seconds, fn) end
+
+-- Logging
+
+---@param level_or_message string `debug`, `info`, `warn`, or `error`; or the message.
+---@param message? string
+function rex.log(level_or_message, message) end

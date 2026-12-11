@@ -8,6 +8,9 @@
     ]
   },
   "workspace": {
-    "checkThirdParty": false
+    "checkThirdParty": false,
+    "library": [
+      "meta"
+    ]
   }
 }
