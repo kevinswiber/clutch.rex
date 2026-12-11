@@ -165,13 +165,12 @@ local RexBlock = {}
 ---@return string? error
 function RexBlock.call(creator, method, args) end
 
----@alias RexMethod fun(args?: table): table?, string?
+-- `rex.session.<method>` and `rex.client.<method>` are declared in `rex_methods.lua`, which
+-- tools/rex_meta.lua generates from the server's API description.
 
 ---@class RexSession
----@field [string] RexMethod
 
 ---@class RexClient
----@field [string] RexMethod
 local RexClient = {}
 
 ---@param name string
