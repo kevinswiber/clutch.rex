@@ -60,6 +60,7 @@ tests/run.sh rex tests/update_spec.lua                           # one file
 tests/run.sh -j 1 luajit                                         # one file at a time, in order
 luajit tests/bootstrap_spec.lua                                  # the bootstrap, standalone Lua only
 python3 tests/ci/test-runner.py                                   # closed-pipe cleanup; Rex exercises scratch server shutdown
+python3 tests/ci/test-meta-cleanup.py                             # type generator cleanup when its log pipe closes
 python3 tests/ci/test-rex-types.py                                # expected LuaLS diagnostics for the Rex API examples
 ```
 
