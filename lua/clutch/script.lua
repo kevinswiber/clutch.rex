@@ -493,6 +493,30 @@ end
 
 local main
 
+--- The plugins whose files may have changed before the operation raised `err` (it lost the
+--- operation lock partway; see `Git.partial_error`), as update entries, so the run still
+--- reports the change and reloads, which holds them back. Nil when there are none.
+---@param cmd string
+---@param err any
+---@return {updated: table[]}?
+local function partly_changed(cmd, err)
+  local dirs = require("clutch.manage.git").partially_changed(err)
+  if not dirs or #dirs == 0 or not (cmd == "update" or cmd == "restore" or cmd == "sync") then
+    return nil
+  end
+  local entries = {}
+  for _, d in ipairs(dirs) do
+    local name = d.name
+    for pname, plugin in pairs(Config.plugins) do
+      if not name and plugin.dir == d.dir then
+        name = pname
+      end
+    end
+    entries[#entries + 1] = { name = name or Util.basename(d.dir), from = "?", to = "?", discard_incomplete = true }
+  end
+  return { updated = entries }
+end
+
 --- Run the script. Returns the process exit status.
 ---@param args table rex.args
 ---@param opts? {print?: fun(s: string), reload?: fun(): table}
@@ -570,9 +594,12 @@ main = function(args, opts)
 
   local rok, res = pcall(run, cmd, args)
   if not rok then
+    local partial = partly_changed(cmd, res)
     res = { failed = { { name = "clutch.rex", error = tostring(res) } } }
     if cmd == "sync" then
-      res = { install = res }
+      res = { install = res, update = partial }
+    elseif partial then
+      res[cmd == "restore" and "restored" or "updated"] = partial.updated
     end
   end
 

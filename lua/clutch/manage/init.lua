@@ -464,9 +464,10 @@ local function apply_update(plugin, summary, force)
   local function fail(err)
     summary.failed[#summary.failed + 1] = { name = plugin.name, error = err }
   end
-  local pending = Git.discard_pending(plugin.dir) ~= nil
+  local pending, perr = Git.discard_pending(plugin.dir)
+  pending = pending ~= nil
   if pending and not force then
-    return fail("Held back: " .. Git.DISCARD_INCOMPLETE)
+    return fail("Held back: " .. Git.DISCARD_INCOMPLETE .. (perr and ("; can't read the record: " .. perr) or ""))
   end
   local before = Git.info(plugin.dir) or {}
   local target, terr = Git.resolve_target(plugin)
@@ -947,9 +948,10 @@ local function restore_plugin(plugin, entry, summary, force)
   local function fail(err)
     summary.failed[#summary.failed + 1] = { name = plugin.name, error = err }
   end
-  local pending = Git.discard_pending(plugin.dir) ~= nil
+  local pending, perr = Git.discard_pending(plugin.dir)
+  pending = pending ~= nil
   if pending and not force then
-    return fail("Held back: " .. Git.DISCARD_INCOMPLETE)
+    return fail("Held back: " .. Git.DISCARD_INCOMPLETE .. (perr and ("; can't read the record: " .. perr) or ""))
   end
   local info = Git.info(plugin.dir) or {}
   local same = info.commit == entry.commit
