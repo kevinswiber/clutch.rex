@@ -156,8 +156,11 @@ function M.show_plugin_log(name, limit)
   M.show_report("Log: " .. name, lines, false)
 end
 
+--- `ctx` is the context of the action showing this, which the background runs started from
+--- here need (see `Job.start`).
 ---@param p table
-function M.show_plugin_detail(p)
+---@param ctx? RexContext
+function M.show_plugin_detail(p, ctx)
   local items = {}
   if p.me then
     if p.managed then
@@ -242,9 +245,9 @@ function M.show_plugin_detail(p)
   if choice == "log" then
     M.show_plugin_log(p.name)
   elseif choice == "self-update" then
-    M.show_started("Plugins: Update clutch.rex", Job.start("self-update"))
+    M.show_started("Plugins: Update clutch.rex", Job.start("self-update", nil, { ctx = ctx }))
   elseif choice and titles[choice] then
-    M.show_started(titles[choice] .. " " .. p.name, Job.start(choice, { plugin = p.name }))
+    M.show_started(titles[choice] .. " " .. p.name, Job.start(choice, { plugin = p.name }, { ctx = ctx }))
   end
 end
 
@@ -376,7 +379,8 @@ function M.show_job()
   end
 end
 
-function M.show_status()
+---@param ctx? RexContext the context of the action showing this (see `M.show_plugin_detail`)
+function M.show_status(ctx)
   local st = Manage.status()
   local by_name = {}
   local items = {}
@@ -409,7 +413,7 @@ function M.show_status()
   if choice and choice:sub(1, 7) == "plugin:" then
     local p = by_name[choice:sub(8)]
     if p then
-      M.show_plugin_detail(p)
+      M.show_plugin_detail(p, ctx)
     end
   end
 end
@@ -588,7 +592,8 @@ function M.show_profile(res)
   M.show_report("Plugins: Startup Profile", lines, false)
 end
 
-function M.show_home()
+---@param ctx? RexContext the context of the action showing this (see `M.show_plugin_detail`)
+function M.show_home(ctx)
   local st = Manage.status()
   local loaded, lazy_count, missing, unbuilt = 0, 0, 0, 0
   for _, p in ipairs(st.plugins) do
@@ -677,9 +682,9 @@ function M.show_home()
     build = "Plugins: Build",
   }
   if choice == "status" then
-    M.show_status()
+    M.show_status(ctx)
   elseif choice and background[choice] then
-    M.show_started(background[choice], Job.start(choice))
+    M.show_started(background[choice], Job.start(choice, nil, { ctx = ctx }))
   elseif choice == "job" then
     M.show_job()
   elseif choice == "health" then
