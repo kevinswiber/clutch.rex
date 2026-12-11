@@ -678,7 +678,14 @@ function M.load(plugins, reason, opts)
   end
 
   for _, item in ipairs(list) do
-    local plugin = type(item) == "string" and Config.plugins[item] or item
+    -- A name that no plugin has stays nil (`a and b or c` would fall back to the name).
+    ---@type table?
+    local plugin
+    if type(item) == "string" then
+      plugin = Config.plugins[item]
+    else
+      plugin = item
+    end
     if not plugin then
       Util.log("error", "Plugin not found: " .. tostring(item))
     elseif not plugin._.loaded and not M._loading[plugin.name] then
