@@ -769,6 +769,54 @@ T.test("ui: without a pane the reports are pickers", function()
   end)
 end)
 
+T.test("ui: a session on another Rex server gets pickers, never a pane", function()
+  -- There the pane would open on the other server's machine, where neither the viewer's
+  -- command nor this server's actions are; and asking for it would wait on the client.
+  setup("ui_remote")
+  local remote = { origin = "palette", server = "windows" }
+  local asked = 0
+  with_rex(function()
+    error("a pane was asked for", 0)
+  end, function(picks)
+    local saved = rex.call
+    -- Counting the questions instead of asking a server.
+    ---@diagnostic disable-next-line: duplicate-set-field
+    rex.call = function()
+      asked = asked + 1
+      return nil, "no server in this test"
+    end
+    local ok, err = pcall(function()
+      local opened, why = UI.open_report("health", nil, remote)
+      assert_eq(opened, false)
+      assert_eq(why, "the session is on another Rex server")
+      opened, why = UI.open_run("1-1-1", remote)
+      assert_eq(opened, false)
+      assert_eq(why, "the session is on another Rex server")
+      assert_eq(asked, 0, "and no server was asked for its address")
+
+      UI.report("health", nil, remote)
+      assert_eq(picks[1].title, "Plugins: Health")
+      UI.report("log", { plugin = "nope" }, remote)
+      assert_eq(picks[2].title, "Log: nope")
+      UI.show_started("Plugins: Sync", { started = true, id = "1-1-1", log = "/x/output.log" }, remote)
+      assert_eq(picks[3].items[1].title, "Started in the background")
+      UI.show_job(remote)
+      assert_eq(picks[4].title, "Plugins: Last Background Run")
+
+      -- The viewer's command is given this server's address the way a background run is: asked
+      -- of the server for a session here, never for a session elsewhere.
+      asked = 0
+      assert_true(Job.viewer_argv("report", { report = "health" }, { origin = "palette" }))
+      assert_eq(asked, 1)
+      assert_true(Job.viewer_argv("report", { report = "health" }, remote))
+      assert_true(Job.watch_argv("1-1-1", { pane = true }, remote))
+      assert_eq(asked, 1, "a session on another server: its server is not asked")
+    end)
+    rex.call = saved
+    assert_true(ok, err)
+  end)
+end)
+
 T.test("actions: from the palette a report opens the pane; asked by anything else it answers", function()
   setup("actions")
   Config.options.actions = { enabled = true }
@@ -804,6 +852,16 @@ T.test("actions: from the palette a report opens the pane; asked by anything els
     assert_eq(type(dry.removed), "table")
     assert_eq(#calls, before, "no pane for a caller that isn't the palette or a key")
     assert_eq(#picks, 0)
+
+    -- Each action passes its context on: from a session on another server, the picker answers.
+    local remote = { origin = "palette", server = "windows" }
+    for i, name in ipairs({ "clutch_health", "clutch_verify", "clutch_profile", "clutch_log", "clutch_clean" }) do
+      actions[name].run(remote, { dry_run = true })
+      assert_eq(#picks, i, name .. " answered in a picker")
+    end
+    actions.clutch_job.run(remote, {})
+    assert_eq(#picks, 6, "and so does Last Background Run")
+    assert_eq(#calls, before)
   end)
 end)
 

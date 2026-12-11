@@ -65,14 +65,14 @@ function M.register()
         args = args or {}
         if spec.sync and spec.sync(args) then
           if UI.is_interactive(ctx) then
-            UI.report(spec.report)
+            UI.report(spec.report, nil, ctx)
             return
           end
           return spec.sync_run(args)
         end
         local res = Job.start(spec.cmd, spec.script_args(args), { ctx = ctx })
         if UI.is_interactive(ctx) then
-          UI.show_started(spec.title, res)
+          UI.show_started(spec.title, res, ctx)
         end
         return res
       end,
@@ -185,7 +185,7 @@ function M.register()
     keywords = "plugins clutch job log result background",
     run = function(ctx)
       if UI.is_interactive(ctx) then
-        UI.show_job()
+        UI.show_job(ctx)
         return
       end
       local res = Job.last() or { state = "none" }
@@ -205,7 +205,7 @@ function M.register()
       local plugin = args and args.plugin or nil
       local limit = args and args.limit or nil
       if UI.is_interactive(ctx) then
-        UI.report("log", { plugin = plugin, limit = limit })
+        UI.report("log", { plugin = plugin, limit = limit }, ctx)
         return
       end
       return Manage.log({ plugins = plugin, limit = limit })
@@ -254,7 +254,7 @@ function M.register()
     run = function(ctx, args)
       local plugin = args and args.plugin or nil
       if UI.is_interactive(ctx) then
-        UI.report("verify", { plugin = plugin })
+        UI.report("verify", { plugin = plugin }, ctx)
         return
       end
       return Manage.verify({ plugins = plugin })
@@ -269,7 +269,7 @@ function M.register()
     keywords = "plugins clutch health doctor check",
     run = function(ctx)
       if UI.is_interactive(ctx) then
-        UI.report("health")
+        UI.report("health", nil, ctx)
         return
       end
       return Manage.health()
@@ -284,7 +284,7 @@ function M.register()
     keywords = "plugins clutch profile timing benchmark",
     run = function(ctx)
       if UI.is_interactive(ctx) then
-        UI.report("profile")
+        UI.report("profile", nil, ctx)
         return
       end
       return Manage.profile()

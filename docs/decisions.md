@@ -2071,6 +2071,13 @@ close than the run view, and nothing to build on when a view needs to act on a r
   in the app (checked there on 2026-12-11, and on a scratch server by handing focus back right
   after the pane opened). If an app closes its prompt later than half a second after the pane
   starts, the pane stays unfocused until it is clicked.
+- No pane for a session on another Rex server (the action's `ctx.server` is set; see decision
+  3). Lua runs on the machine of the server that loaded the config, but its session calls go to
+  the server that owns the session, so `rex.session.new_layer` would open the pane on the other
+  machine, where the viewer's command, the run's files, and this server's actions are not (and
+  the call waits on the client to relay it). Every function that opens the pane takes the
+  action's context and answers with the pickers then. Not reproduced with a second server: this
+  follows from the Rex docs ("Where Lua Runs") and decision 3's measurements.
 - Status and Shell Hooks are still pickers, with the limits above, and so is every report when
   the pane is off. Most of the icon names the pickers use are not among the 16 Rex documents; by
   its documentation such a row gets no icon and a warning (not observed: no app was attached to

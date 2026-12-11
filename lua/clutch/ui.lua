@@ -245,24 +245,33 @@ function M.show_plugin_detail(p, ctx)
     build = "Plugins: Build",
   }
   if choice == "log" then
-    M.report("log", { plugin = p.name })
+    M.report("log", { plugin = p.name }, ctx)
   elseif choice == "self-update" then
-    M.show_started("Plugins: Update clutch.rex", Job.start("self-update", nil, { ctx = ctx }))
+    M.show_started("Plugins: Update clutch.rex", Job.start("self-update", nil, { ctx = ctx }), ctx)
   elseif choice and titles[choice] then
-    M.show_started(titles[choice] .. " " .. p.name, Job.start(choice, { plugin = p.name }, { ctx = ctx }))
+    M.show_started(titles[choice] .. " " .. p.name, Job.start(choice, { plugin = p.name }, { ctx = ctx }), ctx)
   end
 end
 
 --- Open one of the script's viewers in a floating pane over the active window (`ui.pane`
 --- says where; `ui.pane = false` turns the pane off). The viewer runs through a shell that
 --- first sets the terminal up for single keys (see `Pane.SH`).
+---
+--- Never for an action whose session is on another Rex server (`ctx.server` is set): the pane
+--- would open in that session, so on that server's machine, and its command, the run's files,
+--- and this server's actions are all here (Rex docs, "Where Lua Runs"; docs/decisions.md 3). The
+--- pickers answer then. So every caller passes the context of the action it works for.
+---@param ctx? RexContext the context of the action that opens the pane
 ---@param build fun(): string[]?, string? the viewer's command (`Job.viewer_argv`), or nil and why not
 ---@return boolean opened
 ---@return string? err
-local function open_pane(build)
+local function open_pane(ctx, build)
   local pane = Config.options.ui and Config.options.ui.pane
   if type(pane) ~= "table" then
     return false, "ui.pane is off"
+  end
+  if type(ctx) == "table" and ctx.server ~= nil then
+    return false, "the session is on another Rex server"
   end
   if type(rex) ~= "table" or type(rex.session) ~= "table" or type(rex.layout) ~= "table" then
     return false, "Rex has no floating panes here"
@@ -297,11 +306,12 @@ end
 --- Open the run viewer (`clutch.watch`) for background run `id` in the floating pane. The pane
 --- only follows the run: closing it doesn't stop the run.
 ---@param id string
+---@param ctx? RexContext the context of the action that opens it (see `open_pane`)
 ---@return boolean opened
 ---@return string? err
-function M.open_run(id)
-  return open_pane(function()
-    return Job.watch_argv(id, { pane = true })
+function M.open_run(id, ctx)
+  return open_pane(ctx, function()
+    return Job.watch_argv(id, { pane = true }, ctx)
   end)
 end
 
@@ -309,12 +319,13 @@ end
 --- asks this server's actions for the report, so nothing is computed here.
 ---@param name string `health`, `verify`, `profile`, `log`, or `clean`
 ---@param args? {plugin?: string, limit?: number}
+---@param ctx? RexContext the context of the action that opens it (see `open_pane`)
 ---@return boolean opened
 ---@return string? err
-function M.open_report(name, args)
+function M.open_report(name, args, ctx)
   args = args or {}
-  return open_pane(function()
-    return Job.viewer_argv("report", { report = name, plugin = args.plugin, limit = args.limit, pane = true })
+  return open_pane(ctx, function()
+    return Job.viewer_argv("report", { report = name, plugin = args.plugin, limit = args.limit, pane = true }, ctx)
   end)
 end
 
@@ -322,8 +333,9 @@ end
 --- the pane can't open, or the run didn't start, say so in a picker.
 ---@param title string
 ---@param res {started: boolean, id?: string, log?: string, error?: string, busy?: string}
-function M.show_started(title, res)
-  if res.started and res.id and M.open_run(res.id) then
+---@param ctx? RexContext the context of the action showing this (see `open_pane`)
+function M.show_started(title, res, ctx)
+  if res.started and res.id and M.open_run(res.id, ctx) then
     return
   end
   local lines = {}
@@ -437,9 +449,10 @@ end
 
 --- Show the last background run: its output in a floating pane (`M.open_run`), which follows it
 --- when it is still going; in a picker when the pane can't open.
-function M.show_job()
+---@param ctx? RexContext the context of the action showing this (see `open_pane`)
+function M.show_job(ctx)
   local last = Job.last()
-  if last and type(last.id) == "string" and M.open_run(last.id) then
+  if last and type(last.id) == "string" and M.open_run(last.id, ctx) then
     return
   end
   local lines, hooks = M.job_lines(last)
@@ -697,9 +710,10 @@ end
 --- full, scrolled, and copied; in a picker when the pane can't open.
 ---@param name "health"|"verify"|"profile"|"log"|"clean"
 ---@param args? {plugin?: string, limit?: number}
-function M.report(name, args)
+---@param ctx? RexContext the context of the action showing this (see `open_pane`)
+function M.report(name, args, ctx)
   args = args or {}
-  if M.open_report(name, args) then
+  if M.open_report(name, args, ctx) then
     return
   end
   if name == "health" then
@@ -807,17 +821,17 @@ function M.show_home(ctx)
   if choice == "status" then
     M.show_status(ctx)
   elseif choice and background[choice] then
-    M.show_started(background[choice], Job.start(choice, nil, { ctx = ctx }))
+    M.show_started(background[choice], Job.start(choice, nil, { ctx = ctx }), ctx)
   elseif choice == "job" then
-    M.show_job()
+    M.show_job(ctx)
   elseif choice == "health" then
-    M.report("health")
+    M.report("health", nil, ctx)
   elseif choice == "verify" then
-    M.report("verify")
+    M.report("verify", nil, ctx)
   elseif choice == "shell" then
     M.show_shell()
   elseif choice == "profile" then
-    M.report("profile")
+    M.report("profile", nil, ctx)
   elseif choice == "reload" then
     local res = Manage.reload_config()
     if not res.reloaded then
