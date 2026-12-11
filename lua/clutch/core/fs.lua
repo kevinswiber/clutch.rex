@@ -74,6 +74,79 @@ function M.fast_file_exists(path)
   return true
 end
 
+--- Whether an `io.open` error means there is nothing at the path. C Lua and LuaJIT give errno
+--- (ENOENT is 2); Rex's GopherLua always gives 1, with Go's lowercase message.
+---@param err any
+---@param code any
+---@return boolean
+local function is_missing(err, code)
+  if code == 2 then
+    return true
+  end
+  local suffix = "no such file or directory"
+  local msg = tostring(err or ""):lower()
+  return code ~= nil and msg:sub(-#suffix) == suffix
+end
+
+--- Whether something is at `path`, telling "nothing there" apart from "there but unreadable",
+--- with one `io.open` and no process (the config load can use it). Returns true for a readable
+--- file; true and an error for anything else that is there (unreadable, a directory, an I/O
+--- error); false when nothing is there.
+---@param path string
+---@return boolean present
+---@return string? err set when something is there but can't be read as a file
+function M.present(path)
+  local f, err, code = io.open(path, "rb")
+  if not f then
+    if is_missing(err, code) then
+      return false, nil
+    end
+    return true, tostring(err)
+  end
+  local data, rerr = f:read(0)
+  if data == nil and rerr ~= nil then
+    f:close()
+    return true, path .. ": " .. tostring(rerr)
+  end
+  -- `read(0)` gives nil at end of file without an error; a directory fails on a real read.
+  data, rerr = f:read(1)
+  f:close()
+  if data == nil and rerr ~= nil then
+    return true, path .. ": " .. tostring(rerr)
+  end
+  return true, nil
+end
+
+--- Read all of `path`, or say why not. Unlike `read_file`, nothing there (`missing` true) is
+--- told apart from a file that is there but can't be read in full: the bytes read are checked
+--- against the file's size, so a short read is an error, not a shorter file.
+---@param path string
+---@return string? data
+---@return string? err
+---@return boolean? missing true when there is nothing at `path`
+function M.read_all(path)
+  local f, err, code = io.open(path, "rb")
+  if not f then
+    if is_missing(err, code) then
+      return nil, tostring(err), true
+    end
+    return nil, tostring(err), false
+  end
+  local ok, data, rerr = pcall(f.read, f, "*a")
+  local size = ok and data ~= nil and f:seek("end") or nil
+  f:close()
+  if not ok then
+    return nil, path .. ": " .. tostring(data), false
+  end
+  if data == nil then
+    return nil, path .. ": " .. tostring(rerr or "read failed"), false
+  end
+  if size ~= #data then
+    return nil, ("%s: read %d bytes of %s"):format(path, #data, tostring(size)), false
+  end
+  return data, nil, false
+end
+
 ---@param path string
 ---@return string?
 ---@return string?

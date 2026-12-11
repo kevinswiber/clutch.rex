@@ -788,15 +788,27 @@ untracked), and a merge in progress.
 1. **Snapshot first.** No file and not the index changes until both the working-tree
    snapshot and the staged snapshot (its second parent) are commits and
    `refs/clutch/discarded` points at them, with a reflog entry. If either fails, nothing
-   changes. An index with unmerged entries has no staged tree, so a forced discard refuses
-   it ("unresolved conflicts", nothing changed) rather than throw the merge away.
+   changes. Both come from a copy of the index, so the index must be read in full first and
+   the copy must match it byte for byte: no index file is an empty index, but one that is
+   there and can't be opened, read, or read to its full size stops the run ("can't read the
+   index", nothing changed). An index with unmerged entries has no staged tree, so a forced
+   discard refuses it ("unresolved conflicts", nothing changed) rather than throw the merge
+   away.
 2. **Untracked files are never touched.** No forced run, and no later recovery, removes or
    overwrites a file that was untracked or ignored before the run. Git refuses a checkout
    with one in the way. Recovery may track a file again only at a path the record lists as
    one an earlier checkout could create from nothing (nothing untracked or ignored at or
-   below it just before that checkout), and only while it holds exactly the recorded blob
-   of the recorded kind (a symlink's blob is its target). Whatever it takes back goes into
-   the new snapshot before anything changes.
+   below it just before that checkout), and only while it holds exactly what that checkout
+   wrote: for a symlink, the recorded blob (its target); for a file, the same bytes a
+   checkout of the recorded blob writes there now, compared with `hash-object
+   --no-filters`. A hash of the file as `git add` sees it is not enough: the clean
+   conversion (`ident`, eol and `text`, `filter=` drivers, `working-tree-encoding`) maps
+   different bytes to one blob. A recorded path holding anything else (or a file of the
+   other kind) may be the run's file edited since, which only the user can tell: the run
+   fails with nothing changed, the plugin stays held back, and the error names the path.
+   Whatever it takes back goes into the new snapshot before anything changes; where the new
+   target changes a path it took back, the new blob is recorded for that path too, since
+   the real index still doesn't track it.
 3. **Journal before change.** The record (`.git/clutch-discard-record`, written by rename)
    lists every target, every snapshot, and each path a checkout could create from nothing
    (`new <mode> <blob> <hex path>`), and is on disk before the private checkout starts. It
@@ -805,21 +817,39 @@ untracked), and a merge in progress.
    git refused the checkout and nothing changed; then the previous record, if any, is put
    back byte for byte. "Nothing changed" means: the files match the private index, the
    private index still matches the snapshot (a checkout stopped after writing its index
-   fails this), and none of the paths it could create from nothing exists.
+   fails this), and none of the paths it could create from nothing exists. A record that is
+   there but can't be read (permissions, an I/O error, a directory in its place) counts as
+   there: the plugin is held back with the I/O error in the reason, and a forced run stops
+   with nothing changed, since it can't add to the record without losing it. The same holds
+   for the submodule mark (see 21). Telling "not there" from "unreadable" takes one
+   `io.open`: ENOENT is errno 2 in C Lua and LuaJIT, and Rex's GopherLua gives errno 1 with
+   Go's "no such file or directory"; `rex` offers no file-system API to ask instead.
 4. **Held back while unfinished.** While the record exists the plugin isn't loaded or built,
    and only a forced update or restore touches the checkout: without `force`, update and
    restore (and `Git.checkout`) fail with "run it again with force=true" before the
    clean-tree and same-commit checks. A forced run that fails after files may have changed
    returns `changed` (`Git.checkout`'s fourth result), and update and restore report the
    plugin as changed ("files partly changed") as well as failed, so the background run
-   reloads and the hold-back takes effect.
+   reloads and the hold-back takes effect. One that raises instead (the operation lock was
+   lost) after files may have changed raises an error object (`Git.partial_error`) that
+   reads as the original message plus which checkout may have changed and carries the
+   checkout and plugin name; `bin/clutch.lua` reports those plugins as changed and failed,
+   and reloads. An API caller gets the same error.
 5. **The index lock is ours alone.** `.git/index.lock` is created exclusively (`ln` of a file
-   holding a per-run token) before the index is copied, and held until the new index is
-   renamed in through it. Each run works in its own private directory
-   (`.git/clutch-discard-<token>`). The whole locked section runs under `pcall`: on any
-   return or error the lock is removed only while it still holds this run's token (or this
-   run's new index), the run's own directory is removed, and the error is raised again.
-   Only a run that holds the lock sweeps directories other runs left behind.
+   holding a per-run token) before the index is copied, and holds that token until cleanup
+   removes it. The new index is not published through the lock as git does (renaming the
+   lock onto `index`): it is renamed straight from the private directory onto `index`, only
+   after checking the lock still holds this run's token. A reader sees the old or the new
+   index either way (both are one rename), and no cooperating writer gets in while the
+   claim is there. So at every step, cleanup can tell the lock is this run's by its
+   content: the whole locked section runs under `pcall`, and on any return or error the
+   lock is removed only while it still holds this run's token, the run's own directory is
+   removed, and the error is raised again. A lock someone else put there after ours was
+   removed (by hand, as stale) is left alone, also when the publish fails. Between the
+   check and the rename, or the check and the removal, a process that removes our lock
+   without owning it can still interleave; git's own lock has the same window. Each run
+   works in its own private directory (`.git/clutch-discard-<token>`). Only a run that
+   holds the lock sweeps directories other runs left behind.
 
 *Crash points (what the next run sees and may do):*
 - Before the lock: nothing changed.
@@ -838,8 +868,36 @@ untracked), and a merge in progress.
   tracked in the snapshot, and git's own rules apply to them on retry.
 - Index published, HEAD not moved: the tree is dirty against HEAD, so the next forced run
   discards again (the snapshot is the target's state) and moves HEAD.
+- HEAD detached at the target (`update-ref --no-deref`), branch not put back: the record is
+  still there, so the plugin is held back and the next forced update checks out again even
+  though HEAD is at the target. `Git.checkout` resolves the target to a commit once, before
+  anything changes (the signature check covers that commit), and every later step uses it:
+  `update-ref` and `checkout -B <branch> <commit>`, then `branch --set-upstream-to` for the
+  tracking `checkout -B <branch> origin/<branch>` used to set up. Before, `checkout -B`
+  resolved `origin/<branch>` again, so a fetch in between moved the files a second time to
+  an unchecked commit and removed the record. The record is removed only once HEAD is at
+  that commit; otherwise the run fails with HEAD moved and the plugin held back. The
+  non-forced checkout had the same second resolution and uses the commit too.
 - HEAD moved, record not removed: held back until a forced run's same-commit discard
   removes it.
+
+Revisited a fifth time 2026-12-10 (external review): six more holes against these
+invariants, each reproduced. An index that couldn't be read was taken for no index, so both
+snapshots were of an empty index and the staged version was lost (invariant 1). Recovery
+compared hashes after git's clean conversion, so an `ident` file edited after the crash
+matched and was deleted when upstream dropped it (invariant 2). `checkout -B` resolved
+`origin/<branch>` again after HEAD moved (the crash point above). An unreadable record or
+submodule mark read as absent, so a plain update ran over an unfinished discard and removed
+the record (invariants 3 and 4). An error raised after files changed lost that fact, so the
+background run neither recorded a change nor reloaded (invariant 4). Cleanup removed
+`index.lock` without checking it once the new index was renamed into it, deleting a lock
+someone else took (invariant 5). The invariants above now say
+how each is kept, and `tests/force_index_spec.lua`, `tests/force_takeback_spec.lua`,
+`tests/force_finish_spec.lua`, and `tests/force_script_spec.lua` reproduce each case. The
+take-back comparison considered recording a raw hash of each file right after the private
+checkout instead; but a run killed during the checkout records none, so every such crash
+would need the user, where computing at recovery what a checkout writes now (into the private
+directory, with `checkout-index --prefix`) leaves only the files that really differ.
 
 Each step of `Git.discard_changes` was checked against these, and tests cover the review's
 cases (a refused checkout with a matching untracked file or symlink, then upstream dropping
@@ -875,12 +933,18 @@ anything changed, and a recovery up to four more. Submodule working trees aren't
 `.git` is a file (a linked worktree) can't be forced. A run killed while holding the index
 lock leaves `.git/index.lock` behind, as a killed git command does; git and clutch.rex then
 refuse until it is removed. An operation that loses the operation lock mid-discard raises,
-as every other step does; the plugin stays held back if files may have changed. After an
+as every other step does; the plugin stays held back if files may have changed, and the
+error says so, but other plugins the same run already updated are not reported, so a
+background run reloads only for the one that raised. Recovery computes what a checkout
+writes with the attributes and config in force at recovery: if they changed since the
+crash (say `core.autocrlf`), files the run wrote no longer match and the user must move
+them away. A file that is byte for byte what a checkout of a recorded blob writes is
+taken back even if the user wrote it; it can be checked out again from that blob. After an
 interrupted run, `refs/clutch/discarded` points at the later run's snapshot, which may hold
 half-updated files; the user's edits are in its reflog. Recovery takes back a file the user
 put at a recorded path after the crash only when it is identical to what the checkout would
 have written; it is then in the snapshot (and so recoverable) but may be removed if the new
-target drops the path. A tracked file edited after the crash is discarded with the rest (it
+target drops the path. Any other file at such a path stops recovery until the user moves it. A tracked file edited after the crash is discarded with the rest (it
 is in the snapshot). With `core.symlinks=false` a symlink is checked out as a plain file,
 which recovery doesn't take back (the kind differs), so that plugin stays held back until
 the file is removed. A record written before this change has no `new` lines, so its
@@ -966,7 +1030,8 @@ that step left no mark, and a mark that couldn't be written was ignored. Now:
 - `Git.checkout` writes the mark before anything changes (before a forced discard, too), unless
   the plugin sets `submodules = false`, and removes it only when `submodule update` succeeds or
   there are no submodules, or when git refuses the checkout and the mark is the one it wrote.
-  When the mark can't be written, the checkout doesn't happen and the plugin fails.
+  When the mark can't be written, the checkout doesn't happen and the plugin fails. A mark
+  that is there but can't be read counts as there, as the discard record does (see 19).
 
 Revisited again 2026-12-10 (external review): two gaps let a plugin load while marked. The
 loader read `plugin._.held_back` from the config load only, so a lazy plugin whose checkout a

@@ -131,14 +131,23 @@ T.test("the mark is on disk before the checkout moves HEAD, and an unwritable ma
   T.assert_true(not Fs.fast_file_exists(mark), "mark removed once done")
   T.assert_eq(Git.head_commit(dir), target)
 
-  -- A directory where the mark goes makes writing it fail: nothing moves.
+  -- A mark that can't be written stops the checkout: nothing moves.
   TestGit.run(dir, { "checkout", "-q", "--detach", before })
-  Fs.mkdir_p(mark)
-  res = clutch.update()
+  local write_file = Fs.write_file
+  Fs.write_file = function(path, content)
+    if path == mark then
+      return false, "injected failure"
+    end
+    return write_file(path, content)
+  end
+  ok, res = pcall(clutch.update)
+  Fs.write_file = write_file
+  T.assert_true(ok, tostring(res))
   T.assert_eq(#res.failed, 1, Util.inspect(res))
+  T.assert_true(res.failed[1].error:find("injected failure", 1, true), res.failed[1].error)
   T.assert_eq(#res.updated, 0, Util.inspect(res))
   T.assert_eq(Git.head_commit(dir), before, "HEAD didn't move")
-  Fs.rm_rf(mark)
+  T.assert_true(not Fs.exists(mark), "no mark")
 end)
 
 T.test("a lazy plugin marked after the config load doesn't load on require()", function()

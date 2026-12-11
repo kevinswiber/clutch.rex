@@ -783,10 +783,11 @@ function M.held_back_now(plugin)
   if not plugin._.installed or not plugin.dir or require("clutch.manage.builds").exempt(plugin) then
     return false
   end
-  local reason = require("clutch.manage.git").incomplete_reason(plugin)
+  local reason, detail = require("clutch.manage.git").incomplete_reason(plugin)
   if not reason then
     return false
   end
+  reason = detail and (reason .. " (" .. detail .. ")") or reason
   plugin._.held_back = reason
   local what = (plugin._.loaded or M._loading[plugin.name]) and "Not reading more modules from" or "Not loading"
   Util.log("warn", ("%s `%s`: %s."):format(what, plugin.name, reason))
