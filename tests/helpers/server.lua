@@ -1,0 +1,184 @@
+-- A scratch Rex server of a test's own.
+--
+-- The scratch server `tests/run.sh rex` starts has a fixed, empty config. A test that needs a
+-- server with a config of its own (its own actions, a config that breaks, a real `rex do`)
+-- starts one here: socket, state, HOME, and XDG dirs under a directory the test names, and an
+-- environment with nothing of the caller's but PATH. Its clients get the same environment, with
+-- REX_SERVER naming it, so neither the server nor a client can reach the Rex server you work in.
+--
+-- Only under a standalone interpreter, when a `rex` binary is found:
+--
+--   local Server = require("helpers.server")
+--   local rex_bin, why = Server.find_rex()
+--   if not rex_bin then
+--     io.stderr:write("  SKIP  scratch server: " .. why .. "\n")
+--   else
+--     T.test("...", function()
+--       Server.with({ rex = rex_bin, base = base, config = config }, function(server)
+--         local res = server.exec({ "do", script, "cmd=install" }, 120)
+--         local result, text = server.action("my_action", { timeout = 20 })
+--       end)
+--     end)
+--   end
+
+local Fs = require("clutch.core.fs")
+local Process = require("clutch.core.process")
+local Util = require("clutch.core.util")
+
+local M = {}
+
+local function getenv(name)
+  local v = os.getenv(name)
+  return (v ~= nil and v ~= "") and v or nil
+end
+
+local function which(name)
+  if name:find("/", 1, true) then
+    return Fs.is_file(name) and name or nil
+  end
+  local res = Process.exec({ "/bin/sh", "-c", 'command -v "$0"', name }, { timeout = 5 })
+  local p = res and res.ok and Util.trim(res.stdout) or ""
+  return p ~= "" and p or nil
+end
+
+--- The `rex` binary to start a scratch server with: `$CLUTCH_TEST_REX`, else `rex` on PATH.
+--- Nil and the reason inside Rex (the code under test runs in the scratch server's GopherLua
+--- whatever runs the test, so the standalone runs cover it), with CLUTCH_TEST_NO_SERVER=1, or
+--- when there is no binary.
+---@return string? rex_bin
+---@return string? why
+function M.find_rex()
+  if type(rex) == "table" then
+    return nil, "runs only under a standalone interpreter"
+  end
+  local bin = getenv("CLUTCH_TEST_NO_SERVER") ~= "1" and (getenv("CLUTCH_TEST_REX") or which("rex")) or nil
+  if not bin then
+    return nil, "no `rex` binary (or CLUTCH_TEST_NO_SERVER=1)"
+  end
+  return bin, nil
+end
+
+---@class TestServerOptions
+---@field rex string the `rex` binary (see `M.find_rex`)
+---@field base string the directory for the socket, state, HOME, and XDG dirs; keep it short, a Unix socket path must fit in about 100 bytes
+---@field config string the server's config file
+---@field env? string[] more `NAME=value` settings for the server and its clients
+---@field server_env? string[] more `NAME=value` settings for the server alone; one may replace REX_SERVER
+
+---@class TestServer
+---@field address string the server's listener, `unix://<base>/rex.sock`
+---@field cmd fun(args: string[]): string[] argv that runs `rex --autostart=false <args>` as a client of the server
+---@field exec fun(args: string[], timeout: number): ClutchProcessResult?, string? run `cmd(args)`, for at most `timeout` seconds
+---@field action fun(name: string, opts?: {timeout?: number, fields?: string}): any, string run a config file action as a client does; see `M.start`
+---@field stop fun() ask the server to stop
+
+--- Start a scratch server and wait until it answers. Raises when it doesn't come up.
+---
+--- `server.action(name, opts)` calls `client.action` with `--timeout opts.timeout` (seconds,
+--- default 20) and returns what the action returned (nil when the call failed) and everything
+--- the CLI printed. `opts.fields` is JSON appended inside the request, starting with a comma,
+--- such as `,"server":"windows","servers":[{"name":"windows","id":"w1"}]`.
+---@param opts TestServerOptions
+---@return TestServer
+function M.start(opts)
+  local base = opts.base
+  local address = "unix://" .. Util.join(base, "rex.sock")
+  Fs.mkdir_p(Util.join(base, "home"))
+  local env = {
+    "/usr/bin/env",
+    "-i",
+    "PATH=" .. (os.getenv("PATH") or "/usr/bin:/bin"),
+    "HOME=" .. Util.join(base, "home"),
+    "XDG_CONFIG_HOME=" .. Util.join(base, "xdg", "config"),
+    "XDG_DATA_HOME=" .. Util.join(base, "xdg", "data"),
+    "XDG_STATE_HOME=" .. Util.join(base, "xdg", "state"),
+    "GIT_CONFIG_NOSYSTEM=1",
+    "GIT_CONFIG_GLOBAL=/dev/null",
+    "REX_SERVER=" .. address,
+  }
+  for _, setting in ipairs(opts.env or {}) do
+    env[#env + 1] = setting
+  end
+
+  --- `env`, then `extra` settings, then `rex <args>`.
+  local function argv_for(extra, args)
+    local argv = {}
+    for _, a in ipairs(env) do
+      argv[#argv + 1] = a
+    end
+    for _, a in ipairs(extra) do
+      argv[#argv + 1] = a
+    end
+    argv[#argv + 1] = opts.rex
+    for _, a in ipairs(args) do
+      argv[#argv + 1] = a
+    end
+    return argv
+  end
+
+  local function cmd(args)
+    local with_flag = { "--autostart=false" }
+    for _, a in ipairs(args) do
+      with_flag[#with_flag + 1] = a
+    end
+    return argv_for({}, with_flag)
+  end
+  local function exec(args, timeout)
+    return Process.exec(cmd(args), { timeout = timeout })
+  end
+  local function action(name, o)
+    o = o or {}
+    local timeout = o.timeout or 20
+    local request = ('{"action":"%s"%s}'):format(name, o.fields or "")
+    local res = exec({ "--timeout", tostring(timeout) .. "s", "api", "call", "client.action", request }, timeout + 10)
+    local text = res and (res.stdout .. res.stderr) or ""
+    local decoded = res and res.ok and Util.json_decode(res.stdout) or nil
+    return type(decoded) == "table" and decoded.result or nil, text
+  end
+  local function stop()
+    exec({ "api", "call", "server.stop" }, 10)
+  end
+  ---@type TestServer
+  local server = { address = address, cmd = cmd, exec = exec, action = action, stop = stop }
+
+  local run = argv_for(opts.server_env or {}, {
+    "server",
+    "run",
+    "--listen",
+    address,
+    "--state-dir",
+    Util.join(base, "rexstate"),
+    "--restore=false",
+    "--config",
+    opts.config,
+  })
+  local handle, err = Process.start(run, { detach = true })
+  if not handle then
+    error("could not start the scratch server: " .. tostring(err), 0)
+  end
+  for _ = 1, 100 do
+    local r = exec({ "api", "call", "server.status" }, 5)
+    if r and r.ok then
+      return server
+    end
+    Process.exec({ "sleep", "0.05" }, { timeout = 5 })
+  end
+  -- It may still be starting: don't leave it behind.
+  stop()
+  error("scratch server did not come up", 0)
+end
+
+--- Start a scratch server, run `fn(server)`, and stop the server whether or not `fn` raised.
+--- Re-raises what `fn` raised.
+---@param opts TestServerOptions
+---@param fn fun(server: TestServer)
+function M.with(opts, fn)
+  local server = M.start(opts)
+  local ok, err = pcall(fn, server)
+  server.stop()
+  if not ok then
+    error(err, 0)
+  end
+end
+
+return M

@@ -22,6 +22,7 @@ local Job = require("clutch.manage.job")
 local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
+local Server = require("helpers.server")
 local T = require("helpers.build").new("job_server")
 
 io.stderr:write("Running clutch.rex background run server tests in " .. _VERSION .. "...\n")
@@ -279,33 +280,17 @@ end)
 -- The real `clutch_sync` action on a scratch server (standalone interpreters only).
 ---------------------------------------------------------------------------
 
-local function which(name)
-  if name:find("/", 1, true) then
-    return Fs.is_file(name) and name or nil
-  end
-  local res = Process.exec({ "/bin/sh", "-c", 'command -v "$0"', name }, { timeout = 5 })
-  local p = res and res.ok and Util.trim(res.stdout) or ""
-  return p ~= "" and p or nil
-end
-
-local rex_bin = type(rex) ~= "table"
-    and getenv("CLUTCH_TEST_NO_SERVER") ~= "1"
-    and (getenv("CLUTCH_TEST_REX") or which("rex"))
-  or nil
-if type(rex) == "table" then
-  io.stderr:write("  SKIP  scratch server: runs only under a standalone interpreter\n")
-elseif not rex_bin then
-  io.stderr:write("  SKIP  scratch server: no `rex` binary (or CLUTCH_TEST_NO_SERVER=1)\n")
+local rex_bin, why_not = Server.find_rex()
+if not rex_bin then
+  io.stderr:write("  SKIP  scratch server: " .. why_not .. "\n")
 else
   T.test("clutch_sync manages the server that loaded it, whichever server holds the session", function()
     -- A short base path: a Unix socket path must fit in about 100 bytes.
     local base = Util.join(T.tmp, "srv")
-    local sock = "unix://" .. Util.join(base, "rex.sock")
     -- What the server process has in $REX_SERVER: not its own address, so the two can be told
     -- apart. Nothing connects to it: the `rex` the action finds is the stand-in below.
     local env_server = "unix:///clutch-test/from-env.sock"
     local state = Util.join(base, "clutch-state")
-    Fs.mkdir_p(Util.join(base, "home"))
     -- The `rex` CLI the action starts in the background: it prints its arguments, which land in
     -- the run's log, and exits.
     local cli = Util.join(base, "bin", "rex")
@@ -326,100 +311,39 @@ else
         "",
       }, "\n")
     )
-    local env = {
-      "/usr/bin/env",
-      "-i",
-      "PATH=" .. (os.getenv("PATH") or "/usr/bin:/bin"),
-      "HOME=" .. Util.join(base, "home"),
-      "XDG_CONFIG_HOME=" .. Util.join(base, "xdg", "config"),
-      "XDG_DATA_HOME=" .. Util.join(base, "xdg", "data"),
-      "XDG_STATE_HOME=" .. Util.join(base, "xdg", "state"),
-      "GIT_CONFIG_NOSYSTEM=1",
-      "GIT_CONFIG_GLOBAL=/dev/null",
-    }
-    --- argv for the real `rex`: the server (with the stand-in CLI and $REX_SERVER), or a client
-    --- of it (always `--server`, so it never depends on $REX_SERVER).
-    local function cmd(args, server)
-      local argv = {}
-      for _, a in ipairs(env) do
-        argv[#argv + 1] = a
-      end
-      if server then
-        argv[#argv + 1] = "REX_SERVER=" .. env_server
-        argv[#argv + 1] = "REX_BIN_DIR=" .. Util.join(base, "bin")
-        argv[#argv + 1] = rex_bin
-      else
-        argv[#argv + 1] = rex_bin
-        argv[#argv + 1] = "--autostart=false"
-        argv[#argv + 1] = "--server"
-        argv[#argv + 1] = sock
-      end
-      for _, a in ipairs(args) do
-        argv[#argv + 1] = a
-      end
-      return argv
-    end
-    --- Run `clutch_sync` as a client does (`extra` adds the fields for a session on another
-    --- server), wait for the stand-in CLI to exit, and return the server it was given.
-    local function sync(extra)
-      -- Before the fix the call for a session on another server never returned: 5 seconds is
-      -- far more than the action needs.
-      local res = Process.exec(
-        cmd({ "--timeout", "5s", "api", "call", "client.action", '{"action":"clutch_sync"' .. extra .. "}" }),
-        { timeout = 15 }
-      )
-      local text = res and (res.stdout .. res.stderr) or "no result"
-      local decoded = res and res.ok and Util.json_decode(res.stdout) or nil
-      local result = type(decoded) == "table" and decoded.result or nil
-      assert_true(type(result) == "table" and result.started, "clutch_sync started a run: " .. text)
-      -- Job.start's result, as the assertion just checked.
-      ---@cast result {started: boolean, id: string, log: string}
-      local exit_file = Util.join(state, "jobs", "runs", result.id, "exit")
-      for _ = 1, 100 do
-        if Fs.is_file(exit_file) then
-          break
+    Server.with({
+      rex = rex_bin,
+      base = base,
+      config = config,
+      server_env = { "REX_SERVER=" .. env_server, "REX_BIN_DIR=" .. Util.join(base, "bin") },
+    }, function(server)
+      --- Run `clutch_sync` as a client does (`fields` are those for a session on another
+      --- server), wait for the stand-in CLI to exit, and return the server it was given.
+      local function sync(fields)
+        -- Before the fix the call for a session on another server never returned: 5 seconds
+        -- is far more than the action needs.
+        local result, text = server.action("clutch_sync", { timeout = 5, fields = fields })
+        assert_true(type(result) == "table" and result.started, "clutch_sync started a run: " .. text)
+        -- Job.start's result, as the assertion just checked.
+        ---@cast result {started: boolean, id: string, log: string}
+        local exit_file = Util.join(state, "jobs", "runs", result.id, "exit")
+        for _ = 1, 100 do
+          if Fs.is_file(exit_file) then
+            break
+          end
+          Process.exec({ "sleep", "0.05" }, { timeout = 5 })
         end
-        Process.exec({ "sleep", "0.05" }, { timeout = 5 })
+        assert_true(Fs.is_file(exit_file), "the background run's CLI exited")
+        local log = Fs.read_file(result.log) or ""
+        assert_true(log:find("cmd=sync", 1, true), "the CLI was started with the script's arguments: " .. log)
+        return log:match("%-%-server\n([^\n]*)"), log
       end
-      assert_true(Fs.is_file(exit_file), "the background run's CLI exited")
-      local log = Fs.read_file(result.log) or ""
-      assert_true(log:find("cmd=sync", 1, true), "the CLI was started with the script's arguments: " .. log)
-      return log:match("%-%-server\n([^\n]*)"), log
-    end
 
-    local server = cmd({
-      "server",
-      "run",
-      "--listen",
-      sock,
-      "--state-dir",
-      Util.join(base, "rexstate"),
-      "--restore=false",
-      "--config",
-      config,
-    }, true)
-    assert_true(Process.start(server, { detach = true }), "start scratch server")
-    local up = false
-    for _ = 1, 100 do
-      local r = Process.exec(cmd({ "api", "call", "server.status" }), { timeout = 5 })
-      if r and r.ok then
-        up = true
-        break
-      end
-      Process.exec({ "sleep", "0.05" }, { timeout = 5 })
-    end
-    assert_true(up, "scratch server did not come up")
-
-    local ok, err = pcall(function()
-      local given, log = sync("")
-      assert_eq(given, sock, "a session on this server: the server's own listener, not $REX_SERVER\n" .. log)
+      local given, log = sync()
+      assert_eq(given, server.address, "a session on this server: its own listener, not $REX_SERVER\n" .. log)
       given, log = sync(',"server":"windows","servers":[{"name":"windows","id":"w1"}]')
       assert_eq(given, env_server, "a session on another server: $REX_SERVER, without asking\n" .. log)
     end)
-    Process.exec(cmd({ "api", "call", "server.stop" }), { timeout = 10 })
-    if not ok then
-      error(err, 0)
-    end
   end)
 end
 
