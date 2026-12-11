@@ -137,13 +137,30 @@ end
 --- into a valid pin of whatever is checked out. It is replaced only for the plugins in
 --- `opts.repair`: those an update that named them just brought to their latest commit. Editing
 --- the lockfile by hand fixes it too, and removing the plugin from the spec drops it.
+---
+--- The third result lists the names whose entry this write changed (added, removed, or now
+--- pinning another commit or URL), so the caller can note what a config load under
+--- `strict_lockfile` reads differently (review 9). Empty when nothing was written.
 ---@param opts? {repair?: table<string, boolean>}
 ---@return boolean ok
 ---@return string? err
+---@return string[] changed
 function M.update(opts)
   local repair = opts and opts.repair or {}
   Oplock.ensure()
   M.load()
+
+  -- What each entry pins before this write, to tell which ones it changes.
+  local function pins(entry)
+    if type(entry) ~= "table" then
+      return tostring(entry)
+    end
+    return tostring(entry.commit) .. " " .. tostring(entry.branch) .. " " .. tostring(entry.url)
+  end
+  local before = {}
+  for name, entry in pairs(M.lock) do
+    before[name] = pins(entry)
+  end
 
   -- Preserve disabled and ignored optional plugin entries; drop removed plugins. clutch.rex's
   -- own entry stays too: a development checkout (see below) keeps the one from the bootstrap copy.
@@ -201,8 +218,21 @@ function M.update(opts)
 
   -- Don't create an empty lockfile if there are no remote plugins and no existing lockfile.
   if not has_managed and next(M.lock) == nil and not Fs.fast_file_exists(Config.options.lockfile) then
-    return true, nil
+    return true, nil, {}
   end
+
+  local changed = {}
+  for name, entry in pairs(M.lock) do
+    if before[name] ~= pins(entry) then
+      changed[#changed + 1] = name
+    end
+  end
+  for name in pairs(before) do
+    if M.lock[name] == nil then
+      changed[#changed + 1] = name
+    end
+  end
+  table.sort(changed)
 
   local names = Util.tbl_keys(M.lock)
   table.sort(names)
@@ -232,7 +262,9 @@ function M.update(opts)
   lines[#lines + 1] = "}\n"
 
   Oplock.ensure()
-  return Fs.write_file(Config.options.lockfile, table.concat(lines, "\n"))
+  local ok, err = Fs.write_file(Config.options.lockfile, table.concat(lines, "\n"))
+  -- The write is atomic (a rename): when it fails, nothing changed.
+  return ok, err, ok and changed or {}
 end
 
 return M

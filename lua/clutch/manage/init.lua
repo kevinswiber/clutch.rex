@@ -18,31 +18,61 @@ local GIT_ENV = {
   GIT_TERMINAL_PROMPT = "0",
 }
 
---- What the current operation has changed so far that a config reload must pick up (see
---- `note_change`), so a change the operation already knew about survives an error raised
---- later (the operation lock lost, a lockfile or status write that fails): `locked` attaches
---- them to the error, and the background script reports them and reloads. One list per
---- outermost public operation: a nested one (Sync's install, clean, update, and build) adds to
---- it, and only the outermost starts it empty and attaches it.
-local op_changes = {}
-local op_depth = 0
+--- Change notes. The rule (decision 19, invariant 4): a run reloads the config when anything a
+--- config load reads has changed on disk, whether the operation returned or raised and whether
+--- or not the step succeeded. Every point that writes such an input calls `note_change` at once,
+--- before the next call that can raise or lose the lock. The notes live on the operation lock's
+--- acquisition (`Oplock.current().changes`), never in a module-wide counter or list: Sync's
+--- nested steps re-enter the outer acquisition and add to its list, each new acquisition starts
+--- empty, and an operation Rex stopped without unwinding (its action timed out) takes its list
+--- with it when the next acquisition retires its hold (review 9). The outermost operation hands
+--- the list on: in its summary (`summary.changes`) when it returns, attached to the error
+--- (`Git.partial_error`) when it raises; `M.changes()` returns the latest one too.
 
---- Record that `name`'s checkout in `dir` changed: `list` is the summary list it belongs in
---- ("installed", "updated", "restored", "removed", "built"); `partial` when its files may be
---- half changed (it is held back until a forced run finishes). Called at once after each
---- change, before the next call that can fail or raise.
+--- Notes made with no hold (none should be): kept so nothing is lost.
+local loose_changes = {}
+--- The list of the latest acquisition an operation took (see `M.changes`).
+local last_changes = loose_changes
+
+--- Record that `name`'s checkout in `dir`, or something else a config load reads about it,
+--- changed. `list` says what: "installed", "updated", "restored", "removed", "built" (the
+--- checkout or its build record, as the summary lists them), "held_back" (a pending build record
+--- was saved: the next load holds the plugin back until its build succeeds), or "pinned" (its
+--- lockfile entry changed while `strict_lockfile` is on). `partial` when its files may be half
+--- changed (it is held back until a forced run finishes). Called at once after each change,
+--- before the next call that can fail, raise, or lose the lock.
 ---@param name string
 ---@param dir string
 ---@param list string
 ---@param partial? boolean
 local function note_change(name, dir, list, partial)
-  op_changes[#op_changes + 1] = { name = name, dir = dir, list = list, partial = partial == true }
+  local hold = Oplock.current()
+  local into = hold and hold.changes or loose_changes
+  into[#into + 1] = { name = name, dir = dir, list = list, partial = partial == true }
 end
 
---- The changes the current operation has recorded so far (see `note_change`).
+--- The changes the latest operation recorded (see `note_change`): while one runs, its own so far.
 ---@return {name: string, dir: string, list: string, partial: boolean}[]
 function M.changes()
-  return Util.tbl_deep_extend("force", {}, op_changes)
+  local hold = Oplock.current()
+  return Util.tbl_deep_extend("force", {}, hold and hold.changes or last_changes)
+end
+
+--- Save a pending build record for `plugin` at `commit` (see `Builds.pending`) and note it: for
+--- an installed plugin that is a change the next config load reads (it holds the plugin back,
+--- even one whose last build succeeded). A plugin that isn't in place yet (Install, before the
+--- promote) isn't read by a load; its promote is noted instead.
+---@param plugin table
+---@param commit? string
+---@return boolean ok
+---@return string? err
+local function save_pending(plugin, commit)
+  local ok, err = Builds.pending(plugin, commit)
+  -- File opens only: is there a checkout in place (Install calls this before its promote)?
+  if ok and plugin.dir and Git.git_kind(plugin.dir) ~= "none" then
+    note_change(plugin.name, plugin.dir, "held_back")
+  end
+  return ok, err
 end
 
 ---@param opts? {plugins?: string[]|string}
@@ -171,7 +201,7 @@ local function run_build(plugin, commit)
     return false, "Not building: " .. Git.SUBMODULES_INCOMPLETE .. " (run Plugins: Update or Plugins: Restore)"
   end
   commit = commit or Git.head_commit(plugin.dir)
-  local pok, perr = Builds.pending(plugin, commit)
+  local pok, perr = save_pending(plugin, commit)
   if not pok then
     return false, perr
   end
@@ -232,7 +262,9 @@ local function sweep_staging()
       Fs.rm_rf(entry.path)
     end
   end
-  Me.recover(entries)
+  Me.recover(entries, function(live)
+    note_change(Me.NAME, live, "updated")
+  end)
 end
 
 --- The error of a failed `Lock.update()`, for an operation summary's `lock_error`.
@@ -244,6 +276,26 @@ local function lock_error(ok, err)
     return nil
   end
   return "could not write " .. tostring(Config.options.lockfile) .. ": " .. tostring(err or "unknown error")
+end
+
+--- Rewrite the lockfile (`Lock.update(opts)`) and note the pins it changed. A config load reads
+--- the lockfile only under `security.strict_lockfile`, where a plugin whose HEAD doesn't match
+--- its pin is refused: then a changed pin of a configured plugin changes what the next load
+--- admits, even when no checkout moved (an Update that found HEAD at the target and rewrote a
+--- stale pin, review 9). Without `strict_lockfile` no load reads it, so nothing is noted.
+---@param opts? table
+---@return string? lock_error
+local function update_lockfile(opts)
+  local ok, err, changed = Lock.update(opts)
+  if ok and Config.options.security and Config.options.security.strict_lockfile == true then
+    for _, name in ipairs(changed or {}) do
+      local plugin = Config.plugins[name]
+      if plugin and not plugin._.is_local and not plugin.virtual then
+        note_change(name, plugin.dir, "pinned")
+      end
+    end
+  end
+  return lock_error(ok, err)
 end
 
 --- Move a finished staging checkout to the plugin's directory. Never replaces or deletes anything
@@ -439,7 +491,7 @@ local function install_unlocked(opts)
 
   Spec.update_state()
   if opts.lockfile ~= false then
-    summary.lock_error = lock_error(Lock.update())
+    summary.lock_error = update_lockfile()
   end
   local shell_st = Shell.sync_loaders()
   summary.shell_pending = shell_st.pending
@@ -463,7 +515,7 @@ local function finish_submodules(plugin, summary, list)
   if plugin.build and not Builds.exempt(plugin) then
     -- The build must run once the mark is gone: record that first, so an older success record
     -- for this commit can't let the plugin load if this run stops in between.
-    ok, err = Builds.pending(plugin, Git.head_commit(plugin.dir))
+    ok, err = save_pending(plugin, Git.head_commit(plugin.dir))
   end
   if ok then
     ok, err = Git.update_submodules(plugin)
@@ -918,7 +970,7 @@ local function update_unlocked(opts)
     for name in pairs(updated_cleanly(summary)) do
       repair[name] = named[name]
     end
-    summary.lock_error = lock_error(Lock.update({ repair = repair }))
+    summary.lock_error = update_lockfile({ repair = repair })
   end
   local shell_st = Shell.sync_loaders()
   summary.shell_pending = shell_st.pending
@@ -952,14 +1004,16 @@ local function clean_unlocked(opts)
     else
       Oplock.ensure()
       local ok, err = Fs.rm_rf(item.dir)
-      -- Gone, or partly gone: either way the next config load must see it.
-      note_change(item.name, item.dir, "removed")
+      -- Gone, or partly gone: either way the next config load must see it, also when this
+      -- returns a failed summary rather than raising (review 9).
+      note_change(item.name, item.dir, "removed", not ok)
       if ok then
         summary.removed[#summary.removed + 1] = item.name
       else
         summary.failed[#summary.failed + 1] = {
           name = item.name,
-          error = err or "Failed to remove directory",
+          error = (err or "Failed to remove directory") .. " (the directory may be partly removed)",
+          partly_removed = true,
         }
       end
     end
@@ -970,7 +1024,7 @@ local function clean_unlocked(opts)
     Builds.forget(summary.removed)
   end
   if not opts.dry_run and opts.lockfile ~= false then
-    summary.lock_error = lock_error(Lock.update())
+    summary.lock_error = update_lockfile()
   end
   if not opts.dry_run then
     local shell_st = Shell.sync_loaders()
@@ -1396,12 +1450,13 @@ local BUILD_FIELDS = { "built", "up_to_date", "skipped", "failed" }
 local function locked(fn, fields)
   local on_busy = type(fields) == "function" and fields or busy(fields)
   return function(opts)
-    return Oplock.with_lock(function()
-      local outermost = op_depth == 0
+    return Oplock.with_lock(function(hold)
+      -- This call took the lock (it isn't one of Sync's steps re-entering it): it owns the
+      -- acquisition's change list and hands it on. Tied to the hold, not to a counter.
+      local outermost = hold.depth == 1
       if outermost then
-        op_changes = {}
+        last_changes = hold.changes
       end
-      op_depth = op_depth + 1
       local ok, res = pcall(function()
         -- Plugins installed before build tracking get a record before anything changes them,
         -- and plugins this operation installed without a `build` get one afterwards. (Each
@@ -1411,15 +1466,18 @@ local function locked(fn, fields)
         Builds.adopt()
         return r
       end)
-      op_depth = op_depth - 1
       if not ok then
         -- Whatever raised, what changed before it stays reported (see `note_change`).
         if outermost then
-          for _, c in ipairs(op_changes) do
+          for _, c in ipairs(hold.changes) do
             res = Git.partial_error(res, c.dir, c.name, { partial = c.partial, list = c.list })
           end
         end
         error(res, 0)
+      end
+      if outermost and type(res) == "table" then
+        -- A returned summary carries them too: a failed step may have changed things.
+        res.changes = Util.tbl_deep_extend("force", {}, hold.changes)
       end
       return res
     end, on_busy)
