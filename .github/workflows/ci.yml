@@ -92,6 +92,10 @@ jobs:
         if: matrix.runtime != 'rex' || steps.rex.outcome == 'success'
         run: tests/run.sh "$RUNTIME"
 
+      - name: Check parallel runner cleanup
+        if: matrix.runtime == 'luajit'
+        run: python3 tests/ci/test-runner.py
+
       - name: Bootstrap E2E test
         if: matrix.runtime != 'rex'
         env:
