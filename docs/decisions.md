@@ -839,8 +839,14 @@ untracked), and a merge in progress.
    isn't compared. A file taken back enters the snapshot with no conversion: its object is
    written from the raw bytes (`hash-object -w --no-filters`, which must give the recorded
    blob again, so the bytes haven't changed since the comparison and the object exists) and
-   staged by id with the recorded mode (`update-index --add --cacheinfo`), so no clean
-   filter runs on it and the snapshot holds the exact bytes. Such an entry has no stat data,
+   staged by id with the recorded mode (`update-index --add --cacheinfo`, batched by count
+   and bytes like every path list, so no command line nears the system's argument limit),
+   so no clean filter runs on it and the snapshot holds the exact bytes. The raw-byte
+   guarantee ends at that second hash: a write to the file between it and the checkout that
+   follows (a user editing a file of a plugin while a forced retry of that plugin runs) is
+   not seen, and the checkout may replace or remove it. Holding the user's edits there
+   would need git to compare raw bytes, which it doesn't; the window is a forced retry's own
+   run, which the user started. Such an entry has no stat data,
    so where the next checkout must replace or remove the file, git compares its content
    through the clean conversion first: where that conversion maps those bytes to the blob
    (no filter, or one that leaves them alone), git replaces or removes it, and the bytes are
@@ -880,7 +886,15 @@ untracked), and a merge in progress.
    under a plugin's `.git` (the record, a record put back after a refusal, the submodule
    mark, the index-lock claim, the private directory and its files) creates a missing
    directory (`Fs.write_in_dir`, `Fs.mkdir`): an operation that lost the operation lock
-   while another process cleaned the plugin away can't recreate any of it.
+   while another process cleaned the plugin away can't recreate any of it. Nor does such an
+   operation remove any hold-back state: every removal of the record or the mark (a
+   finished discard, a record put back or dropped after a refusal, a mark dropped after a
+   refusal or once submodules are set up, the cleanup when a run raises) checks first that
+   this process still holds the operation lock, and when it doesn't, leaves the file. The
+   file may be the new owner's (it moved HEAD and its own submodule step failed); leaving
+   one that is ours only holds the plugin back until an update or restore finishes. A
+   record or mark that should have gone and is still there is named in the error
+   (`Git.RECORD_LEFT`, `Git.MARK_LEFT`).
 4. **Held back while unfinished.** While the record exists the plugin isn't loaded or built,
    and only a forced update or restore touches the checkout: without `force`, update and
    restore (and `Git.checkout`) fail with "run it again with force=true" before the
@@ -891,7 +905,14 @@ untracked), and a merge in progress.
    lost) after files may have changed raises an error object (`Git.partial_error`) that
    reads as the original message plus which checkout may have changed and carries the
    checkout and plugin name; `bin/clutch.lua` reports those plugins as changed and failed,
-   and reloads. An API caller gets the same error.
+   and reloads. An API caller gets the same error. An ordinary (non-forced) checkout has
+   no record, so the mark holds it back instead (21): `Git.checkout` writes it before every
+   checkout of a `.git` directory, whatever `submodules` says, and when git fails it
+   compares HEAD and `status --porcelain -z --untracked-files=all` (taken just before) with what is there now. Only when both are the same, git refused with nothing
+   changed, and the mark it wrote goes. Otherwise (git wrote the index and files and then
+   couldn't move the ref, say under a stale `refs/heads/<branch>.lock` or `HEAD.lock`) the
+   mark is rewritten to say the checkout stopped partway (`Git.CHECKOUT_INCOMPLETE`), the
+   result has `changed`, and the run reports the plugin and reloads.
 
    **Change reporting (revised in review 9).** The rule: a run reloads when anything a config
    load reads has changed on disk, whether the operation returned or raised, and whether or
@@ -1004,6 +1025,18 @@ untracked), and a merge in progress.
   non-forced checkout had the same second resolution and uses the commit too.
 - HEAD moved, record not removed: held back until a forced run's same-commit discard
   removes it.
+- Ordinary checkout stopped after writing the index and files, ref not moved (no record;
+  the mark says the checkout stopped partway, see 4): the plugin is held back, and the
+  next plain update or restore checks out again when the index and tracked files already
+  equal the target (`diff-index --cached` and `diff` against it): that checkout changes no
+  file, so it can't lose anything, and it moves the ref and removes the mark. When they
+  differ (the user changed something, or the target is now another commit), the plain run
+  refuses with the uncommitted-changes error, and a forced one snapshots everything first.
+  A run that finds HEAD at the target with this mark (same-commit repair) removes it only
+  when the files and index are at HEAD.
+- Operation lock lost, the next owner moved HEAD and left its own mark or record: the
+  stale run's cleanup leaves it (invariant 3), so the plugin stays held back for the
+  current owner's failure.
 - Operation lock lost and the plugin removed by its new owner (Clean) at any of these
   points: every step after that either runs git (fenced by `Oplock.ensure`, which raises;
   and a git command in a missing directory doesn't start), writes into a `.git` that must
@@ -1204,8 +1237,8 @@ that step left no mark, and a mark that couldn't be written was ignored. Now:
   skips it when install or update already reported it.
 - When a later update or restore sets the submodules up, it always runs the plugin's `build`,
   whatever the record says: a record from before this change may have been made without them.
-- `Git.checkout` writes the mark before anything changes (before a forced discard, too), unless
-  the plugin sets `submodules = false`, and removes it only when `submodule update` succeeds or
+- `Git.checkout` writes the mark before anything changes (before a forced discard, too; since
+  review 10 also when the plugin sets `submodules = false`), and removes it only when `submodule update` succeeds or
   there are no submodules, or when git refuses the checkout and the mark is the one it wrote.
   When the mark can't be written, the checkout doesn't happen and the plugin fails. A mark
   that is there but can't be read counts as there, as the discard record does (see 19).
@@ -1249,6 +1282,18 @@ some other reload. Removing the mark is now noted as a change the moment `update
 succeeds, before the build that follows (see 19, invariant 4), so an error raised after it still
 reports the plugin as updated or restored and the run reloads. A `.git` that can be searched but
 not listed (mode 300) now counts as a git directory: its HEAD is probed first (see 19).
+
+Revisited a fifth time 2026-12-10 (external review 10): two ways the mark was removed when it
+shouldn't have been. A run that lost the operation lock removed the mark in its cleanup, though
+by then it could be the new owner's, written before that owner moved HEAD and failed its
+submodule clone; the plugin then loaded with HEAD moved and submodules missing. And an ordinary
+checkout that git failed after it wrote the index and files (a stale ref lock) was treated as a
+refusal: the mark went, the run reported no change, and the next load used the new files with
+HEAD behind. Now no mark or record is removed after the lock is lost (19, invariant 3); a failed
+ordinary checkout removes the mark only when HEAD and the status are unchanged, otherwise it
+keeps the mark (written whatever `submodules` says), marks it as a checkout that stopped
+partway, and reports the change; and a plain retry finishes when the index and files already
+equal the target (19, crash points). `tests/checkout_hold_spec.lua` reproduces both.
 
 **Trade-offs:** A plugin whose `.git` is a `gitdir:` file (a linked worktree, a separate git
 dir) gets no mark, so a retry there doesn't finish its submodules and the plugin isn't held

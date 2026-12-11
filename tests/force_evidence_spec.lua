@@ -78,6 +78,7 @@ T.test("a file taken back enters the snapshot as its bytes, with no clean filter
   -- Git compares the file through the clean filter, sees a change, and refuses to remove it:
   -- the file stays and the plugin is held back until the user moves it.
   T.assert_eq(#res.failed, 1, Util.inspect(res))
+  T.assert_true(res.failed[1].error:find("clean filter", 1, true), res.failed[1].error)
   T.assert_eq(Fs.read_file(path), "Build: Monday\n", "the file is still there")
   T.assert_eq(Git.incomplete_reason(Config.plugins[name]), Git.DISCARD_INCOMPLETE, "held back")
   T.assert_true(Git.head_commit(dir) ~= target)
