@@ -10,13 +10,16 @@ permissions:
 
 jobs:
   test:
-    name: test (${{ matrix.os }})
+    name: test (${{ matrix.os }}, ${{ matrix.runtime }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
+        runtime: [luajit, lua5.4, rex]
+    env:
+      RUNTIME: ${{ matrix.runtime }}
     steps:
       - uses: actions/checkout@v7
 
@@ -47,29 +50,15 @@ jobs:
           lua5.4 -v
           command -v rex || echo "rex: not installed"
 
-      # tests/run.sh runs every tests/*_spec.lua except bootstrap_spec.lua and lists all the
-      # files that failed at the end.
-      - name: Run tests under LuaJIT (Lua 5.1)
-        run: tests/run.sh luajit
+      - name: Run runtime suite
+        if: matrix.runtime != 'rex' || steps.rex.outcome == 'success'
+        run: tests/run.sh "$RUNTIME"
 
-      - name: Run tests under Lua 5.4
-        run: tests/run.sh lua5.4
-
-      # Files marked `-- clutch-test: config-load` run under `rex config check` (5-second
-      # limit); the rest run as `rex do` scripts (no limit) against one scratch Rex server that
-      # the runner starts and stops.
-      - name: Run tests under Rex (GopherLua)
-        if: steps.rex.outcome == 'success'
-        run: tests/run.sh rex
-
-      # Runs the README bootstrap under `rex config check` (when rex installed) and under
-      # the interpreter's own Lua shim.
       - name: Bootstrap E2E test
+        if: matrix.runtime != 'rex'
         env:
           CLUTCH_BOOTSTRAP_REQUIRE_REX: ${{ steps.rex.outcome == 'success' && '1' || '0' }}
-        run: |
-          luajit tests/bootstrap_spec.lua
-          lua5.4 tests/bootstrap_spec.lua
+        run: '"$RUNTIME" tests/bootstrap_spec.lua'
 
   network-smoke:
     name: network smoke (GitHub)
