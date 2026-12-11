@@ -17,7 +17,7 @@ base=
 server_pid=
 
 cleanup() {
-  trap '' INT TERM HUP
+  trap '' INT TERM HUP PIPE
   if [ -n "$server_pid" ]; then
     "$rex_bin" --autostart=false api call server.stop >/dev/null 2>&1
     i=0
@@ -35,6 +35,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
+trap 'exit 141' PIPE
 trap 'exit 143' TERM
 
 # Never act on the caller's own Rex session, block, or client.

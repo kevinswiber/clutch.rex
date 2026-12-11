@@ -99,6 +99,10 @@ jobs:
         if: matrix.runtime == 'luajit'
         run: python3 tests/ci/test-runner.py
 
+      - name: Check generator cleanup on a closed pipe
+        if: matrix.runtime == 'luajit'
+        run: python3 tests/ci/test-meta-cleanup.py
+
       - name: Bootstrap E2E test
         if: matrix.runtime != 'rex'
         env:
