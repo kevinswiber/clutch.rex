@@ -14,6 +14,11 @@
 # one piece when the file finishes; with -j 1 every file runs in order and prints as it goes.
 # Measure a file's time (the budgets in AGENTS.md) with -j 1.
 #
+# Ctrl-C, TERM, and HUP stop the run: with N > 1 each running file is stopped together with the
+# commands it started (see `run_in_session`), then the scratch server, and the temp files go.
+# A file that runs on its own (-j 1, and the config-load files) is in the foreground: Ctrl-C
+# reaches it directly, and TERM or HUP takes effect when it finishes.
+#
 # Under `rex`, a file whose header has a line starting `-- clutch-test: config-load` runs with
 # `rex config check`, as a config load: Rex stops it after 5 seconds, so these files keep the
 # 2-second budget (see AGENTS.md). Every other file runs as a `rex do` script, which has no time
@@ -107,6 +112,8 @@ stop_workers() {
 }
 
 cleanup() {
+  # A second signal must not cut the cleanup short.
+  trap '' INT TERM HUP
   stop_workers
   stop_server
   if [ -n "$work" ]; then
@@ -120,6 +127,7 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -234,34 +242,81 @@ run_serial() {
   fi
 }
 
-# One of the `jobs` workers: takes the next file nobody has claimed (`mkdir` is the claim),
-# runs it with its output in a file, and prints that output and the result in one piece. The
-# shell starts a background command with SIGINT ignored, and the file's processes would inherit
-# that, so perl puts it back: Ctrl-C then stops the files as it does with -j 1. On TERM (from
-# `stop_workers`) the worker stops the file it is running.
+# Runs a file (perl): `perl -e "$run_in_session" COMMAND ARG...`. The file gets a session of
+# its own, so that it and every command it started form one process group and can be stopped
+# together. On TERM or HUP this signals that group, waits until nothing is left of it, kills
+# what remains after 5 seconds, and exits 143. Otherwise it exits as the file did (128 + N when
+# signal N ended it). A session of its own has no terminal, so Ctrl-C reaches only this script,
+# which then stops the workers. The shell starts a background command with SIGINT and SIGQUIT
+# ignored, and the file's processes would inherit that; they get the defaults back.
 # shellcheck disable=SC2016 # perl code, not shell
-run_default_int='$SIG{INT} = "DEFAULT"; exec @ARGV; print STDERR "$ARGV[0]: $!\n"; exit 127'
+run_in_session='
+use POSIX qw(setsid WNOHANG _exit);
+my $pid = fork();
+defined $pid or die "fork: $!\n";
+if (!$pid) {
+  setsid();
+  $SIG{INT} = $SIG{QUIT} = "DEFAULT";
+  exec { $ARGV[0] } @ARGV;
+  print STDERR "$ARGV[0]: $!\n";
+  _exit(127);
+}
+$SIG{INT} = "IGNORE";
+$SIG{TERM} = $SIG{HUP} = sub {
+  $SIG{TERM} = $SIG{HUP} = "IGNORE";
+  # No group yet when the file has not reached setsid.
+  kill("TERM", -$pid) or kill("TERM", $pid);
+  my $reaped = 0;
+  for my $i (1 .. 60) {
+    $reaped ||= waitpid($pid, WNOHANG) != 0;
+    last if $reaped && !kill(0, -$pid);
+    if ($i == 50) {
+      kill("KILL", -$pid);
+      kill("KILL", $pid) unless $reaped;
+    }
+    select(undef, undef, undef, 0.1);
+  }
+  exit 143;
+};
+1 while waitpid($pid, 0) == -1 && $!{EINTR};
+exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+'
+
+# One of the `jobs` workers: takes the next file nobody has claimed (`mkdir` is the claim),
+# runs it under `run_in_session` with its output in a file, and prints that output and the
+# result in one piece. On TERM (from `stop_workers`) or HUP the worker stops the file it is
+# running and waits until the file and its commands are gone.
 worker() {
   child=
-  trap '[ -z "$child" ] || kill "$child" 2>/dev/null; exit 143' TERM
+  stopping=
+  # Later signals are ignored: one would cut short the wait for the file to be gone.
+  trap 'stopping=1; trap "" TERM HUP; [ -z "$child" ] || kill "$child" 2>/dev/null' TERM HUP
   i=0
   for f in "$@"; do
     i=$((i + 1))
     if is_serial "$f"; then
       continue
     fi
+    [ -z "$stopping" ] || exit 143
     [ ! -e "$work/stop" ] || break
     mkdir "$work/claim.$i" 2>/dev/null || continue
     mode=$(mode_of "$f")
     name=${f#"$root"/}
     t0=$(now)
     case $mode in
-      "rex do") perl -e "$run_default_int" "$rex_bin" --autostart=false 'do' "$f" > "$work/out.$i" 2>&1 & ;;
-      *) perl -e "$run_default_int" "$mode" "$f" > "$work/out.$i" 2>&1 & ;;
+      "rex do") perl -e "$run_in_session" "$rex_bin" --autostart=false 'do' "$f" > "$work/out.$i" 2>&1 & ;;
+      *) perl -e "$run_in_session" "$mode" "$f" > "$work/out.$i" 2>&1 & ;;
     esac
     child=$!
+    # TERM may have arrived before `child` was set.
+    [ -z "$stopping" ] || kill "$child" 2>/dev/null
     wait "$child"
     rc=$?
+    if [ -n "$stopping" ]; then
+      # `wait` returns as soon as the signal arrives; this one waits for the file to be gone.
+      wait "$child" 2>/dev/null
+      exit 143
+    fi
     child=
     t=$(elapsed "$t0" "$(now)")
     if [ $rc -eq 130 ]; then
