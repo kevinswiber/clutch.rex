@@ -21,8 +21,12 @@ local GIT_ENV = {
   GIT_TERMINAL_PROMPT = "0",
 }
 
--- Safe git config overrides to prevent untrusted repositories or submodules
--- from executing arbitrary hooks, fsmonitor commands, or ext:: transports.
+-- Git config overrides for every command. The first three keep untrusted repositories and
+-- submodules from running hooks, fsmonitor commands, or ext:: transports. The last has files
+-- checked out byte for byte as committed, whatever the user's or the checkout's git config
+-- says (Git for Windows' installer turns `core.autocrlf` on for every repository by default):
+-- shell hooks are approved by the SHA-256 of their bytes, and a shell can't run a script whose
+-- lines end in CRLF (docs/decisions.md 26).
 local GIT_SAFE_FLAGS = {
   "-c",
   "core.hooksPath=/dev/null",
@@ -30,6 +34,8 @@ local GIT_SAFE_FLAGS = {
   "core.fsmonitor=false",
   "-c",
   "protocol.ext.allow=never",
+  "-c",
+  "core.autocrlf=false",
 }
 
 ---@return string
