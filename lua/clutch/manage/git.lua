@@ -693,11 +693,13 @@ function M.partial_error(err, dir, name, opts)
     e.changes[#e.changes + 1] = entry
     if opts.list == "removed" then
       e.message = e.message .. (" (%s was %sremoved before the error)"):format(name or dir, partial and "partly " or "")
+    elseif opts.list == "marked" then
+      e.message = e.message .. (" (%s: %s)"):format(name or dir, M.MARK_LEFT)
     else
       e.message = e.message .. (" (%s changed before the error"):format(name or dir)
         .. (partial and "; its files may be half changed, so it is held back until a forced update or restore finishes)" or ")")
     end
-  elseif partial and not entry.partial and opts.list ~= "removed" then
+  elseif partial and not entry.partial and opts.list ~= "removed" and opts.list ~= "marked" then
     e.message = e.message .. (" (%s may be half changed; it is held back until a forced update or restore finishes)"):format(name or dir)
   end
   entry.partial = entry.partial or partial
@@ -1545,6 +1547,18 @@ function M.submodules_incomplete(plugin)
   return M.incomplete_reason(plugin) ~= nil
 end
 
+--- What a refused checkout says when the submodule mark it wrote couldn't be removed.
+M.MARK_LEFT = "the submodule mark could not be removed, so the plugin stays held back until an update or restore finishes its submodules"
+
+--- Remove the mark a refused checkout wrote. Returns false when it is still there afterwards
+--- (the removal failed), which holds the plugin back at the next config load.
+---@param mark string
+---@return boolean gone
+local function drop_mark(mark)
+  os.remove(mark)
+  return not Fs.present(mark)
+end
+
 --- Write the mark (see `M.submodules_incomplete`) unless it is there already.
 ---@param mark string
 ---@return boolean ok
@@ -1631,7 +1645,11 @@ end
 ---@return boolean ok
 ---@return string? err
 ---@return boolean? moved
----@return boolean? changed true when files may have changed (always when `moved`)
+---@return boolean? changed true when files may have changed (always when `moved`), or when
+--- only the submodule mark this run wrote is left (see the fifth result)
+---@return boolean? mark_only true when nothing changed but the mark this run wrote couldn't be
+--- removed: the plugin is held back at the next load, so the caller must report a change, but
+--- no file changed (review 9)
 function M.checkout(plugin, target, opts)
   opts = opts or {}
   local dir = plugin.dir
@@ -1666,8 +1684,8 @@ function M.checkout(plugin, target, opts)
   -- change. `moved`: HEAD has moved.
   local st = { changed = false, moved = false }
   local function refused(err)
-    if new_mark and not st.changed then
-      os.remove(mark)
+    if new_mark and not st.changed and not drop_mark(mark) then
+      return false, tostring(err) .. "; " .. M.MARK_LEFT, nil, true, true
     end
     return false, err, nil, st.changed or nil
   end
@@ -1744,7 +1762,7 @@ function M.checkout(plugin, target, opts)
     return true, nil
   end
 
-  local done, a, b, c, d = pcall(body)
+  local done, a, b, c, d, e = pcall(body)
   if not done then
     -- An error (the operation lock was lost). When files may have changed, say so, so the
     -- caller still reports the change and reloads; otherwise, without a record, no file
@@ -1752,12 +1770,13 @@ function M.checkout(plugin, target, opts)
     if st.changed or st.moved or M.partially_changed(a) then
       error(M.partial_error(a, dir, plugin.name), 0)
     end
-    if new_mark and not Fs.present(discard_record(dir)) then
-      os.remove(mark)
+    if new_mark and not Fs.present(discard_record(dir)) and not drop_mark(mark) then
+      -- The mark stays and holds the plugin back: a change the caller must report.
+      error(M.partial_error(a, dir, plugin.name, { partial = false, list = "marked" }), 0)
     end
     error(a, 0)
   end
-  return a, b, c, d
+  return a, b, c, d, e
 end
 
 --- Set up the submodules HEAD records (`submodule update --init --recursive`), when the plugin

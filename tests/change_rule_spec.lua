@@ -290,4 +290,83 @@ for _, mode in ipairs({ "api", "script" }) do
   end
 end
 
+--- Run `fn` with the removal of `dir`'s submodule mark failing (the mark stays).
+local function mark_sticks(dir, fn)
+  local mark = Util.join(dir, ".git", Git.SUBMODULE_MARK)
+  F.patched(os, "remove", function(remove)
+    return function(path)
+      if path == mark then
+        return nil, path .. ": Operation not permitted"
+      end
+      return remove(path)
+    end
+  end, fn)
+  return mark
+end
+
+for _, mode in ipairs({ "api", "script" }) do
+  for _, raised in ipairs({ false, true }) do
+    local how = raised and "raised" or "returned"
+    T.test(mode .. ": a refused checkout whose submodule mark stays reloads (" .. how .. ")", function()
+      local base = Util.join(T.tmp, "mark-" .. mode .. "-" .. how)
+      local name = "mk" .. mode .. how
+      local repo = T.make_repo(name, name)
+      local opts = T.options(base)
+      local spec = { { url = repo.url, name = name, opts = {} } }
+      local config = setup(base, spec, opts, { name })
+      T.assert_eq(#clutch.install().failed, 0)
+      local dir = Config.plugins[name].dir
+      local before = Git.head_commit(dir)
+      -- Upstream adds a file the checkout already has untracked: git refuses the checkout.
+      repo.commit("in-the-way.txt", "upstream\n")
+      Fs.write_file(Util.join(dir, "in-the-way.txt"), "mine\n")
+      T.load(spec, opts, { name })
+      local res, ok, err, code, reloads, last
+      local mark = mark_sticks(dir, function()
+        F.patched(Git, "exec", function(exec)
+          return function(args, o)
+            if raised and args[1] == "checkout" then
+              error(Oplock.LOST .. " (injected)", 0)
+            end
+            return exec(args, o)
+          end
+        end, function()
+          if mode == "api" then
+            ok, res = pcall(Manage.update)
+            err = res
+          else
+            code, reloads, last = script("update", config)
+          end
+        end)
+      end)
+      T.assert_true(Fs.present(mark), "the mark stayed")
+      T.assert_eq(Git.head_commit(dir), before, "HEAD didn't move")
+      T.assert_eq(Fs.read_file(Util.join(dir, "in-the-way.txt")), "mine\n", "no file changed")
+      if mode == "api" then
+        local changes
+        if raised then
+          T.assert_true(not ok, "raised")
+          changes = Git.partially_changed(err)
+          T.assert_true(tostring(err):find("submodule mark could not be removed", 1, true), tostring(err))
+        else
+          T.assert_true(ok, tostring(err))
+          changes = res.changes
+          T.assert_true(res.failed[1].error:find("submodule mark could not be removed", 1, true), res.failed[1].error)
+          T.assert_eq(#res.updated, 0, "not reported as updated: " .. Util.inspect(res))
+        end
+        local c = find(changes, name, "marked")
+        T.assert_true(c and not c.partial, "noted as held back, not as changed files: " .. Util.inspect(changes))
+      else
+        T.assert_eq(code, 1, "failed: " .. tostring(last and last.summary))
+        T.assert_eq(last.changed, true, "changed: " .. tostring(last.summary))
+        T.assert_eq(reloads, 1, "reloaded once")
+        T.assert_true(last.summary:find("submodule mark", 1, true), last.summary)
+        T.assert_true(not last.summary:find("partly changed", 1, true), last.summary)
+      end
+      T.load(spec, opts, { name })
+      T.assert_eq(Config.plugins[name]._.held_back, Git.SUBMODULES_INCOMPLETE, "the next load holds it back")
+    end)
+  end
+end
+
 T.finish()

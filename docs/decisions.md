@@ -908,7 +908,8 @@ untracked), and a merge in progress.
    error (`Git.partial_error`) when it raises; `Manage.changes()` returns the latest list.
    `bin/clutch.lua` has one consumer for both: a noted change is enough to set `changed` and
    reload; the summary lists still feed the status text. Kinds: `installed`, `updated`,
-   `restored`, `removed` (partial when a Clean failed partway), `built`, `held_back` (a pending
+   `restored`, `removed` (partial when a Clean failed partway), `built`, `marked` (a refused
+   checkout's submodule mark that couldn't be removed), `held_back` (a pending
    build record saved for a checkout in place), and `pinned` (a lockfile entry changed while
    `strict_lockfile` is on).
 
@@ -925,8 +926,11 @@ untracked), and a merge in progress.
    - **`Git.incomplete_reason`** (the discard record and the submodule mark in `.git`) and
      **`Git.git_kind`/`head_commit`** (`.git/HEAD`, refs): written only inside
      `Git.checkout`, `discard_changes`, `update_submodules` and `finish_discard`, covered as
-     above. A mark the checkout writes and removes again when it is refused leaves nothing to
-     note. Fetches and `sync_origin` change objects, remote refs, and the remote URL, which a
+     above. A mark a refused checkout wrote is removed again; when it is still there after
+     the removal (the removal failed), `Git.checkout` returns `changed` with a fifth result,
+     `mark_only`, on the return path and raises `Git.partial_error` (list `marked`) on the
+     raise path, and the error says the mark stayed. The caller notes `marked` (held back, no
+     file changed), so the status says "held back", not "files partly changed". Fetches and `sync_origin` change objects, remote refs, and the remote URL, which a
      load doesn't read for admission (the strict check needs HEAD's own commit, already
      present). `ensure_upstream` writes branch tracking, which a load doesn't read.
    - **`builds.json`** (`Builds.hold_back`): `Builds.pending` for a checkout in place
@@ -1120,9 +1124,7 @@ toward reloading: a noted change reloads even when the summary shows nothing cha
 Clean that failed before removing anything is noted as partly removed), and a strict
 config reloads for a pin rewritten to the same admission result. The audit covers
 `lua/clutch/manage/`; a new writer of something a load reads must note it, or say why a
-reload can't observe it. A submodule mark that `Git.checkout` fails to remove after a refused
-checkout (an `os.remove` that fails) is not noted, and holds the plugin back at the next
-load that happens anyway. Rex's own GopherLua can't yield across `pcall`, so the quick test
+reload can't observe it. Rex's own GopherLua can't yield across `pcall`, so the quick test
 of an abandoned operation runs under LuaJIT and Lua 5.4; under Rex it is covered by
 `tests/action_timeout_spec.lua`'s real action timeout.
 

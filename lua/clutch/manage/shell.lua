@@ -390,6 +390,9 @@ local function snapshot(path, sh, digest)
     return nil, "error", ("could not read %s: %s"):format(path, tostring(rerr))
   end
   local dir = M.hooks_dir()
+  -- `mkdir -p` would recreate the plugin root if another process removed it after this run
+  -- lost the lock: check first, as before every other write here.
+  Oplock.ensure()
   Fs.mkdir_p(dir)
   -- Reserve a private temp directory with `mkdir`, which fails if anything is already there, so
   -- the copy is never written into a path someone else created.

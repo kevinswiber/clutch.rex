@@ -37,10 +37,11 @@ local last_changes = loose_changes
 --- Record that `name`'s checkout in `dir`, or something else a config load reads about it,
 --- changed. `list` says what: "installed", "updated", "restored", "removed", "built" (the
 --- checkout or its build record, as the summary lists them), "held_back" (a pending build record
---- was saved: the next load holds the plugin back until its build succeeds), or "pinned" (its
---- lockfile entry changed while `strict_lockfile` is on). `partial` when its files may be half
---- changed (it is held back until a forced run finishes). Called at once after each change,
---- before the next call that can fail, raise, or lose the lock.
+--- was saved: the next load holds the plugin back until its build succeeds), "marked" (a
+--- refused checkout couldn't remove the submodule mark it wrote: held back, no file changed),
+--- or "pinned" (its lockfile entry changed while `strict_lockfile` is on). `partial` when its
+--- files may be half changed (it is held back until a forced run finishes). Called at once
+--- after each change, before the next call that can fail, raise, or lose the lock.
 ---@param name string
 ---@param dir string
 ---@param list string
@@ -635,12 +636,15 @@ local function apply_update(plugin, summary, force)
     return
   end
 
-  local cok, cerr, moved, changed = Git.checkout(plugin, target, { force = force })
+  local cok, cerr, moved, changed, mark_only = Git.checkout(plugin, target, { force = force })
   if cok or moved then
     note_change(plugin.name, plugin.dir, "updated", not cok)
   end
   if not cok and not moved then
-    if changed then
+    if mark_only then
+      -- No file changed, but the submodule mark stayed: the next load holds it back.
+      note_change(plugin.name, plugin.dir, "marked")
+    elseif changed then
       partly_discarded()
     end
     return fail(cerr or "Checkout failed")
@@ -699,7 +703,9 @@ local function stage_me(me, pick, unchanged)
   -- bootstrap makes) the promisor settings that let git fetch blobs it doesn't have yet.
   local cfg = Fs.read_file(Util.join(me.dir, ".git", "config"))
   if cfg then
-    local wok, werr = Fs.write_file(Util.join(staged.dir, ".git", "config"), cfg)
+    -- Never creates the directory: if the staging clone was removed (another process took
+    -- the lock and swept it), this fails instead of recreating it (review 9).
+    local wok, werr = Fs.write_in_dir(Util.join(staged.dir, ".git", "config"), cfg)
     if not wok then
       return fail("Could not copy git config: " .. tostring(werr))
     end
@@ -1147,12 +1153,14 @@ local function restore_plugin(plugin, entry, summary, force)
     end
     return
   end
-  local cok, cerr, moved, changed = Git.checkout(plugin, { kind = "commit", ref = sha, commit = sha }, { force = force })
+  local cok, cerr, moved, changed, mark_only = Git.checkout(plugin, { kind = "commit", ref = sha, commit = sha }, { force = force })
   if cok or moved then
     note_change(plugin.name, plugin.dir, "restored", not cok)
   end
   if not cok and not moved then
-    if changed then
+    if mark_only then
+      note_change(plugin.name, plugin.dir, "marked")
+    elseif changed then
       partly_discarded()
     end
     return fail(cerr or "Restore checkout failed")

@@ -260,6 +260,35 @@ test("Fs.swap_dir's guard runs before each step and leaves the backup when it st
   assert_true(not Fs.exists(to) and Fs.read_file(Util.join(aside, "f")) == "old")
 end)
 
+test("a staging directory removed behind the run is not recreated by the config copy (review 9)", function()
+  local opts = fx.options(Util.join(tmp_root, "gone"))
+  local me_dir = fx.clone(up.url, Util.join(opts.root, "clutch.rex"))
+  Config.me = me_dir
+  up.commit("return 'gone'\n", "gone")
+  local before = snapshot(me_dir)
+  clutch.setup({ { up.url } }, opts)
+  local clone_local, sync_origin = Git.clone_local, Git.sync_origin
+  local staged, reached
+  -- Another process removes the staging clone right after it is made.
+  Git.clone_local = function(from, to)
+    local a, b = clone_local(from, to)
+    staged = to
+    Fs.rm_rf(to)
+    return a, b
+  end
+  Git.sync_origin = function(...)
+    reached = Fs.exists(staged)
+    return sync_origin(...)
+  end
+  local ok, upd = pcall(clutch.update)
+  Git.clone_local, Git.sync_origin = clone_local, sync_origin
+  assert_true(ok, tostring(upd))
+  assert_eq(reached, nil, "the run went on with a recreated staging directory")
+  assert_true(upd.failed[1] and upd.failed[1].error:find("Could not copy git config", 1, true), Util.inspect(upd))
+  assert_true(not Fs.exists(staged), "the staging directory stays gone")
+  assert_eq(snapshot(me_dir), before, "the live checkout must not change")
+end)
+
 Config.me = real_me
 Fs.rm_rf(tmp_root)
 
