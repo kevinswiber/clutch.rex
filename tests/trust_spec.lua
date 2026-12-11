@@ -54,7 +54,7 @@ local function test(name, fn)
 end
 
 math.randomseed(os.time() + math.floor((os.clock() * 1000000) % 1000000))
-local tmp_root = ("/tmp/clutch_rex_trust_test_%d_%d"):format(os.time(), math.random(10000, 99999))
+local tmp_root = require("helpers.tmp").root("trust")
 Fs.mkdir_p(tmp_root)
 TestGit.setup(tmp_root)
 

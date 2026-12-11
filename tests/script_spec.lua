@@ -80,7 +80,7 @@ if root_dir:sub(1, 1) ~= "/" then
 end
 
 math.randomseed(os.time() + math.floor((os.clock() * 1000000) % 1000000))
-local tmp_root = "/tmp/clutch_rex_script_test_" .. tostring(os.time()) .. "_" .. tostring(math.random(10000, 99999))
+local tmp_root = require("helpers.tmp").root("script")
 Fs.mkdir_p(tmp_root)
 TestGit.setup(tmp_root)
 

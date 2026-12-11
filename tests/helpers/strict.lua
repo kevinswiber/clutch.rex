@@ -16,6 +16,7 @@ local Fs = require("clutch.core.fs")
 local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
 local TestGit = require("helpers.git")
+local Tmp = require("helpers.tmp")
 local clutch = require("clutch")
 
 ---@diagnostic disable-next-line: deprecated -- Lua 5.1 has only `unpack`
@@ -60,7 +61,7 @@ function M.new(label)
   end
 
   math.randomseed(os.time() + math.floor((os.clock() * 1000000) % 1000000))
-  T.tmp = ("/tmp/clutch_rex_%s_test_%d_%d"):format(label, os.time(), math.random(10000, 99999))
+  T.tmp = Tmp.root(label)
   Fs.mkdir_p(T.tmp)
   TestGit.setup(T.tmp)
 

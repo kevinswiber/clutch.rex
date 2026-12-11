@@ -50,11 +50,11 @@ local function test(name, fn)
   end
 end
 
-local tmp_root = "/tmp/clutch_rex_test_" .. tostring(os.time()) .. "_" .. tostring(math.random(10000, 99999))
+package.path = root_dir .. "/tests/?.lua;" .. package.path
+local tmp_root = require("helpers.tmp").root()
 Fs.mkdir_p(tmp_root)
 
 -- Fixture git runs hermetically (see tests/helpers/git.lua).
-package.path = root_dir .. "/tests/?.lua;" .. package.path
 local TestGit = require("helpers.git")
 TestGit.setup(tmp_root)
 
