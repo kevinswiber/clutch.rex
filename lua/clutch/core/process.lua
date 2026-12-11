@@ -193,24 +193,31 @@ child_of() {
 -- Nothing written to a FIFO survives the moment its last descriptor closes, and a blocking
 -- read-only open of a FIFO waits for a writer. So the reader opens `f` read/write (`io.open`
 -- "r+"; Linux and the BSDs allow it on a FIFO, and it never blocks) before anything can write to
--- it: before the wrapper starts, and before the timer's deadline (see below). From then on every
+-- it: before the wrapper starts and before the timer is armed (see below). From then on every
 -- line written to `f` stays in it until the reader reads it, however late that is, and the
 -- reader never waits on an open. Because the reader is itself a writer it never sees end of file,
 -- so every outcome is an explicit line: `out <line>` for each line of the helper's output, `eof`
 -- when the helper's output ends, `watching <pid>` from the wrapper, `timeout` from the timer.
 --
--- HOLD_SETUP makes the directory and the FIFO and starts a timer, independent of the wrapper,
--- that opens `f` at once and, after $1 seconds, creates `fired` and then writes `timeout` into
--- it. The reader checks for `fired` after its open: if it isn't there yet, the timer's `timeout`
--- comes after the reader's open, into a FIFO the reader holds; if it is, the reader takes it as
--- the timeout without reading. Either way the reader learns of the deadline. The directory stays
--- until the hold ends (the wrapper removes it), and its `release` file is how the owner asks the
--- wrapper to finish. Prints `<dir> <timer pid>`; the directory may contain spaces (a `TMPDIR` can).
+-- HOLD_SETUP makes the directory and the FIFO and prints the directory's name (which may
+-- contain spaces: a `TMPDIR` can). The reader opens `f`, and only then HOLD_TIMER arms a timer,
+-- independent of the wrapper: its shell opens `f` itself before it returns (so a failed open is
+-- reported, not lost), and a background copy of that descriptor writes `timeout` after $2
+-- seconds. Arming after the reader's open means the `timeout` is written while the reader holds
+-- `f`, so it is kept until read; the timer touches no path after its open, so nothing on the
+-- timeout path can fail. HOLD_TIMER prints the timer's PID. The directory stays until the hold
+-- ends (the wrapper removes it), and its `release` file is how the owner asks the wrapper to
+-- finish.
 local HOLD_SETUP = [[
 d=$(mktemp -d "${TMPDIR:-/tmp}/clutch-hold.XXXXXX") || exit 1
 mkfifo -m 600 "$d/f" || { rmdir "$d"; exit 1; }
-( exec 5<>"$d/f" || exit 1; sleep "$1"; : >"$d/fired"; printf 'timeout\n' >&5 ) </dev/null >/dev/null 2>&1 &
-echo "$d $!"
+echo "$d"
+]]
+
+local HOLD_TIMER = [[
+exec 5<>"$1/f" || exit 1
+( sleep "$2"; printf 'timeout\n' >&5 ) </dev/null >/dev/null 2>&1 &
+echo "$!"
 ]]
 
 -- Runs the helper ($2...) with standard input from a FIFO, `$1/in`, whose only writer is this
@@ -348,34 +355,33 @@ function M.hold(argv, timeout)
 
   -- Outside Rex: see HOLD_SETUP and HOLD_WRAPPER.
   timeout = math.max(1, math.ceil(timeout))
-  local setup = fallback_exec({ "/bin/sh", "-c", HOLD_SETUP, "sh", tostring(timeout) })
-  -- The whole line up to the timer's PID: the directory's name may contain spaces.
-  local dir = setup and setup.ok and setup.stdout:match("^(/.-) %d+\n?$")
+  local setup = fallback_exec({ "/bin/sh", "-c", HOLD_SETUP })
+  -- The whole line: the directory's name may contain spaces.
+  local dir = setup and setup.ok and setup.stdout:match("^(/.-)\n?$")
   if not dir then
     return nil, nil, "Could not create a FIFO for " .. tostring(argv[1])
   end
   local fifo = dir .. "/f"
   local timed_out = ("Timed out after %ds waiting for %s"):format(timeout, tostring(argv[1]))
   local function remove_dir()
-    for _, name in ipairs({ "release", "in", "out", "fired", "f" }) do
+    for _, name in ipairs({ "release", "in", "out", "f" }) do
       os.remove(dir .. "/" .. name)
     end
     os.remove(dir)
   end
-  -- Open the reader before anything but the timer can write (see HOLD_SETUP). Read/write, so the
-  -- open never blocks and what is written stays in the FIFO until it is read.
+  -- Open the reader before anything can write (see HOLD_SETUP). Read/write, so the open never
+  -- blocks and what is written stays in the FIFO until it is read.
   local r = io.open(fifo, "r+")
   if not r then
     remove_dir()
     return nil, nil, "Could not open the FIFO for " .. tostring(argv[1])
   end
-  -- The timer fired before the reader was open: its `timeout` may be lost, so take it from here.
-  local fired = io.open(dir .. "/fired", "r")
-  if fired then
-    fired:close()
+  -- Arm the timer only now, so its `timeout` reaches a FIFO the reader holds.
+  local armed = fallback_exec({ "/bin/sh", "-c", HOLD_TIMER, "sh", dir, tostring(timeout) })
+  if not (armed and armed.ok and armed.stdout:match("^%d+\n?$")) then
     r:close()
     remove_dir()
-    return nil, nil, timed_out
+    return nil, nil, "Could not start the timer for " .. tostring(argv[1])
   end
   -- `exec`, so the wrapper replaces the shell `io.popen` runs and its parent is this process.
   -- Without it, `dash` (Debian and Ubuntu's `/bin/sh`) forks the wrapper and waits: the
@@ -395,8 +401,8 @@ function M.hold(argv, timeout)
     M._before_hold_read()
   end
   -- Read the helper's first line and the wrapper's `watching <pid>`, until the timer's `timeout`
-  -- or `eof` (the helper's output ended). The timer always writes `timeout` or has left `fired`
-  -- (checked above), so this ends by the deadline.
+  -- or `eof` (the helper's output ended). The timer always writes `timeout` into the FIFO this
+  -- reader holds, so this ends by the deadline.
   local line, group, why
   while true do
     local l = r:read("*l")

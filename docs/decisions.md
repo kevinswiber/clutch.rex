@@ -1525,21 +1525,31 @@ LuaJIT, and Lua 5.4.
   read, however late the read is, and the reader never blocks in an open. The reader is a writer
   too, so it never sees end of file; every outcome is a line: the helper's output comes through
   a relay as `out <line>` followed by `eof` when it ends, the wrapper writes `watching <pid>`,
-  the timer `timeout`. The timer is started by the setup, before the reader opens, so it first
-  creates `fired` and then writes `timeout`; the reader checks for `fired` after its open, and
-  if it is there takes the timeout without starting the wrapper. If `fired` isn't there, the
-  timer's write comes after the reader's open and is kept. So: an answer before the read is
-  kept; a timeout before the read is kept (or seen as `fired`); with both, they are read in the
-  order written; with neither, the timer's line arrives at the deadline. If the owner dies after
-  starting the wrapper, before or while it reads, the wrapper sees the owner's pipe close (or
-  its own reparenting) and ends the hold, removing the directory; the timer's later write goes
-  into its own descriptor and it exits. A non-`ok` line is the helper's final answer: no holder
-  is returned for it even if the wrapper's report was read first.
-  Left open: an owner killed in the instant between the setup and starting the wrapper (two Lua
-  statements with no wait between them) leaves the empty FIFO directory in `TMPDIR`; the timer
-  still exits at its deadline. The timer outlives a finished hold by up to the timeout (10 s),
-  sleeping; it then creates `fired` by path, so if `mktemp` handed the same directory name to
-  another hold in those seconds, that hold would report a timeout (never a false `ok`). And the wrapper and its children inherit the reader's descriptor on the FIFO (Lua
+  the timer `timeout`. The timer is armed only after the reader's open, by a second short
+  shell that opens the FIFO itself (a failed open is reported, and the hold fails at once) and
+  leaves a background copy of that descriptor to write `timeout` at the deadline. The timer
+  touches no path after that open. (First version, sixth review: the setup started the timer
+  before the reader opened, so the timer created a `fired` marker before writing `timeout` and
+  the reader checked for it. The seventh review made the directory read-only after the setup:
+  the marker couldn't be created, the timer's shell stopped there without writing `timeout`, and
+  a hold with a silent helper blocked past its deadline.) Interleavings, with the reader's open
+  first: an answer before the read is kept; a timeout before the read is kept (the reader held
+  the FIFO when it was written); with both, they are read in the order written; with neither,
+  the timer's line arrives at the deadline, and nothing between arming and that write can fail
+  short of the timer being killed. If the owner dies after starting the wrapper, before or
+  while it reads, the wrapper sees the owner's pipe close (or its own reparenting) and ends the
+  hold, removing the directory; the timer's later write goes into its own descriptor and it
+  exits. If the wrapper can't make its FIFOs (the directory turned read-only first) it writes
+  `eof` and the hold fails at once as "exited without output". A non-`ok` line is the helper's
+  final answer: no holder is returned for it even if the wrapper's report was read first.
+  Left open: an owner killed between the setup and starting the wrapper (three steps with no
+  wait between them: the reader's open, arming the timer, `io.popen`) leaves the FIFO directory
+  in `TMPDIR`, since only the wrapper and the owner remove it; a timer armed by then exits at
+  its deadline. Having the timer remove the directory was rejected: it would act on a path after
+  the hold, and `mktemp` may by then have handed the same name to another hold. The timer
+  outlives a finished hold by up to the timeout (10 s), sleeping; its PID is printed but it
+  isn't killed, since once it exits init reaps it and the PID may name another process. And the
+  wrapper and its children inherit the reader's descriptor on the FIFO (Lua
   can't set close-on-exec); none of them uses it. The helper retries a non-blocking lock
   for 50 ms (to ride over a `held()` probe), prints `busy` and exits 75 if it can't, or writes
   `<id> <pid>` into `.oplock` and prints `ok <pid>`.
