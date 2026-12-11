@@ -50,9 +50,13 @@ local function lose_after(tbl, key, op, opts)
   T.assert_true(lost, "the injection point was reached")
   T.assert_true(not ok, "the operation raised")
   T.assert_true(tostring(err):find(Oplock.LOST, 1, true), tostring(err))
+  -- What each checkout became: entries for an attempted step or a state difference (review 10)
+  -- come with them, and are left out here.
   local by = {}
   for _, c in ipairs(Git.partially_changed(err) or {}) do
-    by[c.name] = c
+    if c.list ~= "attempted" and c.list ~= "state" then
+      by[c.name] = c
+    end
   end
   return by, err
 end
@@ -118,8 +122,13 @@ T.test("a restore that fails to save its results after a checkout reports that p
   end)
   T.assert_true(not ok, "raised")
   T.assert_eq(Git.head_commit(dir), first)
-  local changed = Git.partially_changed(err) or {}
-  T.assert_true(changed[1] and changed[1].name == "ra" and changed[1].list == "restored", tostring(err))
+  local restored
+  for _, c in ipairs(Git.partially_changed(err) or {}) do
+    if c.name == "ra" and c.list == "restored" then
+      restored = c
+    end
+  end
+  T.assert_true(restored, tostring(err))
 end)
 
 T.test("a sync that loses the lock after a checkout reports that plugin", function()

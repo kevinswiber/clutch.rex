@@ -673,7 +673,7 @@ end
 ---@param err any
 ---@param dir string
 ---@param name? string
----@param opts? {partial?: boolean, list?: string}
+---@param opts? {partial?: boolean, list?: string, what?: string}
 ---@return table
 function M.partial_error(err, dir, name, opts)
   opts = opts or {}
@@ -682,9 +682,14 @@ function M.partial_error(err, dir, name, opts)
   if getmetatable(e) ~= Partial then
     e = setmetatable({ message = tostring(err), changes = {} }, Partial)
   end
+  -- "attempted" and "state" entries (see `clutch.manage`) stand apart: they never absorb, or
+  -- are absorbed into, an entry that says what the checkout became.
+  local apart = { attempted = true, state = true }
   local entry
   for _, c in ipairs(e.changes) do
-    if c.dir == dir and (c.list == nil or opts.list == nil or c.list == opts.list) then
+    local same = c.list == opts.list
+      or (not apart[c.list] and not apart[opts.list] and (c.list == nil or opts.list == nil))
+    if c.dir == dir and same then
       entry = c
     end
   end
@@ -695,16 +700,22 @@ function M.partial_error(err, dir, name, opts)
       e.message = e.message .. (" (%s was %sremoved before the error)"):format(name or dir, partial and "partly " or "")
     elseif opts.list == "marked" then
       e.message = e.message .. (" (%s: %s)"):format(name or dir, M.MARK_LEFT)
+    elseif opts.list == "attempted" then
+      e.message = e.message
+        .. (" (%s: its files may have changed in the %s)"):format(name or dir, tostring(opts.what or "step"))
+    elseif opts.list == "state" then
+      e.message = e.message .. (" (%s: %s)"):format(name or dir, tostring(opts.what or "its state changed"))
     else
       e.message = e.message .. (" (%s changed before the error"):format(name or dir)
         .. (partial and "; its files may be half changed, so it is held back until a forced update or restore finishes)" or ")")
     end
-  elseif partial and not entry.partial and opts.list ~= "removed" and opts.list ~= "marked" then
+  elseif partial and not entry.partial and opts.list ~= "removed" and opts.list ~= "marked" and opts.list ~= "attempted" then
     e.message = e.message .. (" (%s may be half changed; it is held back until a forced update or restore finishes)"):format(name or dir)
   end
   entry.partial = entry.partial or partial
   entry.name = name or entry.name
   entry.list = opts.list or entry.list
+  entry.what = opts.what or entry.what
   return e
 end
 
@@ -718,7 +729,7 @@ function M.partially_changed(err)
   end
   local out = {}
   for _, c in ipairs(err.changes) do
-    out[#out + 1] = { dir = c.dir, name = c.name, partial = c.partial, list = c.list }
+    out[#out + 1] = { dir = c.dir, name = c.name, partial = c.partial, list = c.list, what = c.what }
   end
   return out
 end

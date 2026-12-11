@@ -432,11 +432,15 @@ function M.format(cmd, res)
   else
     formatters[cmd](lines, res)
   end
-  -- Noted changes no summary list shows (see `clutch.manage` `note_change`).
-  local seen, built = {}, {}
+  -- Noted changes no summary list shows (see `clutch.manage` `note_change`). An attempted step
+  -- or a state difference gets a line only for a plugin no other change line names.
+  local seen, built, named = {}, {}, {}
   for _, c in ipairs(type(res.changes) == "table" and res.changes or {}) do
     if c.list == "built" then
       built[c.name] = true
+    end
+    if c.list ~= "attempted" and c.list ~= "state" then
+      named[c.name] = true
     end
   end
   for _, c in ipairs(type(res.changes) == "table" and res.changes or {}) do
@@ -449,6 +453,12 @@ function M.format(cmd, res)
         add(lines, "held back", tostring(c.name) .. " (its submodule mark couldn't be removed; run Plugins: Update)")
       elseif c.list == "pinned" then
         add(lines, "pinned", tostring(c.name) .. " (lockfile entry changed; strict_lockfile reads it)")
+      elseif c.list == "attempted" and not named[c.name] then
+        named[c.name] = true
+        add(lines, "touched", ("%s (files may have changed in the %s)"):format(tostring(c.name), tostring(c.what)))
+      elseif c.list == "state" and not named[c.name] then
+        named[c.name] = true
+        add(lines, "changed", ("%s (%s)"):format(tostring(c.name), tostring(c.what)))
       end
     end
   end
@@ -542,6 +552,9 @@ local function add_raised(res, cmd, steps, c)
   into[list][#into[list] + 1] = entry
 end
 
+--- Kinds of change that no summary list holds: `M.format` shows them on their own lines.
+local NOTE_ONLY = { held_back = true, marked = true, pinned = true, attempted = true, state = true }
+
 --- The result of an operation that raised `err` after it changed checkouts (see
 --- `Git.partial_error`): a summary for `cmd` that fails, and reports those changes, so the run
 --- records them and reloads (which holds a half-changed plugin back).
@@ -559,7 +572,7 @@ local function raised_result(cmd, err)
   -- `M.format` shows those, and `main` reloads for any of them.
   res.changes = changes
   for _, c in ipairs(changes) do
-    if c.list ~= "held_back" and c.list ~= "pinned" and c.list ~= "marked" then
+    if not NOTE_ONLY[c.list] then
       add_raised(res, cmd, steps, c)
     end
   end
