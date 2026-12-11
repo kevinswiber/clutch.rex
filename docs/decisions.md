@@ -456,6 +456,17 @@ config-load files (`strict_load`, `strict_read`, `strict_read_lazy`, `build_load
 file per topic, with repeated setup run once, and should stay under about 15 seconds each so a
 failed file is quick to rerun.
 
+Revisited again 2026-12-10: the suite had grown to 56 files, and one runtime took 3.5 to 7.5 minutes on
+a dev Mac and up to 11 minutes on GitHub's macOS runner, where one job running all three
+runtimes hit its 15-minute timeout. CI now runs each runtime in a job of its own, and
+`tests/run.sh` runs several files at a time (the number of CPUs, at most 8; `-j N` or
+`CLUTCH_TEST_JOBS` sets it), which brought a runtime to 40 to 70 seconds on the same Mac. The
+config-load files still run one at a time, before the others start, because Rex times them; a
+file's own time (the 15 seconds above) is measured with `-j 1`. This depends on test files not
+sharing state: each builds its fixtures in its own temp directory, and the scratch Rex server
+only hosts the `rex do` scripts. Running the suites of two runtimes at once still loads the
+machine while config-load files run (about 3.3 seconds for the slowest with three at once here).
+
 **Revisit if:** Rex adds a way to run a Lua file without the config-load limit and without a
 server, or a config-load file can't be split to fit the budget.
 
