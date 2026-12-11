@@ -493,28 +493,41 @@ end
 
 local main
 
---- The plugins whose files may have changed before the operation raised `err` (it lost the
---- operation lock partway; see `Git.partial_error`), as update entries, so the run still
---- reports the change and reloads, which holds them back. Nil when there are none.
+--- The result of an operation that raised `err` after it changed checkouts (see
+--- `Git.partial_error`): a summary for `cmd` that fails, and reports those changes, so the run
+--- records them and reloads (which holds a half-changed plugin back).
 ---@param cmd string
 ---@param err any
----@return {updated: table[]}?
-local function partly_changed(cmd, err)
-  local dirs = require("clutch.manage.git").partially_changed(err)
-  if not dirs or #dirs == 0 or not (cmd == "update" or cmd == "restore" or cmd == "sync") then
-    return nil
-  end
-  local entries = {}
-  for _, d in ipairs(dirs) do
-    local name = d.name
+---@return table
+local function raised_result(cmd, err)
+  local res = { failed = { { name = "clutch.rex", error = tostring(err) } } }
+  local changes = require("clutch.manage.git").partially_changed(err) or {}
+  local install, update = { failed = res.failed }, {}
+  for _, c in ipairs(changes) do
+    local name = c.name
     for pname, plugin in pairs(Config.plugins) do
-      if not name and plugin.dir == d.dir then
+      if not name and plugin.dir == c.dir then
         name = pname
       end
     end
-    entries[#entries + 1] = { name = name or Util.basename(d.dir), from = "?", to = "?", discard_incomplete = true }
+    name = name or Util.basename(c.dir)
+    local list = c.list or (cmd == "restore" and "restored" or "updated")
+    local entry = list == "installed" and { name = name, commit = "?" }
+      or { name = name, from = "?", to = "?", discard_incomplete = c.partial or nil }
+    local into = res
+    if cmd == "sync" then
+      into = list == "installed" and install or update
+      list = list == "installed" and "installed" or "updated"
+    elseif cmd ~= "restore" and list ~= "installed" then
+      list = "updated"
+    end
+    into[list] = into[list] or {}
+    into[list][#into[list] + 1] = entry
   end
-  return { updated = entries }
+  if cmd == "sync" then
+    return { install = install, update = update }
+  end
+  return res
 end
 
 --- Run the script. Returns the process exit status.
@@ -594,13 +607,7 @@ main = function(args, opts)
 
   local rok, res = pcall(run, cmd, args)
   if not rok then
-    local partial = partly_changed(cmd, res)
-    res = { failed = { { name = "clutch.rex", error = tostring(res) } } }
-    if cmd == "sync" then
-      res = { install = res, update = partial }
-    elseif partial then
-      res[cmd == "restore" and "restored" or "updated"] = partial.updated
-    end
+    res = raised_result(cmd, res)
   end
 
   local changed = M.changed(cmd, res)

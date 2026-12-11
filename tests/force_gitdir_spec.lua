@@ -1,0 +1,129 @@
+-- What `.git` a checkout has, and what the end of a checkout leaves: a `gitdir:` file checkout
+-- updates normally (no discard record or submodule mark lives there); a managed checkout whose
+-- `.git` can't be searched is held back; and a checkout stopped before it set up the branch's
+-- tracking keeps the forced discard's record, and an equal-commit retry sets the tracking up.
+--
+--   tests/run.sh rex tests/force_gitdir_spec.lua
+--   luajit tests/force_gitdir_spec.lua
+--   lua5.4 tests/force_gitdir_spec.lua
+
+local script_path = debug.getinfo(1, "S").source:gsub("^@", "")
+local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."
+package.path = root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;" .. package.path
+package.path = root_dir .. "/tests/?.lua;" .. package.path
+
+local Config = require("clutch.core.config")
+local Fs = require("clutch.core.fs")
+local Git = require("clutch.manage.git")
+local Loader = require("clutch.core.loader")
+local Process = require("clutch.core.process")
+local TestGit = require("helpers.git")
+local Util = require("clutch.core.util")
+local clutch = require("clutch")
+local T = require("helpers.build").new("force_gitdir")
+local F = require("helpers.force").new(T)
+
+io.stderr:write("Running clutch.rex git dir and tracking tests in " .. _VERSION .. "...\n")
+
+T.test("an update moves a checkout whose .git is a gitdir file", function()
+  local repo, dir = F.installed("gf")
+  local plugin = Config.plugins.gf
+  -- Move the git directory out, as `clone --separate-git-dir` does.
+  local sep = Util.join(T.tmp, "gf.git")
+  assert(os.rename(Util.join(dir, ".git"), sep))
+  Fs.write_file(Util.join(dir, ".git"), "gitdir: " .. sep .. "\n")
+  T.assert_eq(Git.git_kind(dir), "gitfile")
+  T.assert_eq(Git.incomplete_reason(plugin), nil, "not held back")
+  plugin._.held_back = nil
+  T.assert_true(not Loader.held_back_now(plugin), "the loader doesn't hold it back")
+  local target = repo.commit("x.txt", "x\n")
+  local res = clutch.update()
+  T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
+  T.assert_eq(Git.head_commit(dir) or TestGit.run(dir, { "rev-parse", "HEAD" }), target)
+  T.assert_eq(TestGit.run(dir, { "rev-parse", "HEAD" }), target)
+  T.assert_true(not Fs.exists(Util.join(sep, Git.SUBMODULE_MARK)), "no mark left in the git dir")
+end)
+
+T.test("a managed checkout whose .git can't be searched is held back", function()
+  local repo, dir, file = F.installed("gx")
+  local plugin = Config.plugins.gx
+  repo.commit("x.txt", "x\n")
+  Fs.write_file(file, "return 'edit'\n")
+  F.interrupted_update(dir)
+  local git = Util.join(dir, ".git")
+  assert(Process.exec({ "/bin/chmod", "a-x", git }).ok)
+  local ok, err = pcall(function()
+    local reason, detail = Git.incomplete_reason(plugin)
+    T.assert_eq(reason, Git.GIT_UNREADABLE)
+    T.assert_true(detail and detail:lower():find("permission denied", 1, true), tostring(detail))
+    plugin._.held_back = nil
+    T.assert_true(Loader.held_back_now(plugin), "the loader holds it back")
+    local res = clutch.update()
+    T.assert_eq(#res.failed, 1, Util.inspect(res))
+  end)
+  assert(Process.exec({ "/bin/chmod", "a+x", git }).ok)
+  if not ok then
+    error(err, 0)
+  end
+  T.assert_eq(Git.incomplete_reason(plugin), Git.DISCARD_INCOMPLETE)
+end)
+
+--- Install `name` on main, then point it at a new upstream branch `release`.
+local function on_release(name)
+  local repo, dir, file = F.installed(name)
+  TestGit.run(repo.work, { "checkout", "-q", "-b", "release" })
+  local target = repo.commit("r.txt", "r\n")
+  TestGit.run(repo.work, { "checkout", "-q", "main" })
+  local opts = T.options(Util.join(T.tmp, name))
+  T.load({ { url = repo.url, name = name, opts = {}, branch = "release" } }, opts, { name })
+  return dir, file, target
+end
+
+--- Run `body` with `git branch --set-upstream-to` failing.
+local function no_tracking(body)
+  F.patched(Git, "exec", function(exec)
+    return function(args, opts)
+      if args[1] == "branch" and tostring(args[3]):find("^%-%-set%-upstream%-to") then
+        return { ok = false, code = 128, stdout = "", stderr = "fatal: injected failure" }
+      end
+      return exec(args, opts)
+    end
+  end, body)
+end
+
+local function upstream(dir)
+  local ok, out = pcall(TestGit.run, dir, { "rev-parse", "--abbrev-ref", "release@{upstream}" })
+  return ok and out or nil
+end
+
+T.test("a forced update stopped before setting up tracking keeps its record, and a retry sets it up", function()
+  local dir, file, target = on_release("tf")
+  Fs.write_file(file, "return 'edit'\n")
+  no_tracking(function()
+    local res = clutch.update({ force = true })
+    T.assert_eq(#res.failed, 1, Util.inspect(res))
+  end)
+  T.assert_eq(Git.head_commit(dir), target)
+  T.assert_eq(upstream(dir), nil, "no tracking yet")
+  T.assert_eq(Git.incomplete_reason(Config.plugins.tf), Git.DISCARD_INCOMPLETE, "still held back")
+  local res = clutch.update({ force = true })
+  T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
+  T.assert_eq(Git.head_commit(dir), target)
+  T.assert_eq(upstream(dir), "origin/release", "tracking set up")
+  T.assert_eq(Git.incomplete_reason(Config.plugins.tf), nil)
+end)
+
+T.test("an update stopped before setting up tracking sets it up on an equal-commit retry", function()
+  local dir, _, target = on_release("tn")
+  no_tracking(function()
+    local res = clutch.update()
+    T.assert_eq(#res.failed, 1, Util.inspect(res))
+  end)
+  T.assert_eq(Git.head_commit(dir), target)
+  T.assert_eq(upstream(dir), nil, "no tracking yet")
+  local res = clutch.update()
+  T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
+  T.assert_eq(upstream(dir), "origin/release", "tracking set up")
+end)
+
+T.finish()

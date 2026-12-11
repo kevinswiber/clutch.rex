@@ -79,7 +79,7 @@ end
 ---@param err any
 ---@param code any
 ---@return boolean
-local function is_missing(err, code)
+function M.is_missing(err, code)
   if code == 2 then
     return true
   end
@@ -98,7 +98,7 @@ end
 function M.present(path)
   local f, err, code = io.open(path, "rb")
   if not f then
-    if is_missing(err, code) then
+    if M.is_missing(err, code) then
       return false, nil
     end
     return true, tostring(err)
@@ -127,7 +127,7 @@ end
 function M.read_all(path)
   local f, err, code = io.open(path, "rb")
   if not f then
-    if is_missing(err, code) then
+    if M.is_missing(err, code) then
       return nil, tostring(err), true
     end
     return nil, tostring(err), false
