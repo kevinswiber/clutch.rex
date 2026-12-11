@@ -7,6 +7,9 @@ local Util = require("clutch.core.util")
 ---@class ClutchCoreLoader
 local M = {}
 
+---@class ClutchLoadOpts
+---@field force? boolean load a plugin whose `cond` is false
+
 ---@type table<string, boolean>
 M._loading = {}
 
@@ -220,6 +223,7 @@ local function check_strict_lockfile(plugin)
   end
   local ok, err = check_strict_lockfile_uncached(plugin)
   if not ok then
+    ---@cast err string
     return reject(plugin, err)
   end
   return ok, err
@@ -388,7 +392,8 @@ local function compile(file, bytes)
     return loadfile(file)
   end
   if not file_chunk_prefix then
-    local _, msg = pcall(load_string("error('x')", "@f"))
+    -- A literal that always compiles.
+    local _, msg = pcall(load_string("error('x')", "@f") --[[@as function]])
     file_chunk_prefix = tostring(msg):sub(1, 2) == "@f" and "" or "@"
   end
   return load_string(as_loadfile_reads(bytes), file_chunk_prefix .. file)
@@ -503,6 +508,8 @@ function M.install_package_loader()
   if M._loader_installed then
     return
   end
+  -- `package.searchers` on Lua 5.2+, where `package.loaders` is gone.
+  ---@diagnostic disable-next-line: deprecated
   local loaders = package.loaders or package.searchers
   if type(loaders) == "table" then
     -- Insert after preload (1) and default Lua path (2) so user config overrides plugins,
@@ -658,7 +665,7 @@ end
 --- Accepts a plugin name/table, a list of them, or `{ plugins = ... }` (matching lazy.nvim).
 ---@param plugins string|table|(string|table)[]
 ---@param reason? table
----@param opts? {force?: boolean}
+---@param opts? ClutchLoadOpts
 function M.load(plugins, reason, opts)
   if type(plugins) == "table" and plugins.plugins ~= nil and not plugins.name then
     plugins = plugins.plugins
@@ -692,7 +699,7 @@ function M.load(plugins, reason, opts)
 end
 
 ---@param plugin table
----@param opts? {force?: boolean}
+---@param opts? ClutchLoadOpts
 function M._load_deps(plugin, opts)
   for _, dep_name in ipairs(plugin.dependencies or {}) do
     local dep = Config.plugins[dep_name]
@@ -732,7 +739,7 @@ end
 
 ---@param plugin table
 ---@param reason table
----@param opts? {force?: boolean}
+---@param opts? ClutchLoadOpts
 function M._load_one(plugin, reason, opts)
   M._loading[plugin.name] = true
   local start_ms = Util.now_ms()

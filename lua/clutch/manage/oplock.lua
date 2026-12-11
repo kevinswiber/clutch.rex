@@ -433,6 +433,8 @@ function M.release()
   end
 end
 
+-- `table.unpack` on Lua 5.2 and later; `unpack` on Lua 5.1 and LuaJIT.
+---@diagnostic disable-next-line: deprecated
 local unpack = table.unpack or unpack
 
 local function pack(...)
@@ -443,14 +445,17 @@ end
 --- returns `on_busy(err)` instead. `hold` is this acquisition (the outer one when re-entered):
 --- `hold.depth == 1` inside `fn` means this call took the lock.
 ---@generic T
----@param fn fun(hold: ClutchOplockHold): T
----@param on_busy fun(err: string): T
+---@param fn fun(hold: ClutchOplockHold): T, any?
+---@param on_busy fun(err: string): T, any?
 ---@return T
+---@return any ...
 function M.with_lock(fn, on_busy)
   -- The hold belongs to this call: code re-enters it only while `frame` is on the stack. Not a
   -- tail call, so `frame` stays on the stack while `fn` runs.
   local hold, err
   local function frame()
+    -- Only called once `hold` is set.
+    ---@cast hold -?
     local res = pack(fn(hold))
     return res
   end

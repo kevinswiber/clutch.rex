@@ -152,7 +152,8 @@ function M.register_keys(plugin, loader, is_lazy)
                   loader.load(plugin, { key = k.key })
                 end
                 if type(rex.invoke) == "function" then
-                  return rex.invoke(k.target, k.args or {})
+                  -- A string: this closure is only made in the string branch above.
+                  return rex.invoke(k.target --[[@as string]], k.args or {})
                 end
               end)
             end

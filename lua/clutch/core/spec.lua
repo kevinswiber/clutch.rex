@@ -980,6 +980,8 @@ local function load_sandboxed_data_file(pkg_path)
       setfenv(chunk, env)
     end
   else
+    -- Lua 5.2+ `load` (no `setfenv`): text only, with `env` as the chunk's environment.
+    ---@diagnostic disable-next-line: param-type-mismatch, redundant-parameter
     chunk, lerr = load(content, "@" .. pkg_path, "t", env)
   end
   if not chunk then

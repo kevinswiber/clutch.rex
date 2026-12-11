@@ -8,6 +8,14 @@ local Util = require("clutch.core.util")
 ---@class ClutchManageGit
 local M = {}
 
+--- What a checkout goes to (`M.resolve_target`, `M.checkout`).
+---@class ClutchGitTarget
+---@field kind "commit"|"tag"|"branch"
+---@field ref string
+---@field commit? string
+---@field branch? string
+---@field tag? string
+
 local GIT_ENV = {
   GIT_TERMINAL_PROMPT = "0",
 }
@@ -414,7 +422,7 @@ end
 --- branch as up to date). Only the inferred default branch falls back to local refs.
 ---@param plugin table
 ---@param opts? {commit?: string, ns?: string} `ns`: resolve against the refs `check_fetch_argv` fetched
----@return {kind: "commit"|"tag"|"branch", ref: string, commit?: string, branch?: string, tag?: string}?
+---@return ClutchGitTarget?
 ---@return string? err
 function M.resolve_target(plugin, opts)
   opts = opts or {}
@@ -1449,6 +1457,8 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
     local written = others(fresh_paths)
     local any = written == nil
     for _, p in ipairs(written and fresh_paths or {}) do
+      -- Only reached when `written` isn't nil.
+      ---@cast written -?
       any = any or written[p] == true
     end
     if same == nil and same_index ~= nil and not any then
@@ -1461,6 +1471,7 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
         only_taken = only_taken and taken_back[p] == true
       end
       if only_taken then
+        ---@cast differ -?
         return false,
           ("Can't finish the unfinished forced update in %s: %s %s exactly what an earlier run checked out, but %s clean filter changes %s, so git won't replace %s; move %s out of the plugin and retry (still held back)"):format(
             dir,
@@ -1953,7 +1964,7 @@ end
 --- report that too. An error raised (the operation lock was lost) after files may have changed
 --- is raised as `M.partial_error`, naming the plugin.
 ---@param plugin table
----@param target {kind: string, ref: string, commit?: string, branch?: string, tag?: string}
+---@param target ClutchGitTarget
 ---@param opts? {force?: boolean, fresh?: boolean, before_write?: fun()}
 ---@return boolean ok
 ---@return string? err
@@ -2001,6 +2012,7 @@ function M.checkout(plugin, target, opts)
   local mark = submodule_mark(dir)
   local new_mark = mark ~= nil and not Fs.present(mark)
   if new_mark then
+    ---@cast mark -?
     local ok, err = write_mark(mark)
     if not ok then
       return false, err
@@ -2013,6 +2025,7 @@ function M.checkout(plugin, target, opts)
   local st = { changed = false, moved = false }
   local function refused(err)
     if new_mark and not st.changed then
+      ---@cast mark -?
       -- Only while this run still owns the operation: otherwise the error path leaves it.
       Oplock.ensure()
       if not drop_mark(mark) then
@@ -2126,6 +2139,7 @@ function M.checkout(plugin, target, opts)
       error(M.partial_error(a, dir, plugin.name), 0)
     end
     if new_mark and not Fs.present(discard_record(dir)) then
+      ---@cast mark -?
       local gone, lost = drop_mark(mark)
       if lost then
         -- No longer this operation's: the mark may be the current owner's. Left as it is, it
@@ -2165,6 +2179,8 @@ function M.update_submodules(plugin, checked_out)
     end
   end
   if content and content:sub(1, #PARTIAL_MARK) == PARTIAL_MARK then
+    -- `content` is only read from the mark.
+    ---@cast mark -?
     -- An ordinary checkout stopped partway: the mark goes only once the files and the index
     -- are at HEAD again (a later checkout, or a forced discard, puts them there).
     local head = M.head_commit(dir) or M.rev_parse(dir, "HEAD")

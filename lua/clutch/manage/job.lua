@@ -203,9 +203,11 @@ M.PROC = "/proc"
 --- Whether process `pid` exists (whoever owns it). It counts as gone only on positive evidence
 --- (see `ALIVE_SH`): a `ps` that fails, rejects its options (BusyBox's), writes a diagnostic, or
 --- times out leaves it alive, and so does a reused pid. Each only delays pruning (review 6).
----@param pid integer
+---@param pid number|string
 ---@return boolean
 function M.alive(pid)
+  -- Anything that isn't a whole number in range is caught just below.
+  ---@diagnostic disable-next-line: cast-local-type
   pid = tonumber(pid)
   if not pid or pid < 1 or pid > 2147483647 or pid ~= math.floor(pid) then
     -- Not a pid any system hands out: nothing proves it gone.
@@ -456,6 +458,8 @@ function M.script_argv(cli, cmd, args, server)
   local keys = Util.tbl_keys(args or {})
   table.sort(keys)
   for _, k in ipairs(keys) do
+    -- No keys without `args`.
+    ---@cast args -?
     local v = arg_value(args[k])
     if v ~= nil and k ~= "cmd" and k ~= "config" then
       argv[#argv + 1] = k .. "=" .. v

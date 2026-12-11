@@ -82,6 +82,7 @@ function M.load_config(path)
       saved[name] = rex[name]
       if rex[name] ~= nil then
         -- Stubbed while the config chunk runs, and put back below.
+        ---@diagnostic disable-next-line: assign-type-mismatch
         rex[name] = function() end -- luacheck: ignore 122
       end
     end
@@ -222,6 +223,7 @@ end
 ---@param names string[]?
 local function add_names(lines, label, names)
   if n(names) > 0 then
+    ---@cast names -?
     add(lines, label, table.concat(names, ", "))
   end
 end
@@ -684,6 +686,8 @@ main = function(args, opts)
   if not ok then
     out("clutch.rex: " .. tostring(err))
     if announced then
+      -- An announced run's id is `args.job`; a recorded run always has an id.
+      ---@cast id string
       Job.write_run(id, {
         cmd = cmd,
         state = "finished",
@@ -698,6 +702,7 @@ main = function(args, opts)
   end
 
   if record then
+    ---@cast id string
     Job.write_run(id, { cmd = cmd, state = "running", started_at = started, log = log })
     if not announced then
       -- No launcher records this run's pid; it does, so pruning can tell whether it is still going.
@@ -743,6 +748,7 @@ main = function(args, opts)
   -- Report before reloading: the reload can start the next background run, which becomes the
   -- latest and takes over the log.
   if record then
+    ---@cast id string
     Job.write_run(id, status)
   end
   if args.json ~= true then
@@ -762,6 +768,7 @@ main = function(args, opts)
     end
     status.state = "finished"
     if record then
+      ---@cast id string
       Job.write_run(id, status)
     end
   end

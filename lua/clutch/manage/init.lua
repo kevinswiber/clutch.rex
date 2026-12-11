@@ -107,7 +107,7 @@ local function save_pending(plugin, commit)
   return ok, err
 end
 
----@param opts? {plugins?: string[]|string}
+---@param opts? ClutchPluginSelection
 ---@return table[]
 local function select_plugins(opts)
   local wanted = nil
@@ -116,6 +116,8 @@ local function select_plugins(opts)
     if type(opts.plugins) == "string" then
       wanted[opts.plugins] = true
     elseif type(opts.plugins) == "table" then
+      -- A list here; LuaLS doesn't narrow a field by its type() check.
+      ---@diagnostic disable-next-line: param-type-mismatch
       for _, name in ipairs(opts.plugins) do
         wanted[name] = true
       end
@@ -248,6 +250,7 @@ local function run_build(plugin, commit)
     note_change(plugin.name, plugin.dir, "built")
   end
   if not sok then
+    ---@cast serr string
     -- The pending record stays, so the plugin is held back: report that, not a success.
     return false,
       ok and ("The build succeeded, but " .. serr:sub(1, 1):lower() .. serr:sub(2))
@@ -424,6 +427,7 @@ local function install_unlocked(opts)
       local ok_ref = true
       local ref_err = nil
       local target_tag = nil
+      ---@type ClutchLockEntry?
       local locked_entry = lock[plugin.name]
       if not opts.restore and locked_entry and locked_entry.url and plugin.url and locked_entry.url ~= plugin.url then
         Util.log(
@@ -585,6 +589,7 @@ local function apply_update(plugin, summary, force)
   local function fail(err)
     summary.failed[#summary.failed + 1] = { name = plugin.name, error = err }
   end
+  ---@type string[]|boolean|nil
   local pending, perr = Git.discard_pending(plugin.dir)
   pending = pending ~= nil
   if pending and not force then
@@ -872,6 +877,7 @@ local function update_me(me, summary, named)
   -- its lockfile entry isn't written from it: skip it whatever the entry says. A managed one
   -- reports a rejected entry before the pinned and local-changes skips (review 6).
   if not ok and kind == "location" then
+    ---@cast reason string
     Me.skip(summary, reason)
     return
   end
@@ -879,6 +885,7 @@ local function update_me(me, summary, named)
     return
   end
   if not ok then
+    ---@cast reason string
     Me.skip(summary, reason)
     return
   end
@@ -1107,6 +1114,8 @@ local function restore_me(me, entry, summary)
     summary.failed[#summary.failed + 1] = { name = me.name, error = err or "Restore failed" }
     return
   end
+  -- `stage_me` returns a staged checkout only with its target.
+  ---@cast target -?
   summary.restored[#summary.restored + 1] = {
     name = me.name,
     from = info.short_commit,
@@ -1127,6 +1136,7 @@ local function restore_plugin(plugin, entry, summary, force)
   local function fail(err)
     summary.failed[#summary.failed + 1] = { name = plugin.name, error = err }
   end
+  ---@type string[]|boolean|nil
   local pending, perr = Git.discard_pending(plugin.dir)
   pending = pending ~= nil
   if pending and not force then
@@ -1278,6 +1288,7 @@ local function restore_unlocked(opts)
     if entry == nil then
       Me.skip(summary, "the lockfile has no entry for " .. me.name)
     elseif not ok then
+      ---@cast reason string
       Me.skip(summary, reason)
     else
       local ok_entry, eerr = Lock.check_entry(me.name, entry)
@@ -1301,7 +1312,7 @@ end
 --- a ref namespace of this run's own (`Git.check_ns`, `Git.check_fetch_argv`), removes it when
 --- done (`Git.check_cleanup`), and leaves origin, its remote-tracking branches, tags,
 --- FETCH_HEAD, and the git config alone.
----@param opts? {plugins?: string[]|string}
+---@param opts? ClutchPluginSelection
 ---@return {updates: table[], up_to_date: string[], pinned: string[], failed: table[]}
 function M.check(opts)
   opts = opts or {}
@@ -1330,6 +1341,7 @@ function M.check(opts)
   if me then
     local ok, reason = Me.manageable(me)
     if not ok then
+      ---@cast reason string
       Me.skip(summary, reason)
     else
       plugins[#plugins + 1] = me
@@ -1712,7 +1724,7 @@ function M.status()
 end
 
 --- Verify integrity of all remote plugins against clutch-lock.json, URL policy, working tree, and optional signatures.
----@param opts? {plugins?: string[]|string}
+---@param opts? ClutchPluginSelection
 ---@return {ok: boolean, verified: table[], issues: table[]}
 function M.verify(opts)
   Spec.update_state()

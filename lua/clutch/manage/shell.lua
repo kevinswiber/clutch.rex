@@ -180,7 +180,7 @@ local function spec_shell_pref(plugin, sh)
 end
 
 --- Compute shell hook status across all configured plugins.
----@param opts? {plugins?: string[]|string}
+---@param opts? ClutchPluginSelection
 ---@return table
 function M.status(opts)
   local wanted = nil
@@ -189,6 +189,8 @@ function M.status(opts)
     if type(opts.plugins) == "string" then
       wanted[opts.plugins] = true
     elseif type(opts.plugins) == "table" then
+      -- A list here; LuaLS doesn't narrow a field by its type() check.
+      ---@diagnostic disable-next-line: param-type-mismatch
       for _, n in ipairs(opts.plugins) do
         wanted[n] = true
       end
@@ -411,6 +413,7 @@ local function snapshot(path, sh, digest)
   end
   local tmp = Util.join(reserved, "hook")
   local f, oerr = io.open(tmp, "wb")
+  ---@type boolean|file*|nil
   local wrote, werr = false, oerr
   if f then
     wrote, werr = f:write(content)
