@@ -1,6 +1,7 @@
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Oplock = require("clutch.manage.oplock")
+local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
 local Semver = require("clutch.manage.semver")
 local Util = require("clutch.core.util")
@@ -244,7 +245,7 @@ function M.head_commit(dir)
     if not target then
       return nil
     end
-    gitdir = target:sub(1, 1) == "/" and target or Util.join(dir, target)
+    gitdir = Platform.is_abs(target) and target or Util.join(dir, target)
     head = Fs.read_file(Util.join(gitdir, "HEAD"))
     if not head then
       return nil
@@ -264,7 +265,7 @@ function M.head_commit(dir)
   common = common and Util.trim(common)
   local dirs = { gitdir }
   if common and common ~= "" then
-    dirs[#dirs + 1] = common:sub(1, 1) == "/" and common or Util.join(gitdir, common)
+    dirs[#dirs + 1] = Platform.is_abs(common) and common or Util.join(gitdir, common)
   end
   for _, d in ipairs(dirs) do
     local loose = sha_or_nil(Fs.read_file(Util.join(d, ref)))

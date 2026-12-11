@@ -21,6 +21,7 @@ Notes for anyone, human or agent, changing clutch.rex itself. To use clutch.rex,
 | `lua/clutch/core/loader.lua` | `package.loaders` hook, startup loading, lazy loading |
 | `lua/clutch/core/handlers.lua` | Registering plugin actions, keys, settings, and modes with Rex |
 | `lua/clutch/core/config.lua` | Defaults and option handling |
+| `lua/clutch/core/platform.lua` | What differs between operating systems: whether this is Windows, the home directory, absolute paths |
 | `lua/clutch/manage/init.lua` | install, update, clean, restore, sync, build, verify, health |
 | `lua/clutch/manage/git.lua` | Git commands, URL validation, safe git flags |
 | `lua/clutch/manage/lock.lua` | `clutch-lock.json` |
@@ -47,6 +48,7 @@ Notes for anyone, human or agent, changing clutch.rex itself. To use clutch.rex,
 - Spec fields: when you add one, add it to `SCALAR_FIELDS` or `SPEC_FIELDS` (and `FIELD_TYPES`) in `core/spec.lua`, to `lua/clutch/types.lua`, and to the Fields table in the README. Otherwise users get "unknown field" warnings for it.
 - `clutch.lua` files inside plugins run in a sandbox with an allowlist (`PKG_ALLOWED_FIELDS`). Don't widen it without a reason.
 - Every git command must go through `git.lua`, which adds the hardening flags.
+- Code that depends on the operating system asks `core/platform.lua`: `home()` for the home directory and `is_abs()` for an absolute path. Don't read `HOME` or test a path for a leading `/` anywhere else: Windows has `USERPROFILE` and drive letters. `bootstrap.lua` is the exception, since it runs before the library can be loaded.
 - clutch.rex's own entry (`Config.me_plugin`) is never in `Config.plugins`, so it is never loaded, installed, or cleaned. Operations that should include it (update, check, restore, verify, status, health, log, `Lock.update`) add it explicitly, last, and only change it when `Me.manageable` says so.
 - clutch.rex never checks out over its own running checkout. Updates and restores stage the new version in a `.staging-*` clone, then swap directories with `Fs.swap_dir` (old one aside to `.old-clutch.rex-*`, new one in, old one removed), passing `Oplock.ensure` as its guard so each of those steps is fenced; `Me.recover`, run by the staging sweep at the start of install and update, renames the old one back if a run died between the renames. Keep it that way.
 - A new module under `lua/clutch/` must be added to `Me.MODULES` in `manage/me.lua`, so `Me.preload()` loads it before the swap; `tests/self_update_spec.lua` fails until it is.

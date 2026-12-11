@@ -1,3 +1,4 @@
+local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
 
@@ -287,7 +288,7 @@ end
 ---@return string?
 function M.rm_rf(path)
   path = Util.norm(path)
-  local home = Util.norm(os.getenv("HOME") or "")
+  local home = Util.norm(Platform.home())
   if path == "" or path == "/" or path == "." or path == ".." or (home ~= "" and path == home) then
     return false, "Refusing to delete unsafe path: " .. tostring(path)
   end

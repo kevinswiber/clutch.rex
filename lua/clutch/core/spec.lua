@@ -1,5 +1,6 @@
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
+local Platform = require("clutch.core.platform")
 local Util = require("clutch.core.util")
 
 ---@class ClutchCoreSpec
@@ -138,7 +139,7 @@ local function extract_identity(raw)
     local ref = raw[1]
     if ref:match("^https?://") or ref:match("^git@") or ref:match("^ssh://") or ref:match("^file://") then
       url = url or ref
-    elseif ref:sub(1, 1) == "/" or ref:sub(1, 2) == "~/" or ref:sub(1, 2) == "./" then
+    elseif Platform.is_abs(ref) or ref:sub(1, 2) == "~/" or ref:sub(1, 2) == "./" then
       dir = dir or Util.norm(ref)
     else
       local slash = ref:find("/", 1, true)
@@ -880,7 +881,7 @@ local function is_safe_rel_path(p)
     return false
   end
   -- No control characters: a newline in a hook path must never reach a generated loader.
-  if p:sub(1, 1) == "/" or p:sub(1, 1) == "~" or p:find("\\", 1, true) or p:find("%c") then
+  if Platform.is_abs(p) or p:sub(1, 1) == "~" or p:find("\\", 1, true) or p:find("%c") then
     return false
   end
   for seg in p:gmatch("[^/]+") do
