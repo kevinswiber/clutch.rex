@@ -3,8 +3,8 @@
 -- finishes the job with nothing left over: for an added, a modified, and a deleted file, also
 -- when upstream has moved on to another commit in between, and for a checkout that stopped
 -- after writing its own index. The failed run reports a change, so the background run reloads
--- and holds the plugin back; a forced restore does the same. Symlinks and paths that change
--- between file and directory are in tests/force_recovery_paths_spec.lua.
+-- and holds the plugin back (a forced restore: tests/force_stop_spec.lua). Symlinks and paths
+-- that change between file and directory are in tests/force_recovery_paths_spec.lua.
 --
 --   tests/run.sh rex tests/force_recovery_spec.lua
 --   luajit tests/force_recovery_spec.lua
@@ -17,7 +17,6 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
-local Script = require("clutch.script")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
 local T = require("helpers.build").new("force_recovery")
@@ -107,41 +106,7 @@ T.test("a checkout that stopped after writing its own index", function()
     written = function(dir)
       T.assert_eq(Fs.read_file(Util.join(dir, "added.txt")), "upstream\n")
     end,
-    -- Killed before it recorded what it wrote: the added file is the user's to move.
-    left = "added.txt",
   })
-end)
-
-T.test("a forced restore that fails partway reports a change", function()
-  local repo, dir, file = F.installed("rp")
-  local locked = Git.head_commit(dir)
-  repo.commit("later.txt", "later\n")
-  -- The lockfile keeps the first commit, so a restore goes back to it.
-  T.assert_eq(#clutch.update({ lockfile = false }).failed, 0)
-  Fs.write_file(file, "return 'edit'\n")
-  local res
-  F.patched(os, "rename", function(rename)
-    return function(from, to)
-      if F.private_index(dir, from) then
-        return nil, "injected failure"
-      end
-      return rename(from, to)
-    end
-  end, function()
-    res = clutch.restore({ force = true })
-  end)
-  T.assert_eq(#res.failed, 1, Util.inspect(res))
-  T.assert_true(Script.changed("restore", res), "reports a change: " .. Util.inspect(res))
-  T.assert_true(res.restored[1].discard_incomplete, Util.inspect(res.restored))
-  T.assert_true(not Fs.exists(Util.join(dir, "later.txt")), "the files were at the locked commit")
-  res = clutch.restore()
-  T.assert_eq(#res.failed, 1, "a restore without force doesn't finish it: " .. Util.inspect(res))
-  T.assert_true(res.failed[1].error:find("force=true", 1, true), res.failed[1].error)
-  res = clutch.restore({ force = true })
-  T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
-  T.assert_eq(Git.head_commit(dir), locked)
-  T.assert_true(not Fs.exists(Util.join(dir, ".git", Git.DISCARD_RECORD)), "record removed")
-  F.assert_cleaned_up(dir)
 end)
 
 T.finish()

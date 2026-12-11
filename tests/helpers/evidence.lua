@@ -1,9 +1,11 @@
--- Shared cases for the force evidence suites (tests/force_evidence_spec.lua,
--- tests/force_written_spec.lua): a plugin whose checkout converts what it writes (a smudge
--- filter, line endings), and the ways a forced update to it is interrupted.
+-- Shared cases for the take-back suites (tests/force_takeback_spec.lua,
+-- tests/force_evidence_spec.lua, tests/force_written_spec.lua): files a checkout converts on the
+-- way out (`ident`, eol, a smudge filter), so their bytes aren't the blob, and the ways a forced
+-- update to them is interrupted.
 
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
+local Process = require("clutch.core.process")
 local TestGit = require("helpers.git")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
@@ -15,47 +17,57 @@ local M = {}
 ---@return table
 function M.new(T, F)
   local E = {}
-  -- Each case: attributes committed before install, config before the interrupted run, the file
-  -- upstream adds, what the run writes, and the user's edit plus a settings change after which
-  -- the recorded blob renders as that edit.
+
+  -- Each case: attributes committed before install, config set before the interrupted run, the
+  -- file upstream adds, and whether what the checkout wrote is right (it differs from the blob).
   E.cases = {
+    ident = {
+      attributes = "*.txt ident\n",
+      content = "Version $Id$\n",
+      written = function(s)
+        return s:find("^Version %$Id: %x+ %$\n$") ~= nil
+      end,
+    },
+    eol = {
+      attributes = "*.txt text eol=crlf\n",
+      content = "one\ntwo\n",
+      written = function(s)
+        return s == "one\r\ntwo\r\n"
+      end,
+    },
     smudge = {
       attributes = "*.txt filter=day\n",
       config = {
         { "filter.day.smudge", "sed s/@/Monday/" },
-        { "filter.day.clean", "sed -e s/Monday/@/ -e s/Tuesday/@/" },
+        { "filter.day.clean", "sed s/Monday/@/" },
       },
       content = "Build: @\n",
-      written = "Build: Monday\n",
-      edit = "Build: Tuesday\n",
-      after = { { "filter.day.smudge", "sed s/@/Tuesday/" } },
-    },
-    eol = {
-      attributes = "*.txt text\n",
-      config = { { "core.autocrlf", "false" }, { "core.eol", "crlf" } },
-      content = "one\ntwo\n",
-      written = "one\r\ntwo\r\n",
-      edit = "one\ntwo\n",
-      after = { { "core.eol", "lf" } },
+      written = function(s)
+        return s == "Build: Monday\n"
+      end,
     },
   }
 
   function E.configure(dir, list)
-    for _, kv in ipairs(list) do
+    for _, kv in ipairs(list or {}) do
       TestGit.run(dir, { "config", kv[1], kv[2] })
     end
   end
 
-  --- Install, add `b.txt` upstream, and interrupt a forced update to it (`interrupt(dir)`).
+  --- Install, add `b.txt` (`case.content`) upstream, edit the main file, and interrupt a forced
+  --- update to that commit (`interrupt(dir)`). Returns the repo, the dir, b.txt's path, and the
+  --- commit before.
   function E.interrupted(name, case, interrupt)
-    local repo, dir, file = F.installed(name, { [".gitattributes"] = case.attributes })
+    local repo, dir = F.installed(name, case.attributes and { [".gitattributes"] = case.attributes } or nil)
     E.configure(dir, case.config)
     local before = Git.head_commit(dir)
     repo.commit("b.txt", case.content)
-    Fs.write_file(file, "return 'edit'\n")
+    Fs.write_file(Util.join(dir, "lua", name, "init.lua"), "return 'edit'\n")
     interrupt(dir)
     local path = Util.join(dir, "b.txt")
-    T.assert_eq(Fs.read_file(path), case.written, "what the checkout wrote")
+    if case.written then
+      T.assert_true(case.written(Fs.read_file(path) or ""), "what the checkout wrote: " .. tostring(Fs.read_file(path)))
+    end
     return repo, dir, path, before
   end
 
@@ -79,6 +91,13 @@ function M.new(T, F)
     end)
     F.assert_cleaned_up(dir)
   end
+
+  --- The blob at `rev:path` in `dir`, byte for byte (no conversion), or nil.
+  function E.blob_at(dir, rev, path)
+    local res = Process.exec(TestGit.argv({ "cat-file", "blob", rev .. ":" .. path }), { cwd = dir, env = TestGit.env() })
+    return res and res.ok and res.stdout or nil
+  end
+
   return E
 end
 

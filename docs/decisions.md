@@ -820,39 +820,33 @@ untracked), and a merge in progress.
    overwrites a file that was untracked or ignored before the run. Git refuses a checkout
    with one in the way. Recovery may track a file again only at a path the record lists as
    one an earlier checkout could create from nothing (nothing untracked or ignored at or
-   below it just before that checkout), and only on evidence of the bytes that checkout
-   wrote: for a symlink, the recorded blob (its target, which no conversion touches); for a
-   file, the raw hash (`hash-object --no-filters`) on its `new` line, which must equal the
-   raw hash of the file now. That hash is of the file the checkout actually wrote: the record
-   is first written without it (invariant 3); once the private checkout returns, each new
-   path the private index says is unmodified (`git diff --name-only` against it, before and
-   after hashing) is hashed where it lies, and the record is rewritten (by rename) with those
-   hashes before the index is published. A path that changed in between, or isn't a regular
-   file, gets no hash. These commands only read, so they run without the operation-lock
-   fence (`Git.exec_unfenced`): a run that lost the operation lock right after its checkout
-   still records what it wrote, and its index-lock claim keeps other runs off the repo until
-   it is done.
-   Nothing renders the blob a second time: a second rendering can differ from the checkout's
-   (attributes the target itself changes, `eol=lf` to `eol=crlf`; a filter whose output
-   differs each run), and a user's edit equal to that other rendering would be taken back
-   and deleted. Recovery never renders again either: a hash of the file as `git add` sees it is not enough (the clean
-   conversion, `ident`, eol and `text`, `filter=` drivers, `working-tree-encoding`, maps
-   different bytes to one blob), and neither is a rendering made at recovery, since
-   conversion settings changed after the crash can render the blob as the user's edit (a
-   new smudge filter, or `core.eol`, made "Build: Tuesday" match). A recorded path holding
-   anything else, a file whose `new` line has no raw hash (a run killed during its checkout,
-   a record from before this, a path that changed before it was hashed), or a file of the
-   other kind may be the run's file edited since, which only the user can tell: the run
-   fails with nothing changed, the plugin stays held back, and the error names the path.
-   Whatever recovery
-   takes back goes into the new snapshot before anything changes; where the new target
-   changes a path it took back, the new blob and its raw hash are recorded for that path
-   too, since the real index still doesn't track it.
+   below it just before that checkout), and only when what is there now is exactly the
+   recorded blob: for a symlink, its target hashes to the blob; for a file, its raw bytes
+   (`hash-object --no-filters`) do. The blob is the only evidence of a checkout's output
+   that doesn't depend on when or how the checkout rendered it, and with it nothing can be
+   lost: those exact bytes are an object git already has. A file the checkout converted
+   (eol, `ident`, a smudge filter, `working-tree-encoding`) never matches, nor does a half
+   written one, nor one the user edited; which bytes are the run's and which the user's only
+   the user can tell, so the run fails with nothing changed, the plugin stays held back,
+   and the error names the path for the user to move. The executable bit isn't content and
+   isn't compared. A file taken back enters the snapshot with no conversion: its object is
+   written from the raw bytes (`hash-object -w --no-filters`, which must give the recorded
+   blob again, so the bytes haven't changed since the comparison and the object exists) and
+   staged by id with the recorded mode (`update-index --add --cacheinfo`), so no clean
+   filter runs on it and the snapshot holds the exact bytes. Such an entry has no stat data,
+   so where the next checkout must replace or remove the file, git compares its content
+   through the clean conversion first: where that conversion maps those bytes to the blob
+   (no filter, or one that leaves them alone), git replaces or removes it, and the bytes are
+   in the snapshot; where it doesn't (a clean filter that rewrites the blob's own bytes),
+   git calls the file changed and refuses, so nothing changes, the plugin stays held back,
+   and the user moves the file. Whatever recovery takes back goes into the new snapshot
+   before anything changes; where the new target changes a path it took back, the path is
+   recorded again with the new blob, since the real index still doesn't track it.
 3. **Journal before change.** The record (`.git/clutch-discard-record`, written by rename)
    lists every target, every snapshot, and each path a checkout could create from nothing
-   (`new <mode> <blob> <hex path> [<raw hash>]`), and is on disk before the private checkout
-   starts, without this run's raw hashes; it is rewritten with them after the checkout and
-   before the index is published (invariant 2). It
+   (`new <mode> <blob> <hex path>`; a trailing raw hash, which records written by ea57b19
+   carry, is ignored), and is on disk before the private checkout starts. It is written once
+   per run; nothing is added to it after the checkout. It
    accumulates across interrupted runs. It goes away only when HEAD, index, and files agree
    (after the real checkout moves HEAD, or at the end of a same-commit discard), or when
    git refused the checkout and nothing changed; then the previous record, if any, is put
@@ -875,7 +869,11 @@ untracked), and a merge in progress.
    opened, to tell a `gitdir:` file from nothing from something unreadable (a `.git` that
    can't be searched fails both and is held back). ENOENT is errno 2 in C Lua and LuaJIT, and Rex's GopherLua gives errno 1 with
    Go's "no such file or directory"; a directory opens but fails to read with "is a
-   directory"; `rex` offers no file-system API to ask instead.
+   directory"; `rex` offers no file-system API to ask instead. Nothing clutch.rex writes
+   under a plugin's `.git` (the record, a record put back after a refusal, the submodule
+   mark, the index-lock claim, the private directory and its files) creates a missing
+   directory (`Fs.write_in_dir`, `Fs.mkdir`): an operation that lost the operation lock
+   while another process cleaned the plugin away can't recreate any of it.
 4. **Held back while unfinished.** While the record exists the plugin isn't loaded or built,
    and only a forced update or restore touches the checkout: without `force`, update and
    restore (and `Git.checkout`) fail with "run it again with force=true" before the
@@ -929,7 +927,9 @@ untracked), and a merge in progress.
   paths that still hold what was written, snapshots, and checks out its target, which may
   be a newer one: everything the earlier run wrote is now tracked, so git replaces or
   removes it as the new target says, and paths the new target adds are recorded afresh.
-  Modified, deleted, and file-to-directory (or back) paths need nothing more: they were
+  Files there that aren't the recorded blob (converted by the checkout, half written, or
+  edited) stop it until the user moves them (2); a checkout that converts nothing is
+  finished automatically even after a kill in the middle of it. Modified, deleted, and file-to-directory (or back) paths need nothing more: they were
   tracked in the snapshot, and git's own rules apply to them on retry.
 - Index published, HEAD not moved: the tree is dirty against HEAD, so the next forced run
   discards again (the snapshot is the target's state) and moves HEAD.
@@ -954,6 +954,11 @@ untracked), and a merge in progress.
   non-forced checkout had the same second resolution and uses the commit too.
 - HEAD moved, record not removed: held back until a forced run's same-commit discard
   removes it.
+- Operation lock lost and the plugin removed by its new owner (Clean) at any of these
+  points: every step after that either runs git (fenced by `Oplock.ensure`, which raises;
+  and a git command in a missing directory doesn't start), writes into a `.git` that must
+  exist (fails), renames from the private directory (fails, the source is gone), or removes
+  files (finds nothing). The operation fails and nothing is created at the plugin's path.
 
 Revisited a fifth time 2026-12-10 (external review): six more holes against these
 invariants, each reproduced. An index that couldn't be read was taken for no index, so both
@@ -1000,6 +1005,21 @@ And an update with nothing to do rewrote an upstream the user had set (the crash
 above). `tests/force_written_spec.lua`, `tests/force_evidence_spec.lua`,
 `tests/change_notes_spec.lua`, and `tests/force_gitdir_spec.lua` reproduce each case.
 
+Revisited an eighth time 2026-12-10 (external review of the seventh): the hashes taken after
+the checkout were not evidence either. An edit made after git wrote a file but before it was
+hashed, which the clean filter maps to the same blob, passed both checks and was recorded as
+the run's, so a retry deleted it; and the step that recorded them ran without the
+operation-lock fence and created the record's directory, so a run that had lost the lock
+recreated `.git` in a plugin Clean had just removed. The recorded-hash designs (rendered
+before the checkout in the sixth revisit, hashed after it in the seventh) are dropped: each
+tried to know the bytes a conversion produced, and any rendering or timing can be matched
+by a user's edit. The rule is now the one the review first asked for: a file is taken back
+only when its raw bytes are the blob (invariant 2), and a converted file is left to the
+user. The journal is written once, before the checkout, no git command of the discard runs
+unfenced, and no write under `.git` creates a directory (invariant 3).
+`tests/force_evidence_spec.lua`, `tests/force_takeback_spec.lua`, and
+`tests/force_written_spec.lua` reproduce each case.
+
 Each step of `Git.discard_changes` was checked against these, and tests cover the review's
 cases (a refused checkout with a matching untracked file or symlink, then upstream dropping
 the path; a non-forced update and restore over an unfinished discard; a failed staged
@@ -1035,21 +1055,16 @@ anything changed, and a recovery up to four more. Submodule working trees aren't
 lock leaves `.git/index.lock` behind, as a killed git command does; git and clutch.rex then
 refuse until it is removed. An operation that loses the operation lock mid-discard raises,
 as every other step does; the plugin stays held back if files may have changed, and the
-error says so, along with every other checkout the operation changed before it. Recovery
-needs the raw hash recorded after the interrupted checkout: the new files of a run killed
-during its checkout, or of a record without hashes, need the user, who moves them out and
-runs it again. A file that is byte for byte what the interrupted checkout wrote is taken
-back even if the user wrote it; it can be checked out again from that blob. The check
-before and after hashing relies on git's stat data, and for a file written in the same
-instant as the index ("racily clean") on its content after clean conversion: an edit in
-that window of milliseconds that keeps size and modification time, or that cleans to the
-same blob, would be recorded as the run's. Recording the raw hashes costs two `git diff`s,
-a `hash-object`, and a rewrite of the record per forced run whose target adds files. After an
+error says so, along with every other checkout the operation changed before it. After an
+interrupted run, every new file the checkout converted (eol, `ident`, a smudge filter,
+`working-tree-encoding`) needs the user to move it before a forced run can finish, edited
+or not; so does one a clean filter would rewrite even though its bytes are the blob. A file
+whose bytes are the blob is taken back even if the user wrote it; nothing is lost, since
+the snapshot holds those bytes. Taking files back costs two `hash-object`s and an
+`update-index`. After an
 interrupted run, `refs/clutch/discarded` points at the later run's snapshot, which may hold
-half-updated files; the user's edits are in its reflog. Recovery takes back a file the user
-put at a recorded path after the crash only when it is identical to what the checkout would
-have written; it is then in the snapshot (and so recoverable) but may be removed if the new
-target drops the path. Any other file at such a path stops recovery until the user moves it. A tracked file edited after the crash is discarded with the rest (it
+half-updated files; the user's edits are in its reflog. Any other file at a recorded path
+stops recovery until the user moves it. A tracked file edited after the crash is discarded with the rest (it
 is in the snapshot). With `core.symlinks=false` a symlink is checked out as a plain file,
 which recovery doesn't take back (the kind differs), so that plugin stays held back until
 the file is removed. A record written before this change has no `new` lines, so its

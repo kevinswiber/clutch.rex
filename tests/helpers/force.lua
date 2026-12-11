@@ -134,9 +134,9 @@ function M.new(T)
     T.assert_true(kept, "edit kept in " .. Git.DISCARDED_REF)
   end
 
-  --- A forced update after a run killed during its checkout: it fails with nothing changed and
-  --- names `rels` (a path or a list: files written then, with no raw hash recorded), which stay
-  --- as they are; the plugin stays held back. Then the user moves them out of the plugin.
+  --- A forced update after an interrupted one whose files at `rels` (a path or a list) aren't the
+  --- recorded blobs (converted, edited, half written): it fails with nothing changed and names
+  --- them, they stay as they are, and the plugin stays held back. Then the user moves them out.
   function F.assert_left(dir, name, rels)
     rels = type(rels) == "table" and rels or { rels }
     local content = {}
@@ -166,9 +166,7 @@ function M.new(T)
   --- file, and interrupt a forced update to that commit after its checkout (`interrupt(dir)`,
   --- `F.interrupted_update` by default). The failed run must report a change, so the background
   --- run reloads. `written(dir)` checks the files the checkout wrote. With `move_on(repo)`,
-  --- upstream then commits again. With `left` (paths, see `F.assert_left`), the run wrote that file without a raw
-  --- hash (killed during its checkout), so the user moves it first (`F.assert_left`). Then the
-  --- plugin must recover to upstream's latest commit.
+  --- upstream then commits again. Then the plugin must recover to upstream's latest commit.
   --- `ignorecase` sets the checkout's `core.ignorecase` (git's checks differ with it).
   function F.crash_case(name, opts)
     local repo, dir, file = F.installed(name, opts.extra)
@@ -184,10 +182,6 @@ function M.new(T)
     opts.written(dir)
     if opts.move_on then
       target = opts.move_on(repo)
-    end
-    if opts.left then
-      -- Files the run wrote without recording their raw hashes are left to the user.
-      F.assert_left(dir, name, opts.left)
     end
     F.assert_recovers(dir, before, target, name)
     return dir

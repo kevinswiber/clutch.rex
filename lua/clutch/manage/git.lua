@@ -72,19 +72,6 @@ end
 ---@return table? result
 ---@return string? err
 function M.exec(args, opts)
-  -- Git commands change checkouts: stop here if this operation has lost the lock.
-  Oplock.ensure()
-  return M.exec_unfenced(args, opts)
-end
-
---- `M.exec` without the operation-lock fence, for read-only commands that must still run after
---- the lock is lost (a forced discard recording what its checkout already wrote, under its own
---- index lock). Never for a command that changes a checkout.
----@param args string[]
----@param opts? {cwd?: string, timeout?: number, env?: table}
----@return table? result
----@return string? err
-function M.exec_unfenced(args, opts)
   opts = opts or {}
   local argv = { M.bin() }
   for i = 1, #GIT_SAFE_FLAGS do
@@ -94,6 +81,8 @@ function M.exec_unfenced(args, opts)
     argv[#argv + 1] = args[i]
   end
   local env = Util.tbl_deep_extend("force", GIT_ENV, opts.env or {})
+  -- Git commands change checkouts: stop here if this operation has lost the lock.
+  Oplock.ensure()
   return Process.exec(argv, {
     cwd = opts.cwd,
     timeout = opts.timeout or Config.options.git.timeout or 120,
@@ -652,14 +641,12 @@ end
 --- update or restore may change its checkout.
 ---
 --- One line per fact: `target <commit>` for each commit a run set out to put the files at,
---- `saved <commit>` for each snapshot of the user's changes, and `new <mode> <blob> <hex path>
---- [<raw>]` for each path a run's checkout could create: one the target adds where, before that
---- checkout, nothing untracked or ignored was at or below the path. `<raw>` is the hash of the
---- exact bytes the checkout wrote there (`hash-object --no-filters` of the file itself, taken
---- after the checkout while the run's index still says the file is unmodified); the record is
---- first written without it, before the checkout, and rewritten with it before the index is
---- published. Only those paths, and only while they hold exactly those bytes (a symlink: that
---- blob), may a later forced run take back (see `discard_changes`).
+--- `saved <commit>` for each snapshot of the user's changes, and `new <mode> <blob> <hex path>`
+--- for each path a run's checkout could create: one the target adds where, before that
+--- checkout, nothing untracked or ignored was at or below the path. Written once per run,
+--- before its checkout. Only those paths, and only while their raw bytes are that blob (a
+--- symlink: its target), may a later forced run take back (see `discard_changes`). Records
+--- written by ea57b19 add a raw hash to `new` lines; it is ignored.
 --- The record lives only in a `.git` directory: a checkout whose `.git` is a `gitdir:` file
 --- has none, since a forced discard refuses it.
 M.DISCARD_RECORD = "clutch-discard-record"
@@ -800,7 +787,7 @@ end
 ---@field raw string
 ---@field targets string[]
 ---@field saved string[]
----@field new {mode: string, blob: string, path: string, raw?: string}[]
+---@field new {mode: string, blob: string, path: string}[]
 
 --- The unfinished forced discard in `dir`, or nil when there is none. Only complete lines count,
 --- so a record cut short can only list fewer paths to take back. A record that is there but
@@ -830,10 +817,10 @@ local function read_record(dir)
     elseif kind == "saved" then
       rec.saved[#rec.saved + 1] = sha
     else
+      -- A trailing raw hash (records written by ea57b19) is no longer used: ignored.
       local mode, blob, path, rest = line:match("^new (%d+) (%x+) (%x+)(.*)$")
-      local raw = rest and rest:match("^ (%x+)$")
-      if mode and #path % 2 == 0 and (rest == "" or raw) then
-        rec.new[#rec.new + 1] = { mode = mode, blob = blob, path = from_hex(path), raw = raw }
+      if mode and #path % 2 == 0 and (rest == "" or rest:match("^ %x+$")) then
+        rec.new[#rec.new + 1] = { mode = mode, blob = blob, path = from_hex(path) }
       end
     end
   end
@@ -898,7 +885,7 @@ end
 local function lock_index(gitdir, private, token)
   local lock = Util.join(gitdir, "index.lock")
   local claim = Util.join(private, "index.claim")
-  local ok, err = Fs.write_file(claim, lock_claim(token))
+  local ok, err = Fs.write_in_dir(claim, lock_claim(token))
   if not ok then
     return false, "Can't discard local changes: " .. tostring(err)
   end
@@ -952,12 +939,14 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
   local function fs_fail(e)
     return false, "Can't discard local changes: " .. tostring(e)
   end
-  local ok, err = Fs.mkdir_p(private)
+  -- Nothing under `.git` is written with its parent directories created: if another process
+  -- removed the checkout, every write fails and nothing is recreated.
+  local ok, err = Fs.mkdir(private)
   if not ok then
     return fs_fail(err)
   end
   for _, item in ipairs({ { "commondir", "..\n" }, { "HEAD", head .. "\n" } }) do
-    ok, err = Fs.write_file(Util.join(private, item[1]), item[2])
+    ok, err = Fs.write_in_dir(Util.join(private, item[1]), item[2])
     if not ok then
       return fs_fail(err)
     end
@@ -983,7 +972,7 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
     return false, "Can't discard local changes: can't read the index (nothing changed): " .. tostring(ierr)
   end
   if index then
-    ok, err = Fs.write_file(private_index, index)
+    ok, err = Fs.write_in_dir(private_index, index)
     if not ok then
       return fs_fail(err)
     end
@@ -1040,26 +1029,19 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
   end
 
   --- The raw hashes of `files` (`hash-object --no-filters`: the bytes as they are, with no
-  --- conversion), in order. `exec` replaces `M.exec` (see `written_raw`).
-  local function raw_hashes(files, exec)
+  --- conversion), in order. With `write`, the objects are written too (`-w`).
+  local function raw_hashes(files, write)
     local hashes = {}
     for first = 1, #files, PATH_BATCH do
       local args = { "hash-object", "--no-filters", "--" }
+      if write then
+        table.insert(args, 2, "-w")
+      end
       local last = math.min(first + PATH_BATCH - 1, #files)
       for i = first, last do
         args[#args + 1] = files[i]
       end
-      local out, herr
-      if exec then
-        local res, rerr = exec(args, { cwd = dir, env = env })
-        if res and res.ok then
-          out = res.stdout
-        else
-          herr = exec_error(res, rerr, "git hash-object")
-        end
-      else
-        out, herr = run(args)
-      end
+      local out, herr = run(args)
       if not out then
         return nil, herr
       end
@@ -1075,15 +1057,18 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
   end
 
   --- Take back what an unfinished run's checkout created: each recorded path (see
-  --- `M.DISCARD_RECORD`) that is untracked here and holds exactly what that checkout wrote is
-  --- tracked again, so it goes into the snapshot and git may replace or remove it. "Exactly"
-  --- means evidence of the bytes it wrote: for a symlink, the recorded blob (its target, which
-  --- no conversion touches); for a file, the raw hash recorded from the file right after that
-  --- checkout wrote it, which must equal the raw hash of the file now. Nothing is
-  --- rendered again here: with conversion settings changed since (`ident`, eol, `filter=`,
-  --- `working-tree-encoding`), a new rendering could match an edit the user made. A recorded
-  --- path holding anything else, or a file recorded without a raw hash, may be the run's file
-  --- edited since, which only the user can tell: the run fails, naming it, with nothing changed.
+  --- `M.DISCARD_RECORD`) that is untracked here and holds exactly the recorded blob is tracked
+  --- again, so it goes into the snapshot and git may replace or remove it. "Exactly" means the
+  --- bytes are the blob itself, the only evidence of a checkout's output that doesn't depend
+  --- on when or how it was rendered: for a symlink, its target hashes to the blob; for a file,
+  --- its raw bytes (`hash-object --no-filters`) do. Then nothing can be lost, since git already
+  --- has those exact bytes. A file the checkout converted (eol, `ident`, a smudge filter,
+  --- `working-tree-encoding`) never matches, nor does a half-written one or one edited since:
+  --- which is the run's and which the user's only the user can tell, so the run fails, naming
+  --- it, with nothing changed. The executable bit is not content and isn't compared; the entry
+  --- gets the recorded mode. A file enters the index with no conversion: its object is written
+  --- from the raw bytes (`hash-object -w --no-filters`, which must give the blob again) and
+  --- staged by id (`update-index --cacheinfo`), so no clean filter runs on it.
   --- Returns the set of paths taken back.
   local function take_back(entries)
     local taken = {}
@@ -1122,7 +1107,7 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
     if not staged then
       return nil, serr
     end
-    local own, files = {}, {}
+    local own, files, own_files = {}, {}, {}
     for _, item in ipairs(staged) do
       local mode, blob, path = item:match("^(%d+) (%x+) %d+\t(.*)$")
       if mode == "120000" then
@@ -1143,9 +1128,9 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
       end
       for i, path in ipairs(files) do
         for _, e in ipairs(want[path]) do
-          if e.mode ~= "120000" and e.raw and e.raw == hashes[i] and not taken[path] then
+          if e.mode ~= "120000" and e.blob == hashes[i] and not taken[path] then
             taken[path] = true
-            own[#own + 1] = path
+            own_files[#own_files + 1] = e
           end
         end
       end
@@ -1165,85 +1150,40 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
           #unproven == 1 and "it" or "them"
         )
     end
-    if #own == 0 then
-      return taken, nil
+    if #own > 0 then
+      -- A symlink's target goes in as it is: no conversion applies to it.
+      local ok2, aerr = batched({ "update-index", "--add", "--" }, own)
+      if not ok2 then
+        return nil, aerr
+      end
     end
-    local ok2, aerr = batched({ "update-index", "--add", "--" }, own)
-    if not ok2 then
-      return nil, aerr
+    if #own_files > 0 then
+      local fpaths = {}
+      for i, e in ipairs(own_files) do
+        fpaths[i] = e.path
+      end
+      local written, werr = raw_hashes(fpaths, true)
+      if not written then
+        return nil, werr
+      end
+      local args = { "update-index", "--add" }
+      for i, e in ipairs(own_files) do
+        if written[i] ~= e.blob then
+          return nil,
+            ("Can't finish the unfinished forced update in %s: %s changed while it was being taken back; retry (nothing changed)"):format(
+              dir,
+              e.path
+            )
+        end
+        args[#args + 1] = "--cacheinfo"
+        args[#args + 1] = e.mode .. "," .. e.blob .. "," .. e.path
+      end
+      local ok3, uerr = run(args)
+      if not ok3 then
+        return nil, uerr
+      end
     end
     return taken, nil
-  end
-
-  --- The raw hashes of what this run's checkout wrote at each fresh file path, keyed by path:
-  --- the evidence `take_back` compares against later. Taken from the working tree right after
-  --- the checkout, so they are of the bytes that are there, whatever attributes, filters, and
-  --- config made them. A path is hashed only while the private index says it is unmodified
-  --- (`git diff` against it, before and after hashing: a file changed in between, or replaced
-  --- by something else, is left out). These git commands only read, so they run without the
-  --- operation-lock fence: a run that lost the lock after its checkout still records what it
-  --- wrote (the index lock, still this run's claim, keeps other runs out). Symlinks need none (their blob is the evidence). Whatever
-  --- can't be shown gets no hash, so recovery leaves it to the user.
-  local function written_raw(entries)
-    local raw, files = {}, {}
-    for _, e in ipairs(entries) do
-      if e.mode ~= "120000" then
-        files[#files + 1] = e.path
-      end
-    end
-    if #files == 0 then
-      return raw
-    end
-    local function modified()
-      local set = {}
-      for first = 1, #files, PATH_BATCH do
-        -- Porcelain `diff`, not `diff-files`: a file written in the same instant as the index
-        -- is "racily clean" there (its stat data is not trusted), and `diff` then compares its
-        -- content instead of calling it modified.
-        local args = {
-          "--literal-pathspecs",
-          "diff",
-          "--name-only",
-          "-z",
-          "--no-ext-diff",
-          "--no-textconv",
-          "--no-renames",
-          "--",
-        }
-        for i = first, math.min(first + PATH_BATCH - 1, #files) do
-          args[#args + 1] = files[i]
-        end
-        local res = M.exec_unfenced(args, { cwd = dir, timeout = 30, env = env })
-        if not res or not res.ok then
-          return nil
-        end
-        for _, p in ipairs(split_z(res.stdout)) do
-          set[p] = true
-        end
-      end
-      return set
-    end
-    local before = modified()
-    if not before then
-      return raw
-    end
-    local clean = {}
-    for _, p in ipairs(files) do
-      if not before[p] then
-        clean[#clean + 1] = p
-      end
-    end
-    local hashes = #clean > 0 and raw_hashes(clean, M.exec_unfenced) or nil
-    local after = hashes and modified()
-    if not after then
-      return raw
-    end
-    for i, p in ipairs(clean) do
-      if not after[p] then
-        raw[p] = hashes[i]
-      end
-    end
-    return raw
   end
 
   -- What was staged, kept as the second parent of the saved commit (as `git stash` does), so a
@@ -1329,7 +1269,7 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
   if not saved then
     return false, err
   end
-  ok, err = Fs.write_file(Util.join(private, "HEAD"), saved .. "\n")
+  ok, err = Fs.write_in_dir(Util.join(private, "HEAD"), saved .. "\n")
   if not ok then
     return fs_fail(err)
   end
@@ -1397,28 +1337,17 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
     line("saved " .. s)
   end
   line("saved " .. saved)
-  -- The `new` lines: an earlier run's as recorded, this run's with a raw hash once it is known.
-  local function record(evidence)
-    local all, all_seen = {}, {}
-    for _, l in ipairs(lines) do
-      all[#all + 1] = l
+  for _, list in ipairs({ pending and pending.new or {}, fresh }) do
+    for _, e in ipairs(list) do
+      line(("new %s %s %s"):format(e.mode, e.blob, to_hex(e.path)))
     end
-    for _, list in ipairs({ pending and pending.new or {}, fresh }) do
-      for _, e in ipairs(list) do
-        local raw = list == fresh and evidence[e.path] or e.raw
-        local l = ("new %s %s %s"):format(e.mode, e.blob, to_hex(e.path)) .. (raw and (" " .. raw) or "")
-        if not all_seen[l] then
-          all_seen[l] = true
-          all[#all + 1] = l
-        end
-      end
-    end
-    return table.concat(all, "\n") .. "\n"
   end
-  -- From the record on, files may have changed: an error raised after this says so. This run's
-  -- paths have no raw hash yet: a run killed during the checkout leaves them to the user.
+  -- From the record on, files may have changed: an error raised after this says so. Written
+  -- into `.git` as it is (no directory created), so a checkout another process removed in the
+  -- meantime stays removed.
+  Oplock.ensure()
   st.changing = true
-  ok, err = Fs.write_file(discard_record(dir), record({}))
+  ok, err = Fs.write_in_dir(discard_record(dir), table.concat(lines, "\n") .. "\n")
   if not ok then
     return fs_fail(err)
   end
@@ -1445,8 +1374,9 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
     end
     -- Nothing changed: put the record back as it was.
     local rok, rerr2
+    Oplock.ensure()
     if pending then
-      rok, rerr2 = Fs.write_file(discard_record(dir), pending.raw)
+      rok, rerr2 = Fs.write_in_dir(discard_record(dir), pending.raw)
     else
       rok, rerr2 = M.finish_discard(dir)
     end
@@ -1455,11 +1385,6 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
     end
     return false, "Local files are in the way (nothing changed; move them and retry): " .. tostring(err)
   end
-  -- Evidence of what the checkout wrote, hashed from the files themselves, goes into the record
-  -- before the index is published, so an interrupted publication can be finished automatically.
-  -- A record that can't be rewritten keeps the one written above, which only leaves more to the
-  -- user if this run is interrupted.
-  Fs.write_file(discard_record(dir), record(written_raw(fresh)))
   -- Publish the new index while the lock still holds this run's claim. Git publishes its own
   -- through the lock file (it holds the new index); here the claim stays in `index.lock` and the
   -- new index is renamed straight onto `index`, which is just as atomic for a reader, and no
@@ -1513,8 +1438,10 @@ end
 --- may have changed is a `M.partial_error`. `M.DISCARD_RECORD` is written before the files
 --- change and stays when anything after that fails, holding the plugin back. The next forced
 --- run finishes the job: it takes back only paths a recorded checkout could have created from
---- nothing, and only when they hold exactly the bytes that checkout wrote, so git can replace
---- them; a recorded path holding anything else stops it with nothing changed, naming the path.
+--- nothing, and only when their raw bytes are the recorded blob, so git can replace them and
+--- nothing is lost; a recorded path holding anything else (a file the checkout converted, too)
+--- stops it with nothing changed, naming the path. Nothing it writes under `.git` creates a
+--- missing directory, so a run whose checkout was removed meanwhile recreates nothing.
 --- A checkout git refuses changes nothing, and then the record is put back as it was.
 ---
 --- With `keep_record`, the record stays after success too: the caller's checkout moves HEAD
@@ -1622,7 +1549,7 @@ local function write_mark(mark)
   if Fs.present(mark) then
     return true, nil
   end
-  local ok, err = Fs.write_file(mark, "HEAD may have moved; submodules not set up yet\n")
+  local ok, err = Fs.write_in_dir(mark, "HEAD may have moved; submodules not set up yet\n")
   if not ok then
     return false, "Could not write " .. mark .. " (nothing changed): " .. tostring(err)
   end

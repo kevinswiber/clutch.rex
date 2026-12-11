@@ -1,8 +1,7 @@
--- The evidence recovery takes a file back on: the raw hash of the bytes the interrupted run's
--- checkout wrote, hashed from the file after the checkout and recorded before the index is
--- published. A file that now renders the same under changed conversion settings (a smudge
--- filter, line endings) is not enough; an interrupted publication, after the hashes were
--- recorded, is still finished automatically. (tests/force_written_spec.lua: runs without hashes.)
+-- What a take-back can't lose. An edit made right after the checkout wrote a file, which the
+-- clean filter maps to the same blob as the checkout's output, is never taken back: its bytes
+-- aren't the blob. And a file taken back goes into the snapshot as its exact bytes, with no clean
+-- filter run on it, even where that filter would map those bytes to something else.
 --
 --   tests/run.sh rex tests/force_evidence_spec.lua
 --   luajit tests/force_evidence_spec.lua
@@ -24,38 +23,64 @@ local E = require("helpers.evidence").new(T, F)
 
 io.stderr:write("Running clutch.rex force evidence tests in " .. _VERSION .. "...\n")
 
-for _, kind in ipairs({ "smudge", "eol" }) do
-  local case = E.cases[kind]
-
-  T.test("recovery leaves an edit that renders as the recorded file after a " .. kind .. " change", function()
-    local name = "ev" .. kind
-    local repo, dir, path, before = E.interrupted(name, case, F.interrupted_update)
-    Fs.write_file(path, case.edit)
-    E.configure(dir, case.after)
-    local target = repo.commit("b.txt", nil)
-    local res = clutch.update({ force = true })
-    T.assert_eq(#res.failed, 1, Util.inspect(res))
-    local err = res.failed[1].error
-    T.assert_true(err:find("b.txt", 1, true) and err:find("nothing changed", 1, true), err)
-    T.assert_eq(Fs.read_file(path), case.edit, "the edit is still there")
-    T.assert_eq(Git.incomplete_reason(Config.plugins[name]), Git.DISCARD_INCOMPLETE, "held back")
-    T.assert_eq(Git.head_commit(dir), before)
-    F.assert_cleaned_up(dir)
-    os.remove(path)
-    res = clutch.update({ force = true })
-    T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
-    T.assert_eq(Git.head_commit(dir), target)
+T.test("an edit made right after the checkout wrote the file is left to the user", function()
+  local name = "en"
+  local path
+  local case = {
+    attributes = "*.txt filter=note\n",
+    config = {
+      { "filter.note.smudge", "sed s/@/Monday/" },
+      { "filter.note.clean", "sed -e s/Monday/@/ -e 's/local note/@/'" },
+    },
+    content = "Build: @\n",
+  }
+  local repo, dir, _, before = E.interrupted(name, case, function(d)
+    path = Util.join(d, "b.txt")
+    F.patched(Git, "exec", function(exec)
+      return function(args, opts)
+        local res, err = exec(args, opts)
+        if args[1] == "checkout" and opts and opts.env and opts.env.GIT_DIR then
+          T.assert_eq(Fs.read_file(path), "Build: Monday\n", "the checkout wrote it")
+          Fs.write_file(path, "Build: local note\n")
+        end
+        return res, err
+      end
+    end, function()
+      F.interrupted_update(d)
+    end)
   end)
-end
+  T.assert_eq(Fs.read_file(path), "Build: local note\n")
+  repo.commit("b.txt", nil)
+  local res = clutch.update({ force = true })
+  T.assert_eq(#res.failed, 1, Util.inspect(res))
+  T.assert_true(res.failed[1].error:find("b.txt", 1, true), res.failed[1].error)
+  T.assert_eq(Fs.read_file(path), "Build: local note\n", "the edit is still there")
+  T.assert_eq(Git.incomplete_reason(Config.plugins[name]), Git.DISCARD_INCOMPLETE, "held back")
+  T.assert_eq(Git.head_commit(dir), before)
+end)
 
-for _, kind in ipairs({ "smudge", "eol" }) do
-  T.test("an interrupted publication with " .. kind .. " conversion is finished automatically", function()
-    local name = "ep" .. kind
-    local repo, dir, path, before = E.interrupted(name, E.cases[kind], F.interrupted_update)
-    local target = repo.commit("b.txt", nil)
-    F.assert_recovers(dir, before, target, name)
-    T.assert_true(not Fs.exists(path), "removed with the path upstream dropped")
-  end)
-end
+T.test("a file taken back enters the snapshot as its bytes, with no clean filter run", function()
+  local name = "es"
+  -- Only a clean filter: the checkout writes the blob's bytes, which the filter would change.
+  local case = {
+    attributes = "*.txt filter=strip\n",
+    config = { { "filter.strip.clean", "sed s/Monday/@/" } },
+    content = "Build: Monday\n",
+    written = function(s)
+      return s == "Build: Monday\n"
+    end,
+  }
+  local repo, dir, path = E.interrupted(name, case, F.interrupted_update)
+  local target = repo.commit("b.txt", nil)
+  local res = clutch.update({ force = true })
+  local discarded = E.blob_at(dir, Git.DISCARDED_REF, "b.txt")
+  T.assert_eq(discarded, "Build: Monday\n", "the snapshot holds the exact bytes")
+  -- Git compares the file through the clean filter, sees a change, and refuses to remove it:
+  -- the file stays and the plugin is held back until the user moves it.
+  T.assert_eq(#res.failed, 1, Util.inspect(res))
+  T.assert_eq(Fs.read_file(path), "Build: Monday\n", "the file is still there")
+  T.assert_eq(Git.incomplete_reason(Config.plugins[name]), Git.DISCARD_INCOMPLETE, "held back")
+  T.assert_true(Git.head_commit(dir) ~= target)
+end)
 
 T.finish()
