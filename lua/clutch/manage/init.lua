@@ -219,8 +219,9 @@ end
 ---@return boolean ok
 ---@return string? err
 local function run_build(plugin, commit)
-  if Git.submodules_incomplete(plugin) then
-    return false, "Not building: " .. Git.SUBMODULES_INCOMPLETE .. " (run Plugins: Update or Plugins: Restore)"
+  local incomplete = Git.incomplete_reason(plugin)
+  if incomplete then
+    return false, "Not building: " .. incomplete .. " (run Plugins: Update or Plugins: Restore)"
   end
   commit = commit or Git.head_commit(plugin.dir)
   local pok, perr = save_pending(plugin, commit)
@@ -1597,6 +1598,8 @@ function M.status()
       or nil
     local lock_entry = Lock.get(plugin)
     local needs_build, build_rec = Builds.needs_build(plugin, git_info and git_info.commit or nil)
+    -- Why the checkout isn't complete (see `Git.incomplete_reason`), or nil.
+    local incomplete = plugin._.installed and Git.incomplete_reason(plugin) or nil
     plugins[#plugins + 1] = {
       name = plugin.name,
       dir = plugin.dir,
@@ -1625,11 +1628,13 @@ function M.status()
       -- loading when the config last loaded.
       needs_build = needs_build,
       held_back = plugin._.held_back ~= nil,
-      -- The checkout's submodules aren't set up, or a forced discard didn't finish (see
-      -- `Git.incomplete_reason`).
-      submodules_incomplete = plugin._.installed and Git.incomplete_reason(plugin) == Git.SUBMODULES_INCOMPLETE
-        or nil,
-      discard_incomplete = plugin._.installed and Git.incomplete_reason(plugin) == Git.DISCARD_INCOMPLETE or nil,
+      -- The checkout's submodules aren't set up, a forced discard didn't finish, or an ordinary
+      -- checkout stopped partway. `incomplete` is the reason as text, whichever it is
+      -- (unreadable git metadata included), so no held-back plugin is listed without one.
+      submodules_incomplete = incomplete == Git.SUBMODULES_INCOMPLETE or nil,
+      discard_incomplete = incomplete == Git.DISCARD_INCOMPLETE or nil,
+      checkout_incomplete = incomplete == Git.CHECKOUT_INCOMPLETE or nil,
+      incomplete = incomplete or nil,
       build = plugin.build and build_rec and {
         commit = build_rec.commit and build_rec.commit:sub(1, 7) or nil,
         ok = build_rec.ok ~= false,

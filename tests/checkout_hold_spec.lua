@@ -94,13 +94,31 @@ for _, sub in ipairs({ true, false }) do
   local label = sub and "" or " (submodules = false)"
   T.test("an update that stopped after writing files is held back, then finishes" .. label, function()
     local name = sub and "pu" or "pf"
-    local _, dir, before, target, lock = stale_lock(name, { submodules = sub }, "refs/heads/main.lock")
+    local extra = { submodules = sub, build = sub and "true" or nil }
+    local _, dir, before, target, lock = stale_lock(name, extra, "refs/heads/main.lock")
     local res = clutch.update()
     T.assert_eq(#res.failed, 1, Util.inspect(res))
     T.assert_true(res.failed[1].error:find("stopped partway", 1, true), res.failed[1].error)
     T.assert_true(Script.changed("update", res), "reports a change: " .. Util.inspect(res))
     T.assert_eq(Fs.read_file(Util.join(dir, "lua", name, "new.lua")), "return 'new'\n", "git wrote the file")
     assert_partial(dir, name, before)
+    -- Status says why it is held back, and a build is refused with that reason.
+    local listed
+    for _, p in ipairs(clutch.status().plugins) do
+      if p.name == name then
+        listed = p
+      end
+    end
+    T.assert_eq(listed and listed.incomplete, Git.CHECKOUT_INCOMPLETE, Util.inspect(listed))
+    T.assert_true(listed.checkout_incomplete, "status flags the partial checkout")
+    local text = Script.format("status", clutch.status())
+    T.assert_true(text:find("checkout stopped partway", 1, true), text)
+    if sub then
+      local built = clutch.build({ plugins = name, force = true })
+      T.assert_eq(#built.failed, 1, Util.inspect(built))
+      T.assert_true(built.failed[1].error:find(Git.CHECKOUT_INCOMPLETE, 1, true), built.failed[1].error)
+      assert_partial(dir, name, before)
+    end
     -- Still locked: the next plain update fails again and changes nothing.
     res = clutch.update()
     T.assert_eq(#res.failed, 1, Util.inspect(res))
