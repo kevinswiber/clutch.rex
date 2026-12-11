@@ -1313,7 +1313,7 @@ end
 --- done (`Git.check_cleanup`), and leaves origin, its remote-tracking branches, tags,
 --- FETCH_HEAD, and the git config alone.
 ---@param opts? ClutchPluginSelection
----@return {updates: table[], up_to_date: string[], pinned: string[], failed: table[]}
+---@return {updates: table[], up_to_date: string[], pinned: string[], skipped: string[], failed: table[], needs_build: table[], self_skipped?: string}
 function M.check(opts)
   opts = opts or {}
   Spec.update_state()
@@ -1725,7 +1725,7 @@ end
 
 --- Verify integrity of all remote plugins against clutch-lock.json, URL policy, working tree, and optional signatures.
 ---@param opts? ClutchPluginSelection
----@return {ok: boolean, verified: table[], issues: table[]}
+---@return {ok: boolean, verified: table[], issues: table[], skipped: {name: string, reason: string}[]}
 function M.verify(opts)
   Spec.update_state()
   Lock.reset()

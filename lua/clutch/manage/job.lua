@@ -472,7 +472,7 @@ end
 ---@param cmd string
 ---@param args? table<string, any> script arguments (plugin, force, dry_run, reload, ...)
 ---@param opts? {at_load?: boolean}
----@return {started: boolean, cmd: string, log?: string, error?: string, busy?: string}
+---@return {started: boolean, cmd: string, id?: string, log?: string, error?: string, busy?: string}
 function M.start(cmd, args, opts)
   opts = opts or {}
   if not M.COMMANDS[cmd] then
