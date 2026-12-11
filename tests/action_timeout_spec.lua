@@ -1,5 +1,6 @@
 -- A Rex action that Rex stops at its 30-second limit while it holds the operation lock must not
--- poison the next acquisition in the same Lua state (review 4). Rex stops the action without
+-- poison the next acquisition in the same Lua state (review 4), nor the change reporting of the
+-- operations after it (review 9). Rex stops the action without
 -- unwinding its Lua stack, so `with_lock` never releases; the next action must take the lock
 -- anew instead of re-entering the dead hold.
 --
@@ -48,7 +49,7 @@ local function which(name)
 end
 
 --- The scratch server's config: clutch.rex set up under `base`, and two actions.
----   hold_long  holds the lock (through `with_lock`) for 40 seconds, past Rex's action limit.
+---   hold_long  a Clean that stalls inside the lock for 40 seconds, past Rex's action limit.
 ---   try_lock   takes the lock, checks it with `ensure()`, and reports what happened.
 local function write_config(base)
   local path = Util.join(base, "init.lua")
@@ -65,11 +66,16 @@ local function write_config(base)
       "  actions = { enabled = false }, install = { missing = false } })",
       "local Oplock = require('clutch.manage.oplock')",
       "local Process = require('clutch.core.process')",
+      -- An operation (a Clean, through `with_lock`) that stalls inside the lock for 40 seconds.
       "rex.action({ name = 'hold_long', title = 'hold_long', run = function()",
-      "  return Oplock.with_lock(function()",
+      "  local Builds = require('clutch.manage.builds')",
+      "  local adopt = Builds.adopt",
+      "  Builds.adopt = function()",
+      "    Builds.adopt = adopt",
       "    for _ = 1, 40 do Process.exec({ '/bin/sleep', '1' }, { timeout = 5 }) end",
-      "    return 'finished'",
-      "  end, function(err) return 'busy: ' .. err end)",
+      "  end",
+      "  require('clutch.manage').clean()",
+      "  return 'finished'",
       "end })",
       "rex.action({ name = 'try_lock', title = 'try_lock', run = function()",
       "  local ok, res = pcall(Oplock.with_lock, function()",
@@ -77,6 +83,30 @@ local function write_config(base)
       "    return 'acquired'",
       "  end, function(err) return 'busy: ' .. err end)",
       "  return ok and res or ('error: ' .. tostring(res))",
+      "end })",
+      -- A Clean that removes a fresh directory, then fails late (review 9): does the raised error
+      -- still report the removal?
+      ("local clean_root = %q"):format(Util.join(base, "data")),
+      "rex.action({ name = 'clean_late', title = 'clean_late', run = function()",
+      "  local Fs, Builds = require('clutch.core.fs'), require('clutch.manage.builds')",
+      "  local Git, Manage = require('clutch.manage.git'), require('clutch.manage')",
+      "  _G.__clean_n = (_G.__clean_n or 0) + 1",
+      "  local name = 'stray' .. _G.__clean_n",
+      "  local stray = clean_root .. '/' .. name",
+      "  Fs.write_file(stray .. '/f.txt', 'x\\n')",
+      "  local adopt = Builds.adopt",
+      "  Builds.adopt = function(...)",
+      "    if not Fs.exists(stray) then error('injected late failure', 0) end",
+      "    return adopt(...)",
+      "  end",
+      "  local ok, err = pcall(Manage.clean)",
+      "  Builds.adopt = adopt",
+      "  if ok then return 'no error' end",
+      "  if Fs.exists(stray) then return 'not removed: ' .. tostring(err) end",
+      "  for _, c in ipairs(Git.partially_changed(err) or {}) do",
+      "    if c.name == name and c.list == 'removed' then return 'reported' end",
+      "  end",
+      "  return 'unreported: ' .. tostring(err)",
       "end })",
       "",
     }, "\n")
@@ -147,6 +177,8 @@ else
 
     local ok, err = pcall(function()
       assert_eq((action("try_lock", 20)), "acquired", "the lock works before the timeout")
+      local c0, ct0 = action("clean_late", 20)
+      assert_eq(c0, "reported", "a late-failing Clean reports its removal before the timeout: " .. ct0)
       local t0 = os.time()
       local result, text = action("hold_long", 60)
       assert_eq(result, nil, "Rex stops hold_long at its time limit: " .. text)
@@ -157,6 +189,12 @@ else
       assert_eq(r1, "acquired", "the next action takes the lock: " .. t1)
       local r2, t2 = action("try_lock", 20)
       assert_eq(r2, "acquired", "and the one after: " .. t2)
+      -- The stopped action never unwound: two separate Cleans after it must not look nested
+      -- (formerly a module-wide depth counter stayed raised and their changes went unreported).
+      for i = 1, 2 do
+        local c, ct = action("clean_late", 20)
+        assert_eq(c, "reported", ("Clean %d after the timeout reports its removal: %s"):format(i, ct))
+      end
     end)
     Process.exec(cmd({ "--autostart=false", "api", "call", "server.stop" }), { timeout = 10 })
     if not ok then

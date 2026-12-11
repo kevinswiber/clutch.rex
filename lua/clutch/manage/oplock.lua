@@ -159,6 +159,10 @@ end
 ---@field identity string the line the helper wrote into the lock file
 ---@field depth integer re-entry depth
 ---@field frame? function the function `with_lock` runs its operation in; nil for a bare `acquire()`
+---@field changes table[] what operations under this hold changed that a config load reads (see
+--- `clutch.manage` `note_change`). Belongs to the acquisition: a nested operation re-enters the
+--- hold and adds to it, a new acquisition starts with an empty list, and a hold retired after Rex
+--- stopped its action takes its list with it (review 9).
 
 -- The lock this Lua state holds, if any. A hold taken by `with_lock` belongs to that call: code
 -- re-enters it only while that call's `frame` is on the stack. Rex can stop an action (after 30
@@ -358,7 +362,7 @@ local function acquire_hold(frame)
   local line, h, err = Process.hold(argv, 10)
   if line and h and line:match("^ok %d+$") then
     local pid = line:match("^ok (%d+)$")
-    current = { holder = h, identity = id .. " " .. pid, depth = 1, frame = frame }
+    current = { holder = h, identity = id .. " " .. pid, depth = 1, frame = frame, changes = {} }
     return current, nil
   end
   if h then
@@ -395,6 +399,18 @@ function M.ensure()
   error(lost_message(), 0)
 end
 
+--- The hold the running code belongs to (see `active`), or nil when it holds none or belongs to
+--- a retired hold. Tied to the call stack like re-entry is, never to a counter, so an operation
+--- Rex stopped without unwinding can't make a later one look nested.
+---@return ClutchOplockHold?
+function M.current()
+  local a = active()
+  if a == nil or a == RETIRED then
+    return nil
+  end
+  return a
+end
+
 --- Release one level of `hold`; the last one closes its helper. Nothing if it was retired.
 ---@param hold ClutchOplockHold
 local function release_hold(hold)
@@ -422,20 +438,22 @@ local function pack(...)
   return { n = select("#", ...), ... }
 end
 
---- Run `fn` while holding the lock and return everything it returns. If the lock is busy,
---- returns `on_busy(err)` instead.
+--- Run `fn(hold)` while holding the lock and return everything it returns. If the lock is busy,
+--- returns `on_busy(err)` instead. `hold` is this acquisition (the outer one when re-entered):
+--- `hold.depth == 1` inside `fn` means this call took the lock.
 ---@generic T
----@param fn fun(): T
+---@param fn fun(hold: ClutchOplockHold): T
 ---@param on_busy fun(err: string): T
 ---@return T
 function M.with_lock(fn, on_busy)
   -- The hold belongs to this call: code re-enters it only while `frame` is on the stack. Not a
   -- tail call, so `frame` stays on the stack while `fn` runs.
+  local hold, err
   local function frame()
-    local res = pack(fn())
+    local res = pack(fn(hold))
     return res
   end
-  local hold, err = acquire_hold(frame)
+  hold, err = acquire_hold(frame)
   if not hold then
     return on_busy(err or "lock busy")
   end

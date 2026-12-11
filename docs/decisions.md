@@ -235,6 +235,13 @@ skipped, not failed again), as it already did for missing submodules. Sync's oth
 write into the checkout: Install skips installed plugins, Clean removes only unmanaged
 directories, and shell snapshots and loaders are written under the state and config directories.
 
+Review 9: `Lock.update` also returns the names whose entry its write changed. Under
+`strict_lockfile` a config load refuses a plugin whose HEAD doesn't match its pin, so a pin
+rewritten while HEAD stayed put (an Update repairing a stale but valid entry) changes what the
+next load admits; the operation notes it (`pinned`) and the run reloads (decision 19,
+invariant 4). Without `strict_lockfile` no load reads the lockfile, and a pin change alone
+doesn't reload.
+
 **Trade-offs:** Restore compares commits only, so it accepts the locked commit from a fork the
 lockfile didn't name. A malformed entry blocks installing its plugin with `lockfile_install` on
 until it is fixed or removed, rather than falling back to the remote tip. An installed plugin with
@@ -886,20 +893,59 @@ untracked), and a merge in progress.
    lost) after files may have changed raises an error object (`Git.partial_error`) that
    reads as the original message plus which checkout may have changed and carries the
    checkout and plugin name; `bin/clutch.lua` reports those plugins as changed and failed,
-   and reloads. An API caller gets the same error. A change the operation already knew about
-   survives a later error too. The rule: every point where an operation changes something
-   a reload must pick up notes it at once, before the next call that can fail or raise
-   (`Oplock.ensure` included): an install's move into place, a checkout that returned
-   moved or changed, a same-commit discard, the submodule mark removed, clutch.rex's own
-   swap as soon as the new checkout is in place (`Fs.swap_dir` calls back before the fence
-   that guards removing the backup, which `Me.recover` can finish), a checkout Clean
-   removed, and a build recorded as successful. One list belongs to the outermost public
-   operation: Sync's nested install, clean, update, and build add to it, and only the
-   outermost starts it empty and attaches it to an error raised anywhere in it (a lock lost,
-   a lockfile, `builds.json`, or shell snapshot write that fails). The lockfile, shell
-   snapshots, and loaders aren't noted on their own: a config reload doesn't read the
-   shell snapshots, and the lockfile changes only along with a checkout already noted (as
-   for a run that doesn't fail, which doesn't reload for a lockfile change alone).
+   and reloads. An API caller gets the same error.
+
+   **Change reporting (revised in review 9).** The rule: a run reloads when anything a config
+   load reads has changed on disk, whether the operation returned or raised, and whether or
+   not the step counts as a success. One mechanism serves it. Every write to such an input
+   calls `note_change` at once, before the next call that can fail, raise, or lose the lock
+   (`Oplock.ensure`, including the one inside `Git.exec`, and the `Builds` and `Lock` saves).
+   The notes live on the operation lock's acquisition (`hold.changes`, from
+   `Oplock.with_lock`/`Oplock.current()`), which is tied to `with_lock` being on the Lua
+   stack, as re-entry is. There are no counters: Sync's nested steps re-enter the outer
+   acquisition and add to its list, each new acquisition starts with an empty one, and an
+   operation Rex stopped at the action time limit (no Lua unwinding) takes its list with it
+   when the next acquisition retires its hold. The operation that took the lock hands the list
+   on in both exits: in its summary (`summary.changes`) when it returns, attached to the
+   error (`Git.partial_error`) when it raises; `Manage.changes()` returns the latest list.
+   `bin/clutch.lua` has one consumer for both: a noted change is enough to set `changed` and
+   reload; the summary lists still feed the status text. Kinds: `installed`, `updated`,
+   `restored`, `removed` (partial when a Clean failed partway), `built`, `held_back` (a pending
+   build record saved for a checkout in place), and `pinned` (a lockfile entry changed while
+   `strict_lockfile` is on).
+
+   What a config load reads, and who writes it (reader-side audit, review 9):
+   - **The plugin root's entries and each plugin directory** (`Spec` scan, `_.installed`):
+     promote (noted `installed`), Clean's `rm_rf` (`removed`, partial on failure),
+     clutch.rex's swap (`updated`) and `Me.recover`'s rename back (`updated`, via a callback
+     right after the rename). Not noted: `.staging-*`, `.old-clutch.rex-*`, `.lock*`, and
+     `.oplock` (names starting with `.` are never plugins), and `<name>.cloning` (not a plugin
+     name; Clean's list only).
+   - **Module files and `clutch.lua` in a checkout:** checkouts, forced discards, submodule
+     setup, all noted by the caller when `Git.checkout`/`discard_changes` return moved or
+     changed, or raised as `Git.partial_error` from inside them.
+   - **`Git.incomplete_reason`** (the discard record and the submodule mark in `.git`) and
+     **`Git.git_kind`/`head_commit`** (`.git/HEAD`, refs): written only inside
+     `Git.checkout`, `discard_changes`, `update_submodules` and `finish_discard`, covered as
+     above. A mark the checkout writes and removes again when it is refused leaves nothing to
+     note. Fetches and `sync_origin` change objects, remote refs, and the remote URL, which a
+     load doesn't read for admission (the strict check needs HEAD's own commit, already
+     present). `ensure_upstream` writes branch tracking, which a load doesn't read.
+   - **`builds.json`** (`Builds.hold_back`): `Builds.pending` for a checkout in place
+     (`held_back`, through `save_pending`), a successful `Builds.record` (`built`). Not
+     noted: a failed record (its pending record, already noted, holds the plugin back
+     either way), `adopt` (writes only a record that needs no build for the current commit
+     and build spec, which reads as no record does), `forget` (plugins removed or never put
+     in place, which a load doesn't check), and Install's pending record before its promote
+     (the promote is noted).
+   - **The lockfile** (`Lock.get`, only under `strict_lockfile`): `Lock.update` returns the
+     names whose entry it changed, and `update_lockfile` notes the configured remote ones as
+     `pinned` when `strict_lockfile` is on. A non-strict load doesn't read it, so a pin
+     change alone doesn't reload there.
+   - **Job guards** (`install.missing`, `build_needed`): they only stop a load from starting
+     the same background run again, and are read by whatever load comes next. Shell
+     approvals, snapshots, and loaders are read by shells and the Shell Hooks picker, not by
+     a config load.
 5. **The index lock is ours alone.** `.git/index.lock` is created exclusively (`ln` of a file
    holding a per-run token) before the index is copied, and holds that token until cleanup
    removes it. The new index is not published through the lock as git does (renaming the
@@ -1054,7 +1100,16 @@ is in the snapshot). With `core.symlinks=false` a symlink is checked out as a pl
 which recovery doesn't take back (the kind differs), so that plugin stays held back until
 the file is removed. A record written before this change has no `new` lines, so its
 recovery takes nothing back and reports the files in the way. A plugin held back by an
-unfinished discard stays held back until a run with `force=true`.
+unfinished discard stays held back until a run with `force=true`. Change reporting errs
+toward reloading: a noted change reloads even when the summary shows nothing changed (a
+Clean that failed before removing anything is noted as partly removed), and a strict
+config reloads for a pin rewritten to the same admission result. The audit covers
+`lua/clutch/manage/`; a new writer of something a load reads must note it, or say why a
+reload can't observe it. A submodule mark that `Git.checkout` fails to remove after a refused
+checkout (an `os.remove` that fails) is not noted, and holds the plugin back at the next
+load that happens anyway. Rex's own GopherLua can't yield across `pcall`, so the quick test
+of an abandoned operation runs under LuaJIT and Lua 5.4; under Rex it is covered by
+`tests/action_timeout_spec.lua`'s real action timeout.
 
 **Revisit if:** Users lose work to this, e.g. want edits stashed instead of discarded, or git
 grows a way to discard tracked changes that refuses to touch untracked files.
@@ -1728,6 +1783,12 @@ LuaJIT, and Lua 5.4.
   process exits), and a signalled child's identity rests on the parent not having reaped it.
   If the wrapper itself is killed, the helper still reads end of file and exits; the FIFOs'
   directory is then left in `TMPDIR`.
+
+Review 9: each acquisition also carries the list of changes its operations noted
+(`hold.changes`, decision 19 invariant 4). `with_lock` passes the hold to its callback, and
+`Oplock.current()` returns the hold the running code belongs to, found on the stack like
+re-entry is, so a stopped action's hold and its list are retired together and the next
+acquisition starts fresh, with no depth counter outside the hold.
 
 **Revisit if:** a supported platform has none of `flock`, `lockf`, and `perl`, or Rex's Lua gains
 a file-locking call.

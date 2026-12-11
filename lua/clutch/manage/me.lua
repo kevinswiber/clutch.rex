@@ -156,8 +156,9 @@ end
 --- is removed. (If the live checkout exists, e.g. because the bootstrap cloned clutch.rex again
 --- in that gap, all of them are removed.) Call only while holding the operation lock.
 ---@param entries? table[] `Fs.list_dir(root)`, if the caller already has it
+---@param on_recovered? fun(live: string) called right after the rename back, to note the change
 ---@return string? recovered the directory that was renamed back, if any
-function M.recover(entries)
+function M.recover(entries, on_recovered)
   local root = Config.options.root
   local olds = {}
   for _, entry in ipairs(entries or Fs.list_dir(root)) do
@@ -182,6 +183,10 @@ function M.recover(entries)
     local ok, err = os.rename(olds[1].path, live)
     if ok then
       recovered = live
+      if on_recovered then
+        -- Before the next fence: clutch.rex's files changed under the running config.
+        on_recovered(live)
+      end
       table.remove(olds, 1)
       Util.log("warn", "Restored " .. live .. " after an interrupted clutch.rex update")
     else

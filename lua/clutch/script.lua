@@ -432,6 +432,24 @@ function M.format(cmd, res)
   else
     formatters[cmd](lines, res)
   end
+  -- Noted changes no summary list shows (see `clutch.manage` `note_change`).
+  local seen, built = {}, {}
+  for _, c in ipairs(type(res.changes) == "table" and res.changes or {}) do
+    if c.list == "built" then
+      built[c.name] = true
+    end
+  end
+  for _, c in ipairs(type(res.changes) == "table" and res.changes or {}) do
+    local key = tostring(c.list) .. "\0" .. tostring(c.name)
+    if not seen[key] then
+      seen[key] = true
+      if c.list == "held_back" and not built[c.name] then
+        add(lines, "held back", tostring(c.name) .. " (its build hasn't finished; run Plugins: Build)")
+      elseif c.list == "pinned" then
+        add(lines, "pinned", tostring(c.name) .. " (lockfile entry changed; strict_lockfile reads it)")
+      end
+    end
+  end
   if #lines == 0 then
     lines[1] = "  nothing to do"
   end
@@ -493,6 +511,35 @@ end
 
 local main
 
+--- Put the raised change `c` into the summary list of `res` that shows it (see `raised_result`).
+local function add_raised(res, cmd, steps, c)
+  local name = c.name
+  for pname, plugin in pairs(Config.plugins) do
+    if not name and plugin.dir == c.dir then
+      name = pname
+    end
+  end
+  name = name or Util.basename(c.dir)
+  local list = c.list or (cmd == "restore" and "restored" or "updated")
+  local entry
+  if list == "removed" or list == "built" then
+    entry = name
+  elseif list == "installed" then
+    entry = { name = name, commit = "?" }
+  else
+    entry = { name = name, from = "?", to = "?", discard_incomplete = c.partial or nil }
+  end
+  local into = res
+  if cmd == "sync" then
+    into = res[steps[list] or "update"]
+    if not steps[list] then
+      list = "updated"
+    end
+  end
+  into[list] = into[list] or {}
+  into[list][#into[list] + 1] = entry
+end
+
 --- The result of an operation that raised `err` after it changed checkouts (see
 --- `Git.partial_error`): a summary for `cmd` that fails, and reports those changes, so the run
 --- records them and reloads (which holds a half-changed plugin back).
@@ -506,32 +553,13 @@ local function raised_result(cmd, err)
   local steps = { installed = "install", removed = "clean", built = "build" }
   local res = cmd == "sync" and { install = { failed = failed }, clean = {}, update = {}, build = {} }
     or { failed = failed }
+  -- Every noted change, also those no summary list holds ("held_back", "pinned"): `M.format`
+  -- shows those, and `main` reloads for any of them.
+  res.changes = changes
   for _, c in ipairs(changes) do
-    local name = c.name
-    for pname, plugin in pairs(Config.plugins) do
-      if not name and plugin.dir == c.dir then
-        name = pname
-      end
+    if c.list ~= "held_back" and c.list ~= "pinned" then
+      add_raised(res, cmd, steps, c)
     end
-    name = name or Util.basename(c.dir)
-    local list = c.list or (cmd == "restore" and "restored" or "updated")
-    local entry
-    if list == "removed" or list == "built" then
-      entry = name
-    elseif list == "installed" then
-      entry = { name = name, commit = "?" }
-    else
-      entry = { name = name, from = "?", to = "?", discard_incomplete = c.partial or nil }
-    end
-    local into = res
-    if cmd == "sync" then
-      into = res[steps[list] or "update"]
-      if not steps[list] then
-        list = "updated"
-      end
-    end
-    into[list] = into[list] or {}
-    into[list][#into[list] + 1] = entry
   end
   return res
 end
@@ -616,7 +644,11 @@ main = function(args, opts)
     res = raised_result(cmd, res)
   end
 
-  local changed = M.changed(cmd, res)
+  -- The rule (decision 19, invariant 4): reload when anything a config load reads changed,
+  -- whether the operation returned or raised, failed or not. A noted change (`res.changes`, from
+  -- the summary or the raised error) is enough; the summary's lists decide the rest.
+  local noted = type(res) == "table" and type(res.changes) == "table" and #res.changes or 0
+  local changed = M.changed(cmd, res) or noted > 0
   local failed = (not rok) or M.failed(cmd, res)
   local will_reload = changed and args.reload ~= false
   if INSTALLS[cmd] then

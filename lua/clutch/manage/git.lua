@@ -704,9 +704,13 @@ function M.partial_error(err, dir, name, opts)
   if not entry then
     entry = { dir = dir, partial = false }
     e.changes[#e.changes + 1] = entry
-    e.message = e.message .. (" (%s changed before the error"):format(name or dir)
-      .. (partial and "; its files may be half changed, so it is held back until a forced update or restore finishes)" or ")")
-  elseif partial and not entry.partial then
+    if opts.list == "removed" then
+      e.message = e.message .. (" (%s was %sremoved before the error)"):format(name or dir, partial and "partly " or "")
+    else
+      e.message = e.message .. (" (%s changed before the error"):format(name or dir)
+        .. (partial and "; its files may be half changed, so it is held back until a forced update or restore finishes)" or ")")
+    end
+  elseif partial and not entry.partial and opts.list ~= "removed" then
     e.message = e.message .. (" (%s may be half changed; it is held back until a forced update or restore finishes)"):format(name or dir)
   end
   entry.partial = entry.partial or partial
