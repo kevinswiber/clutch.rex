@@ -1940,3 +1940,44 @@ acquisition starts fresh, with no depth counter outside the hold.
 **Revisit if:** a supported platform has none of `flock`, `lockf`, and `perl`, or Rex's Lua gains
 a file-locking call.
 
+## 26. Git writes plugin files byte for byte (`core.autocrlf=false`)
+
+**Status:** Active (2026-12-11)
+
+**Goal:** A commit of a plugin is the same bytes in every checkout, on every operating system and
+under every user's git configuration.
+
+**What we measured:**
+- Git for Windows 2.55.0 has `core.autocrlf=true` in its system config, the installer's default.
+  On Windows 11 the plugin checkouts clutch.rex made had CRLF line endings, and the tests that
+  compare a checked-out file with what was committed failed until the flag was added.
+- On macOS with git 2.54.0 and `core.autocrlf=true` in a checkout's own config, an update wrote
+  a changed file and a new file with CRLF. With the flag it writes both as committed
+  (`tests/line_endings_spec.lua`).
+- With the flag, a file that the plugin's own `.gitattributes` marks `text eol=crlf` is still
+  checked out with CRLF.
+- A checkout whose files git wrote under `core.autocrlf=true` has uncommitted changes as soon as
+  the flag is passed: `git status` lists every converted file. clutch.rex reports it as dirty,
+  says it is up to date while its commit is current, fails an update that has to move it
+  ("Working tree has uncommitted changes"), and rewrites it as committed on an update with
+  `force=true`.
+
+**Options considered:**
+- Leave line endings to the user's git configuration. Rejected: a shell hook is approved by the
+  SHA-256 of its bytes, so one commit of a hook would have two hashes; a shell reads the CR of a
+  CRLF line as part of the command; and files that differ between machines for the same commit
+  make problems hard to reproduce.
+- Write `core.autocrlf=false` into each checkout's config when cloning (`git clone -c`).
+  Rejected: checkouts that already exist don't have it, and anything that edits the checkout's
+  config undoes it. A command-line flag overrides both.
+- **Pass `-c core.autocrlf=false` with every git command, next to the hardening flags.**
+
+**Decision:** As in the last option.
+
+**Trade-offs:** A checkout whose files git wrote with CRLF under `core.autocrlf=true`, whether
+clutch.rex made it before this change or the user cloned it themselves, counts as edited until an
+update with `force=true` rewrites it. That takes a git configuration that few macOS and Linux
+users have.
+
+**Revisit if:** a plugin needs its files in the platform's line endings and its own
+`.gitattributes` can't say so.

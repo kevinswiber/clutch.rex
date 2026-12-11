@@ -5,6 +5,7 @@ local Job = require("clutch.manage.job")
 local Loader = require("clutch.core.loader")
 local Lock = require("clutch.manage.lock")
 local Manage = require("clutch.manage")
+local Platform = require("clutch.core.platform")
 local Spec = require("clutch.core.spec")
 local Util = require("clutch.core.util")
 
@@ -28,7 +29,7 @@ local function config_file()
     end
     -- Standard Lua prefixes file sources with "@"; GopherLua gives the bare path.
     local src = type(info.source) == "string" and info.source:gsub("^@", "") or ""
-    if src:find("^/") and not src:find("\n", 1, true) and src:find("%.lua$") then
+    if Platform.is_abs(src) and not src:find("\n", 1, true) and src:find("%.lua$") then
       found = src
     end
   end

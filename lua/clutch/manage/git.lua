@@ -1,6 +1,7 @@
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Oplock = require("clutch.manage.oplock")
+local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
 local Semver = require("clutch.manage.semver")
 local Util = require("clutch.core.util")
@@ -20,8 +21,12 @@ local GIT_ENV = {
   GIT_TERMINAL_PROMPT = "0",
 }
 
--- Safe git config overrides to prevent untrusted repositories or submodules
--- from executing arbitrary hooks, fsmonitor commands, or ext:: transports.
+-- Git config overrides for every command. The first three keep untrusted repositories and
+-- submodules from running hooks, fsmonitor commands, or ext:: transports. The last has files
+-- checked out byte for byte as committed, whatever the user's or the checkout's git config
+-- says (Git for Windows' installer turns `core.autocrlf` on for every repository by default):
+-- shell hooks are approved by the SHA-256 of their bytes, and a shell can't run a script whose
+-- lines end in CRLF (docs/decisions.md 26).
 local GIT_SAFE_FLAGS = {
   "-c",
   "core.hooksPath=/dev/null",
@@ -29,6 +34,8 @@ local GIT_SAFE_FLAGS = {
   "core.fsmonitor=false",
   "-c",
   "protocol.ext.allow=never",
+  "-c",
+  "core.autocrlf=false",
 }
 
 ---@return string
@@ -244,7 +251,7 @@ function M.head_commit(dir)
     if not target then
       return nil
     end
-    gitdir = target:sub(1, 1) == "/" and target or Util.join(dir, target)
+    gitdir = Platform.is_abs(target) and target or Util.join(dir, target)
     head = Fs.read_file(Util.join(gitdir, "HEAD"))
     if not head then
       return nil
@@ -264,7 +271,7 @@ function M.head_commit(dir)
   common = common and Util.trim(common)
   local dirs = { gitdir }
   if common and common ~= "" then
-    dirs[#dirs + 1] = common:sub(1, 1) == "/" and common or Util.join(gitdir, common)
+    dirs[#dirs + 1] = Platform.is_abs(common) and common or Util.join(gitdir, common)
   end
   for _, d in ipairs(dirs) do
     local loose = sha_or_nil(Fs.read_file(Util.join(d, ref)))

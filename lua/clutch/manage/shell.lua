@@ -1,6 +1,7 @@
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Oplock = require("clutch.manage.oplock")
+local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
 
@@ -56,7 +57,7 @@ local function is_safe_rel_path(rel)
     return false
   end
   -- No control characters: a newline in a hook path must never reach a generated loader.
-  if rel:sub(1, 1) == "/" or rel:sub(1, 1) == "~" or rel:find("\\", 1, true) or rel:find("%c") then
+  if Platform.is_abs(rel) or rel:sub(1, 1) == "~" or rel:find("\\", 1, true) or rel:find("%c") then
     return false
   end
   for seg in rel:gmatch("[^/]+") do

@@ -1,3 +1,5 @@
+local Platform = require("clutch.core.platform")
+
 ---@class ClutchCoreUtil
 local M = {}
 
@@ -5,7 +7,7 @@ local M = {}
 ---@diagnostic disable-next-line: deprecated
 M.unpack = table.unpack or unpack
 
-local home = os.getenv("HOME") or ""
+local home = Platform.home()
 
 ---@param path string
 ---@return string

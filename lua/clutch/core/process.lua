@@ -1,3 +1,4 @@
+local Platform = require("clutch.core.platform")
 local Util = require("clutch.core.util")
 
 ---@class ClutchProcessResult
@@ -492,7 +493,7 @@ function M.which(name, extra_paths)
   if bin_cache[name] ~= nil then
     return bin_cache[name] or nil
   end
-  local home = os.getenv("HOME") or ""
+  local home = Platform.home()
   local candidates = {}
   for _, p in ipairs(extra_paths or {}) do
     candidates[#candidates + 1] = p
@@ -543,7 +544,7 @@ function M.find_rex_cli()
   if bin_dir and bin_dir ~= "" then
     extra[#extra + 1] = bin_dir .. "/rex"
   end
-  local home = os.getenv("HOME") or ""
+  local home = Platform.home()
   extra[#extra + 1] = home
     .. "/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
   extra[#extra + 1] = "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"

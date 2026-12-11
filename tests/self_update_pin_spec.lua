@@ -64,7 +64,7 @@ local function contains(list, value)
 end
 
 math.randomseed(os.time() + math.floor((os.clock() * 1000000) % 1000000))
-local tmp_root = "/tmp/clutch_rex_self_pin_test_" .. tostring(os.time()) .. "_" .. tostring(math.random(10000, 99999))
+local tmp_root = require("helpers.tmp").root("self_pin")
 Fs.mkdir_p(tmp_root)
 local fx = Fixture.new(tmp_root)
 local real_me = Config.me
