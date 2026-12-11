@@ -163,14 +163,17 @@ function M.read_file(path)
   return data, nil
 end
 
---- Atomically write content to path using a temp file + rename.
+--- Atomically write content to path using a temp file + rename. Missing parent directories are
+--- created, unless `opts.parents` is false: then a missing directory fails the write and nothing
+--- is created (for files under a checkout's `.git`, which another process may have removed).
 ---@param path string
 ---@param content string
+---@param opts? {parents?: boolean}
 ---@return boolean
 ---@return string?
-function M.write_file(path, content)
+function M.write_file(path, content, opts)
   local dir = Util.dirname(path)
-  if dir ~= "" and dir ~= "." then
+  if dir ~= "" and dir ~= "." and not (opts and opts.parents == false) then
     local ok, merr = M.mkdir_p(dir)
     if not ok then
       return false, merr
@@ -193,6 +196,15 @@ function M.write_file(path, content)
     return false, rerr
   end
   return true, nil
+end
+
+--- `M.write_file` into a directory that must already exist (see there).
+---@param path string
+---@param content string
+---@return boolean
+---@return string?
+function M.write_in_dir(path, content)
+  return M.write_file(path, content, { parents = false })
 end
 
 ---@param path string

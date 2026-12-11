@@ -1,7 +1,7 @@
--- Raw hashes are of the bytes the checkout actually wrote, so a file that matches some other
--- rendering of its blob is not taken back: attributes the target changed (eol=lf to eol=crlf),
--- or a filter that renders differently each time. A run killed during its checkout has no raw
--- hashes yet, so its files are left to the user, as is a record without them.
+-- When a forced run stops after its checkout wrote files: a run killed during its checkout is
+-- recovered automatically for files it wrote unconverted, and leaves converted ones to the user;
+-- a record from ea57b19 (raw hashes on its `new` lines) still parses; and a run that lost the
+-- operation lock while another process removed the plugin creates nothing there.
 --
 --   tests/run.sh rex tests/force_written_spec.lua
 --   luajit tests/force_written_spec.lua
@@ -15,100 +15,81 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
+local Oplock = require("clutch.manage.oplock")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
 local T = require("helpers.build").new("force_written")
 local F = require("helpers.force").new(T)
 local E = require("helpers.evidence").new(T, F)
 
-io.stderr:write("Running clutch.rex force written-bytes tests in " .. _VERSION .. "...\n")
+io.stderr:write("Running clutch.rex force written-file tests in " .. _VERSION .. "...\n")
 
-for _, kind in ipairs({ "smudge", "eol" }) do
-  T.test("a checkout killed partway with " .. kind .. " conversion leaves its file to the user", function()
-    local name = "ek" .. kind
-    local repo, dir, path, before = E.interrupted(name, E.cases[kind], E.killed_in_checkout)
-    local record = Fs.read_file(Util.join(dir, ".git", Git.DISCARD_RECORD))
-    T.assert_true(record:find("\nnew %d+ %x+ %x+\n") or record:find("\nnew %d+ %x+ %x+$"), "no raw hash: " .. record)
-    local target = repo.commit("b.txt", nil)
-    local res = clutch.update({ force = true })
-    T.assert_eq(#res.failed, 1, Util.inspect(res))
-    T.assert_true(res.failed[1].error:find("b.txt", 1, true), res.failed[1].error)
-    T.assert_eq(Fs.read_file(path), E.cases[kind].written, "the file is left as it is")
-    T.assert_eq(Git.incomplete_reason(Config.plugins[name]), Git.DISCARD_INCOMPLETE, "held back")
-    os.remove(path)
-    F.assert_recovers(dir, before, target, name)
-  end)
-
-end
-
-T.test("recovery leaves an edit after the target changed the file's eol attribute", function()
-  local name = "ea"
-  local repo, dir, file = F.installed(name, { [".gitattributes"] = "*.txt eol=lf\n" })
-  local before = Git.head_commit(dir)
-  Fs.write_file(Util.join(repo.work, ".gitattributes"), "*.txt eol=crlf\n")
-  repo.commit("data.txt", "one\ntwo\n")
-  Fs.write_file(file, "return 'edit'\n")
-  F.interrupted_update(dir)
-  local path = Util.join(dir, "data.txt")
-  T.assert_eq(Fs.read_file(path), "one\r\ntwo\r\n", "the checkout wrote CRLF")
-  Fs.write_file(path, "one\ntwo\n")
-  repo.commit("data.txt", nil)
-  local res = clutch.update({ force = true })
-  T.assert_eq(#res.failed, 1, Util.inspect(res))
-  T.assert_true(res.failed[1].error:find("data.txt", 1, true), res.failed[1].error)
-  T.assert_eq(Fs.read_file(path), "one\ntwo\n", "the edit is still there")
-  T.assert_eq(Git.incomplete_reason(Config.plugins[name]), Git.DISCARD_INCOMPLETE, "held back")
-  T.assert_eq(Git.head_commit(dir), before)
-end)
-
-T.test("recovery leaves an edit when the filter renders differently each time", function()
-  local name = "ec"
-  local counter = Util.join(T.tmp, "ec-counter")
-  local repo, dir, file = F.installed(name, { [".gitattributes"] = "*.txt filter=ctr\n" })
-  E.configure(dir, {
-    {
-      "filter.ctr.smudge",
-      ('f=%q; n=$(( $(cat "$f" 2>/dev/null || echo 0) + 1 )); echo $n > "$f"; sed "s/@/day$n/"'):format(counter),
-    },
-    { "filter.ctr.clean", "sed s/day[0-9]*/@/" },
-  })
-  local before = Git.head_commit(dir)
-  repo.commit("data.txt", "Build: @\n")
-  Fs.write_file(file, "return 'edit'\n")
-  F.interrupted_update(dir)
-  local path = Util.join(dir, "data.txt")
-  local written = Fs.read_file(path)
-  T.assert_true(written:find("^Build: day%d+\n$"), written)
-  -- The edit is another rendering of the same blob: the first, when the checkout wrote the second.
-  local edit = written == "Build: day1\n" and "Build: day2\n" or "Build: day1\n"
-  Fs.write_file(path, edit)
-  repo.commit("data.txt", nil)
-  local res = clutch.update({ force = true })
-  T.assert_eq(#res.failed, 1, Util.inspect(res))
-  T.assert_true(res.failed[1].error:find("data.txt", 1, true), res.failed[1].error)
-  T.assert_eq(Fs.read_file(path), edit, "the edit is still there")
-  T.assert_eq(Git.incomplete_reason(Config.plugins[name]), Git.DISCARD_INCOMPLETE, "held back")
-  T.assert_eq(Git.head_commit(dir), before)
-end)
-
-T.test("a record without raw hashes leaves the file to the user", function()
-  local name = "eo"
-  local repo, dir, file = F.installed(name)
-  repo.commit("b.txt", "plain\n")
-  Fs.write_file(file, "return 'edit'\n")
-  F.interrupted_update(dir)
-  -- A record as written before raw hashes: drop them.
-  local record = Util.join(dir, ".git", Git.DISCARD_RECORD)
-  Fs.write_file(record, (Fs.read_file(record):gsub("(new %d+ %x+ %x+) %x+\n", "%1\n")))
+T.test("a checkout killed partway is finished automatically for a file it wrote unconverted", function()
+  local name = "kp"
+  local repo, dir, path, before = E.interrupted(name, { content = "plain\n" }, E.killed_in_checkout)
+  T.assert_eq(Fs.read_file(path), "plain\n")
   local target = repo.commit("b.txt", nil)
-  local res = clutch.update({ force = true })
-  T.assert_eq(#res.failed, 1, Util.inspect(res))
-  T.assert_true(res.failed[1].error:find("b.txt", 1, true), res.failed[1].error)
-  T.assert_eq(Fs.read_file(Util.join(dir, "b.txt")), "plain\n")
-  os.remove(Util.join(dir, "b.txt"))
-  res = clutch.update({ force = true })
-  T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
-  T.assert_eq(Git.head_commit(dir), target)
+  F.assert_recovers(dir, before, target, name)
+  T.assert_true(not Fs.exists(path), "removed with the path upstream dropped")
+end)
+
+T.test("a checkout killed partway leaves a file it converted to the user", function()
+  local name = "kc"
+  local repo, dir, path, before = E.interrupted(name, E.cases.eol, E.killed_in_checkout)
+  local target = repo.commit("b.txt", nil)
+  F.assert_left(dir, name, "b.txt")
+  T.assert_true(not Fs.exists(path))
+  F.assert_recovers(dir, before, target, name)
+end)
+
+T.test("a record with raw hashes on its new lines (ea57b19) still parses", function()
+  local name = "kr"
+  local repo, dir, path, before = E.interrupted(name, { content = "plain\n" }, F.interrupted_update)
+  local record = Util.join(dir, ".git", Git.DISCARD_RECORD)
+  local data = Fs.read_file(record)
+  local old = data:gsub("(new %d+ %x+ %x+)\n", "%1 " .. ("ab"):rep(20) .. "\n")
+  T.assert_true(old ~= data, "raw hashes added")
+  Fs.write_file(record, old)
+  T.assert_eq(#Git.discard_pending(dir), 1, "its target is read")
+  local target = repo.commit("b.txt", nil)
+  F.assert_recovers(dir, before, target, name)
+  T.assert_true(not Fs.exists(path), "taken back by its blob and removed")
+end)
+
+T.test("a run that lost the lock after its checkout recreates nothing in a removed plugin", function()
+  local name = "kx"
+  local repo, dir = F.installed(name)
+  repo.commit("b.txt", "plain\n")
+  Fs.write_file(Util.join(dir, "lua", name, "init.lua"), "return 'edit'\n")
+  local lost = false
+  local ok, err
+  F.patched(Git, "exec", function(exec)
+    return function(args, opts)
+      local res, eerr = exec(args, opts)
+      if args[1] == "checkout" and opts and opts.env and opts.env.GIT_DIR then
+        -- The operation lock is gone, and the new owner cleans the plugin away.
+        lost = true
+        assert(Fs.rm_rf(dir))
+      end
+      return res, eerr
+    end
+  end, function()
+    F.patched(Oplock, "ensure", function(ensure)
+      return function()
+        if lost then
+          error(Oplock.LOST .. " (injected)", 0)
+        end
+        return ensure()
+      end
+    end, function()
+      ok, err = pcall(clutch.update, { force = true })
+    end)
+  end)
+  T.assert_true(lost, "the checkout ran")
+  T.assert_true(not ok, "the operation failed")
+  T.assert_true(tostring(err):find(Oplock.LOST, 1, true), tostring(err))
+  T.assert_true(not Fs.exists(dir) and not Fs.is_symlink(dir), "nothing at " .. dir)
+  T.assert_eq(Config.plugins[name].dir, dir)
 end)
 
 T.finish()

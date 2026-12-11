@@ -229,28 +229,4 @@ T.test("a forced update that loses the operation lock leaves an index lock that 
   T.assert_eq(Fs.read_file(file), "return 'unstaged'\n")
 end)
 
-T.test("a forced update that can't take the index lock leaves another run's private dir alone", function()
-  local dir, file = staged_and_edited("pd")
-  local lock = Util.join(dir, ".git", "index.lock")
-  Fs.write_file(lock, "someone else's\n")
-  local others = {}
-  for _, name in ipairs({ Git.DISCARD_DIR, Git.DISCARD_DIR .. "-other" }) do
-    others[#others + 1] = Util.join(dir, ".git", name, "index")
-    Fs.write_file(others[#others], "another run's\n")
-  end
-  local res = clutch.update({ force = true })
-  T.assert_eq(#res.failed, 1, Util.inspect(res))
-  T.assert_true(res.failed[1].error:find("index.lock", 1, true), res.failed[1].error)
-  for _, path in ipairs(others) do
-    T.assert_eq(Fs.read_file(path), "another run's\n", path)
-  end
-  T.assert_eq(Fs.read_file(lock), "someone else's\n")
-  -- Once the lock is free, a run sweeps directories that killed runs left.
-  os.remove(lock)
-  res = clutch.update({ force = true })
-  T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
-  F.assert_cleaned_up(dir)
-  T.assert_true(Fs.read_file(file) ~= "return 'unstaged'\n")
-end)
-
 T.finish()

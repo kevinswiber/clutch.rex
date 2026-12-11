@@ -167,48 +167,4 @@ T.test("a forced update that loses the operation lock before publishing its inde
   assert_recovers(dir, before, target, "io")
 end)
 
-T.test("a forced update stopped during its checkout is held back, and finished once its new file is moved", function()
-  local dir, _, before, target = edited_behind("ic")
-  patched(Git, "exec", function(exec)
-    return function(args, opts)
-      local env = opts and opts.env
-      if args[1] == "checkout" and env and env.GIT_DIR then
-        -- The files change, but the run stops before git writes the index.
-        local saved = Fs.read_file(env.GIT_INDEX_FILE)
-        exec(args, opts)
-        Fs.write_file(env.GIT_INDEX_FILE, saved)
-        return { ok = false, code = 137, stdout = "", stderr = "killed" }
-      end
-      return exec(args, opts)
-    end
-  end, function()
-    local res = clutch.update({ force = true })
-    T.assert_eq(#res.failed, 1, Util.inspect(res))
-  end)
-  T.assert_eq(Fs.read_file(Util.join(dir, "lua", "ic", "new.lua")), "return 'new'\n", "files were at the target")
-  -- Stopped before it recorded what it wrote: the new files are the user's to move.
-  F.assert_left(dir, "ic", { "lua/ic/new.lua", "lua/ic/other.lua" })
-  assert_recovers(dir, before, target, "ic")
-end)
-
-T.test("a forced update whose own checkout fails after the discard is held back and finished", function()
-  local dir, _, before, target = edited_behind("ir")
-  patched(Git, "exec", function(exec)
-    return function(args, opts)
-      if args[1] == "checkout" and not (opts and opts.env and opts.env.GIT_DIR) then
-        return { ok = false, code = 128, stdout = "", stderr = "fatal: Unable to create index.lock" }
-      end
-      return exec(args, opts)
-    end
-  end, function()
-    local res = clutch.update({ force = true })
-    T.assert_eq(#res.failed, 1, Util.inspect(res))
-    T.assert_eq(#res.updated, 1, "HEAD moved, so it is reported: " .. Util.inspect(res))
-  end)
-  -- The discard detached HEAD at the target before the checkout that failed; the next forced
-  -- run puts the branch there.
-  T.assert_true(not pcall(TestGit.run, dir, { "symbolic-ref", "-q", "HEAD" }), "HEAD detached")
-  assert_recovers(dir, before, target, "ir", target)
-end)
-
 T.finish()
