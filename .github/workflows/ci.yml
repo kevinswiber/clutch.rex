@@ -47,6 +47,9 @@ jobs:
       - name: Type-check Lua with LuaLS
         run: lua-language-server --check . --checklevel=Warning --check_format=pretty
 
+      - name: Check Rex API type diagnostics
+        run: python3 tests/ci/test-rex-types.py
+
   test:
     name: test (${{ matrix.os }}, ${{ matrix.runtime }})
     runs-on: ${{ matrix.os }}

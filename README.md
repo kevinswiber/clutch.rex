@@ -405,6 +405,7 @@ Lua is formatted with [StyLua](https://github.com/JohnnyMorganz/StyLua), linted 
 stylua .     # format; `stylua --check .` only reports
 luacheck .
 lua-language-server --check . --checklevel=Warning
+python3 tests/ci/test-rex-types.py  # check which example calls LuaLS accepts and rejects
 ```
 
 The type check reads Rex's Lua API from the stubs in `meta/`, which are never loaded at runtime. `meta/rex_api.lua` is written by hand from the [Lua reference](https://www.superlogical.com/rex/docs/reference/lua). `meta/rex_methods.lua` holds the arguments and result of each `rex.session.<method>` and `rex.client.<method>`, generated from the API description of the `rex` on your `PATH`. After a Rex update, regenerate it:

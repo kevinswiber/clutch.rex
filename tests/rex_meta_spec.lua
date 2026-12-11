@@ -94,7 +94,7 @@ T.test("every client method gets a helper, with client_id optional", function()
   )
 end)
 
-T.test("required fields come first; optional and nullable ones are marked", function()
+T.test("required inputs come first and stay required when their schema allows null", function()
   local text = Meta.generate({
     methods = {
       method(
@@ -118,11 +118,11 @@ T.test("required fields come first; optional and nullable ones are marked", func
     text,
     table.concat({
       "---@class RexSessionNewSplitArgs",
-      "---@field count? integer",
+      "---@field count integer",
       '---@field direction "horizontal"|"vertical"',
       "---@field session_id? string Filled in when left out.",
       "---@field zeta string Last by name.",
-      "---@field anchor_id? string",
+      "---@field anchor_id? string|RexBlockHandle",
       "---@field env? table<string, string>",
       "---@field focus? boolean",
       '---@field ["odd-name"]? string',
@@ -131,6 +131,32 @@ T.test("required fields come first; optional and nullable ones are marked", func
     }, "\n")
   )
   has(text, "---@param args RexSessionNewSplitArgs")
+end)
+
+T.test("block handles are accepted for input IDs, while results contain string IDs", function()
+  local id = { type = { "string", "null" } }
+  local ids = { type = "array", items = { type = "string" } }
+  local text = Meta.generate({
+    methods = {
+      method(
+        "session.move_block",
+        object({
+          session_id = { type = "string" },
+          block_id = id,
+          anchor_block_id = id,
+          window_id = id,
+        }, { "session_id", "block_id" }),
+        object({ block_id = id }, { "block_id" })
+      ),
+      method("client.own_blocks", object({ block_ids = ids }), object({ block_ids = ids })),
+    },
+  })
+  has(text, "---@field block_id string|RexBlockHandle\n")
+  has(text, "---@field anchor_block_id? string|RexBlockHandle\n")
+  has(text, "---@field window_id? string\n")
+  has(text, "---@class RexSessionMoveBlockResult\n---@field block_id? string\n")
+  has(text, "---@class RexClientOwnBlocksArgs\n---@field block_ids? (string|RexBlockHandle)[]\n")
+  has(text, "---@class RexClientOwnBlocksResult\n---@field block_ids? string[]\n")
 end)
 
 T.test("arrays, nested objects, anyOf, and references become named classes", function()

@@ -1,0 +1,19 @@
+local b = assert(rex.block("tests"))
+rex.session.focus_block({ block_id = b })
+rex.session.focus_block({ block_id = b.id })
+rex.session.new_split({ anchor_id = b, side = "after", direction = "horizontal", layout = {} })
+rex.session.own_block({ block_ids = { b, b.id } })
+rex.session.focus_block({}) -- expect: missing-fields
+rex.session.new_split({ side = "after", direction = "horizontal" }) -- expect: missing-fields
+local blocks = assert(rex.session.own_block({ block_ids = { b } }))
+---@type RexBlockHandle
+local wrong = blocks.blocks[1].block_id -- expect: assign-type-mismatch
+print(wrong)
+local argv = { "/bin/echo", "hi" }
+local function output(chunk) print(chunk) end
+rex.exec(argv, { stdin = "bytes", stderr = false })
+rex.exec.start(argv, { stdin = true, stdout = output, stderr = output, detach = true })
+rex.exec(argv, { stdin = true }) -- expect: assign-type-mismatch
+rex.exec(argv, { stdout = output }) -- expect: assign-type-mismatch
+rex.exec(argv, { stderr = output }) -- expect: assign-type-mismatch
+rex.exec(argv, { detach = true }) -- expect: assign-type-mismatch
