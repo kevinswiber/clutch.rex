@@ -107,6 +107,8 @@ T.test("a checkout that stopped after writing its own index", function()
     written = function(dir)
       T.assert_eq(Fs.read_file(Util.join(dir, "added.txt")), "upstream\n")
     end,
+    -- Killed before it recorded what it wrote: the added file is the user's to move.
+    left = "added.txt",
   })
 end)
 
