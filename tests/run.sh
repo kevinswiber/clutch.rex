@@ -283,7 +283,17 @@ $SIG{TERM} = $SIG{HUP} = sub {
 exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
 '
 
-# One of the `jobs` workers: takes the next file nobody has claimed (`mkdir` is the claim),
+# Claims file number $1 for the calling worker: true for exactly one worker. The shell creates
+# the claim file itself: under `set -C` it opens the file with O_EXCL, which fails when the file
+# is already there. The subshell is needed because a failed redirection on `:` ends a POSIX
+# shell. `mkdir` is not a claim: the one in uutils coreutils (Ubuntu since 25.10) exits 0 when
+# another process creates the directory at the same moment, and every worker starts with the
+# first file.
+claim() {
+  (set -C && : > "$work/claim.$1") 2>/dev/null
+}
+
+# One of the `jobs` workers: takes the next file nobody has claimed (see `claim`),
 # runs it under `run_in_session`, and publishes its complete log for the parent to print.
 # On TERM (from `stop_workers`) or HUP the worker stops the file it is
 # running and waits until the file and its commands are gone.
@@ -300,7 +310,7 @@ worker() {
     fi
     [ -z "$stopping" ] || exit 143
     [ ! -e "$work/stop" ] || break
-    mkdir "$work/claim.$i" 2>/dev/null || continue
+    claim "$i" || continue
     mode=$(mode_of "$f")
     name=${f#"$root"/}
     t0=$(now)

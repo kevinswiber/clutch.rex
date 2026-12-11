@@ -95,7 +95,7 @@ jobs:
         if: matrix.runtime != 'rex' || steps.rex.outcome == 'success'
         run: tests/run.sh "$RUNTIME"
 
-      - name: Check parallel runner cleanup
+      - name: Check the parallel runner
         if: matrix.runtime == 'luajit'
         run: python3 tests/ci/test-runner.py
 
