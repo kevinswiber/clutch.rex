@@ -103,9 +103,20 @@ local function object_type(schema, name, ctx)
     for _, key in ipairs(keys) do
       if (required[key] == true) == (pass == 1) then
         local prop = props[key]
-        local field_type, nullable = type_of(prop, name .. camel(key), ctx)
+        -- Lua accepts a block handle wherever the request takes a block ID.
+        -- new_split's anchor_id can identify either a block or a split.
+        local block_id = ctx.fills ~= nil
+          and (
+            key == "block_id"
+            or key == "block_ids"
+            or key:match("_block_id$") ~= nil
+            or (name == "RexSessionNewSplitArgs" and key == "anchor_id")
+          )
+        local field_type, nullable = type_of(prop, name .. camel(key), ctx, block_id)
         local filled = name == ctx.root and key == ctx.fills
-        local optional = not required[key] or nullable or filled
+        -- Lua drops nil keys. A required input has to be supplied even if its
+        -- wire type allows null; a null in a result is an absent Lua field.
+        local optional = not required[key] or filled or (ctx.fills == nil and nullable)
         local desc = type(prop) == "table" and prop.description and one_line(prop.description) or ""
         if filled then
           desc = desc .. (desc == "" and "" or " ") .. "Filled in when left out."
@@ -128,9 +139,10 @@ end
 ---@param schema any
 ---@param name string the class name to use if the schema is an object with properties
 ---@param ctx table
+---@param block_id? boolean whether an input string (or array element) accepts a block handle
 ---@return string
 ---@return boolean nullable
-function type_of(schema, name, ctx)
+function type_of(schema, name, ctx, block_id)
   if type(schema) ~= "table" then
     return "any", false
   end
@@ -141,7 +153,7 @@ function type_of(schema, name, ctx)
   local parts, seen, nullable = {}, {}, false
   if type(schema.anyOf) == "table" then
     for i, option in ipairs(schema.anyOf) do
-      local option_type, option_nullable = type_of(option, name .. "Option" .. i, ctx)
+      local option_type, option_nullable = type_of(option, name .. "Option" .. i, ctx, block_id)
       nullable = nullable or option_nullable
       add_unique(parts, seen, option_type)
     end
@@ -157,7 +169,7 @@ function type_of(schema, name, ctx)
     elseif t == "object" then
       add_unique(parts, seen, object_type(schema, name, ctx))
     elseif t == "array" then
-      local item, item_nullable = type_of(schema.items, name .. "Item", ctx)
+      local item, item_nullable = type_of(schema.items, name .. "Item", ctx, block_id)
       if item_nullable then
         item = item .. "?"
       end
@@ -171,6 +183,9 @@ function type_of(schema, name, ctx)
       end
     else
       add_unique(parts, seen, SCALARS[t] or "any")
+      if block_id and t == "string" then
+        add_unique(parts, seen, "RexBlockHandle")
+      end
     end
   end
   if #parts == 0 then

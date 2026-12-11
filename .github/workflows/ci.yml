@@ -47,6 +47,9 @@ jobs:
       - name: Type-check Lua with LuaLS
         run: lua-language-server --check . --checklevel=Warning --check_format=pretty
 
+      - name: Check Rex API type diagnostics
+        run: python3 tests/ci/test-rex-types.py
+
   test:
     name: test (${{ matrix.os }}, ${{ matrix.runtime }})
     runs-on: ${{ matrix.os }}
@@ -91,6 +94,10 @@ jobs:
       - name: Run runtime suite
         if: matrix.runtime != 'rex' || steps.rex.outcome == 'success'
         run: tests/run.sh "$RUNTIME"
+
+      - name: Check parallel runner cleanup
+        if: matrix.runtime == 'luajit'
+        run: python3 tests/ci/test-runner.py
 
       - name: Bootstrap E2E test
         if: matrix.runtime != 'rex'

@@ -54,16 +54,24 @@
 ---@field multiple? boolean
 ---@field allow_other? boolean
 
----@class RexExecOptions
+---@class RexExecCommonOptions
 ---@field cwd? string
 ---@field env? table<string, string|false>
 ---@field clear_env? boolean
 ---@field timeout? number
----@field stdin? string|boolean `true` keeps stdin open (`rex.exec.start` only).
----@field stdout? false|fun(chunk: string) Functions only with `rex.exec.start`.
----@field stderr? false|fun(chunk: string) Functions only with `rex.exec.start`.
 ---@field text? boolean
----@field detach? boolean `rex.exec.start` only.
+
+---@class RexExecOptions: RexExecCommonOptions
+---@field stdin? string
+---@field stdout? false
+---@field stderr? false
+---@field detach? nil Only rex.exec.start can detach a command.
+
+---@class RexExecStartOptions: RexExecCommonOptions
+---@field stdin? string|true `true` keeps stdin open.
+---@field stdout? false|fun(chunk: string)
+---@field stderr? false|fun(chunk: string)
+---@field detach? boolean
 
 ---@class RexExecResult
 ---@field code integer
@@ -115,7 +123,7 @@ function RexExecHandle:running() end
 local RexExec = {}
 
 ---@param argv string[]
----@param opts? RexExecOptions
+---@param opts? RexExecStartOptions
 ---@return RexExecHandle? handle
 ---@return string? error
 function RexExec.start(argv, opts) end

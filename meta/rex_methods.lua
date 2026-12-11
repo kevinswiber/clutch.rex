@@ -65,7 +65,7 @@ local RexSession = {}
 function RexSession.attach(args) end
 
 ---@class RexSessionCloseLayerArgs
----@field layer_id? string The floating layer to close. Every block in it closes too.
+---@field layer_id string The floating layer to close. Every block in it closes too.
 ---@field session_id? string The session to act on. Filled in when left out.
 
 ---@class RexSessionCloseLayerResult
@@ -92,7 +92,7 @@ function RexSession.close_layer(args) end
 function RexSession.close_window(args) end
 
 ---@class RexSessionDescribeBlockArgs
----@field block_id? string The block to describe. It may be a detached block.
+---@field block_id string|RexBlockHandle The block to describe. It may be a detached block.
 ---@field session_id? string The session to act on. Filled in when left out.
 
 ---@class RexSessionDescribeBlockResult
@@ -155,7 +155,7 @@ function RexSession.destroy(args) end
 function RexSession.detach(args) end
 
 ---@class RexSessionDetachBlockArgs
----@field block_id? string The block to detach. It keeps running but leaves its window.
+---@field block_id string|RexBlockHandle The block to detach. It keeps running but leaves its window.
 ---@field session_id? string The session to act on. Filled in when left out.
 
 ---@class RexSessionDetachBlockResult
@@ -169,7 +169,7 @@ function RexSession.detach_block(args) end
 
 ---@class RexSessionDisownBlockArgs
 ---@field session_id? string The session to act on. Filled in when left out.
----@field block_ids? (string?)[] The blocks to give up. Leave it out or empty to give up every block in the session.
+---@field block_ids? (string|RexBlockHandle?)[] The blocks to give up. Leave it out or empty to give up every block in the session.
 
 ---@class RexSessionDisownBlockResult
 ---@field blocks? RexSessionDisownBlockResultBlocksItem[] Each block and its owner after this call.
@@ -185,7 +185,7 @@ function RexSession.detach_block(args) end
 function RexSession.disown_block(args) end
 
 ---@class RexSessionFloatBlockArgs
----@field block_id? string The block to float. It must be in its window's layout, not already in a floating layer.
+---@field block_id string|RexBlockHandle The block to float. It must be in its window's layout, not already in a floating layer.
 ---@field bounds number[]|RexSessionFloatBlockArgsBoundsOption2 Where the new floating layer sits, as [x, y, w, h] fractions of the window's width and height. It must fit inside the window.
 ---@field session_id? string The session to act on. Filled in when left out.
 
@@ -206,7 +206,7 @@ function RexSession.disown_block(args) end
 function RexSession.float_block(args) end
 
 ---@class RexSessionFocusBlockArgs
----@field block_id? string The block to focus. It must be in a window, which becomes the active window.
+---@field block_id string|RexBlockHandle The block to focus. It must be in a window, which becomes the active window.
 ---@field session_id? string The session to act on. Filled in when left out.
 
 ---@class RexSessionFocusBlockResult
@@ -286,7 +286,7 @@ function RexSession.focus_previous_window(args) end
 
 ---@class RexSessionFocusWindowArgs
 ---@field session_id? string The session to act on. Filled in when left out.
----@field window_id? string The window to make active. Focus goes to the block that was focused in it.
+---@field window_id string The window to make active. Focus goes to the block that was focused in it.
 
 ---@class RexSessionFocusWindowResult
 ---@field revision integer The session's revision after this call. It is unchanged if the call changed nothing that session.view shows, unless the method's notes say otherwise.
@@ -372,7 +372,7 @@ function RexSession.list_blocks(args) end
 function RexSession.list_clients(args) end
 
 ---@class RexSessionLowerLayerArgs
----@field layer_id? string The floating layer to move back.
+---@field layer_id string The floating layer to move back.
 ---@field session_id? string The session to act on. Filled in when left out.
 ---@field relative_layer_id? string Another floating layer in the same window to place it just below. Leave it out to move it behind every other floating layer.
 
@@ -396,8 +396,8 @@ function RexSession.lower_layer(args) end
 function RexSession.move(args) end
 
 ---@class RexSessionMoveBlockArgs
----@field anchor_block_id? string The block to place it beside. It must be placed in a window.
----@field block_id? string The block to move. It may be detached or placed in any window.
+---@field anchor_block_id string|RexBlockHandle The block to place it beside. It must be placed in a window.
+---@field block_id string|RexBlockHandle The block to move. It may be detached or placed in any window.
 ---@field session_id? string The session to act on. Filled in when left out.
 ---@field direction? "horizontal"|"vertical" How to divide the anchor's space: 'horizontal' for side by side or 'vertical' for one above the other. Defaults to horizontal.
 ---@field ratio? number The fraction of the space that the before part gets, greater than 0 and less than 1. Defaults to 0.5.
@@ -416,7 +416,7 @@ function RexSession.move_block(args) end
 
 ---@class RexSessionMoveWindowArgs
 ---@field session_id? string The session to act on. Filled in when left out.
----@field window_id? string The window to move.
+---@field window_id string The window to move.
 ---@field before_window_id? string The window to place it just before. Leave it out to move the window to the end.
 
 ---@class RexSessionMoveWindowResult
@@ -447,7 +447,7 @@ function RexSession.new_block(args) end
 
 ---@class RexSessionNewLayerArgs
 ---@field bounds number[]|RexSessionNewLayerArgsBoundsOption2 Where the new floating layer sits, as [x, y, w, h] fractions of the window's width and height. It must fit inside the window.
----@field layout? table The blocks to create in the floating layer and how to arrange them. Each node holds either block, with a flavor and optional options and label, or split, with direction, before, after, and an optional ratio.
+---@field layout table The blocks to create in the floating layer and how to arrange them. Each node holds either block, with a flavor and optional options and label, or split, with direction, before, after, and an optional ratio.
 ---@field session_id? string The session to act on. Filled in when left out.
 ---@field focus? boolean Whether to make the window active and focus the first new block. Defaults to false.
 ---@field idempotency_key? string A key of up to 128 bytes, chosen by the caller, that makes the call safe to retry. A call that repeats the key of an earlier successful call to the same method by the same principal, a short time later, creates nothing and returns the earlier response.
@@ -472,10 +472,10 @@ function RexSession.new_layer(args) end
 
 ---@class RexSessionNewSplitArgs
 ---@field direction "horizontal"|"vertical" How to divide the anchor's space: 'horizontal' for side by side or 'vertical' for one above the other.
----@field layout? table The blocks to create beside the anchor and how to arrange them. Each node holds either block, with a flavor and optional options and label, or split, with direction, before, after, and an optional ratio.
+---@field layout table The blocks to create beside the anchor and how to arrange them. Each node holds either block, with a flavor and optional options and label, or split, with direction, before, after, and an optional ratio.
 ---@field session_id? string The session to act on. Filled in when left out.
 ---@field side "before"|"after" Where the new blocks go: 'before' for the left or top part, or 'after' for the right or bottom part.
----@field anchor_id? string The block or split whose space to split. A block ID splits that one block. A split ID puts the new blocks beside that split and everything under it. Leave it out to split the focused block of window_id, or of the active window. Don't send it with window_id.
+---@field anchor_id? string|RexBlockHandle The block or split whose space to split. A block ID splits that one block. A split ID puts the new blocks beside that split and everything under it. Leave it out to split the focused block of window_id, or of the active window. Don't send it with window_id.
 ---@field focus? boolean Whether to make the anchor's window active and focus the first new block. Defaults to false.
 ---@field idempotency_key? string A key of up to 128 bytes, chosen by the caller, that makes the call safe to retry. A call that repeats the key of an earlier successful call to the same method by the same principal, a short time later, creates nothing and returns the earlier response.
 ---@field ratio? number The fraction of the space that the before part gets, greater than 0 and less than 1. Defaults to 0.5.
@@ -513,7 +513,7 @@ function RexSession.new_window(args) end
 
 ---@class RexSessionOwnBlockArgs
 ---@field session_id? string The session to act on. Filled in when left out.
----@field block_ids? (string?)[] The blocks to claim. Leave it out or empty to claim every block in the session.
+---@field block_ids? (string|RexBlockHandle?)[] The blocks to claim. Leave it out or empty to claim every block in the session.
 ---@field mode? string How to claim them. 'take' makes the calling client the owner right away. 'request' makes it the owner only of blocks that have none, and it may get the rest when their owner gives them up or leaves. Defaults to take.
 
 ---@class RexSessionOwnBlockResult
@@ -530,7 +530,7 @@ function RexSession.new_window(args) end
 function RexSession.own_block(args) end
 
 ---@class RexSessionRaiseLayerArgs
----@field layer_id? string The floating layer to move forward.
+---@field layer_id string The floating layer to move forward.
 ---@field session_id? string The session to act on. Filled in when left out.
 ---@field relative_layer_id? string Another floating layer in the same window to place it just above. Leave it out to move it in front of every other floating layer.
 
@@ -545,7 +545,7 @@ function RexSession.raise_layer(args) end
 
 ---@class RexSessionResizeLayerArgs
 ---@field bounds number[]|RexSessionResizeLayerArgsBoundsOption2 The layer's new position and size, as [x, y, w, h] fractions of the window's width and height. It must fit inside the window.
----@field layer_id? string The floating layer to move or resize.
+---@field layer_id string The floating layer to move or resize.
 ---@field session_id? string The session to act on. Filled in when left out.
 
 ---@class RexSessionResizeLayerArgsBoundsOption2
@@ -564,8 +564,8 @@ function RexSession.raise_layer(args) end
 function RexSession.resize_layer(args) end
 
 ---@class RexSessionResizePaneArgs
----@field after_block_id? string A block on the right of the border, or below it when direction is vertical.
----@field before_block_id? string A block on the left of the border, or above it when direction is vertical.
+---@field after_block_id string|RexBlockHandle A block on the right of the border, or below it when direction is vertical.
+---@field before_block_id string|RexBlockHandle A block on the left of the border, or above it when direction is vertical.
 ---@field direction "horizontal"|"vertical" The kind of split between the two blocks: 'horizontal' for a border between left and right, or 'vertical' for one between top and bottom.
 ---@field ratio number The fraction of the split's space that the before part gets, greater than 0 and less than 1.
 ---@field session_id? string The session to act on. Filled in when left out.
@@ -581,7 +581,7 @@ function RexSession.resize_pane(args) end
 
 ---@class RexSessionSetBlockLabelArgs
 ---@field session_id? string The session to act on. Filled in when left out.
----@field block_id? string The block to relabel. Required.
+---@field block_id? string|RexBlockHandle The block to relabel. Required.
 ---@field label? string The new label, up to 128 characters. An empty or missing label restores a default made from the block's ID.
 
 ---@class RexSessionSetBlockLabelResult
@@ -607,7 +607,7 @@ function RexSession.set_block_label(args) end
 function RexSession.set_label(args) end
 
 ---@class RexSessionSetLayerStateArgs
----@field layer_id? string The layer to change.
+---@field layer_id string The layer to change.
 ---@field session_id? string The session to act on. Filled in when left out.
 ---@field state string The state to set: 'normal' or 'minimized'.
 ---@field focus? boolean Whether to also raise the layer, focus the block last focused in it, and make its window active, all in one change. Needs state to be 'normal' and the layer to have a block. Defaults to false.
@@ -623,7 +623,7 @@ function RexSession.set_layer_state(args) end
 
 ---@class RexSessionSetWindowLabelArgs
 ---@field session_id? string The session to act on. Filled in when left out.
----@field window_id? string The window to relabel.
+---@field window_id string The window to relabel.
 ---@field label? string The new label, up to 128 characters. An empty or missing label restores a default made from the window's ID.
 
 ---@class RexSessionSetWindowLabelResult
@@ -636,8 +636,8 @@ function RexSession.set_layer_state(args) end
 function RexSession.set_window_label(args) end
 
 ---@class RexSessionSwapBlocksArgs
----@field block_id? string One of the two blocks to swap.
----@field other_block_id? string The other block. The order of the two doesn't matter.
+---@field block_id string|RexBlockHandle One of the two blocks to swap.
+---@field other_block_id string|RexBlockHandle The other block. The order of the two doesn't matter.
 ---@field session_id? string The session to act on. Filled in when left out.
 
 ---@class RexSessionSwapBlocksResult
@@ -720,7 +720,7 @@ function RexSession.view(args) end
 
 ---@class RexSessionZoomBlockArgs
 ---@field session_id? string The session to act on. Filled in when left out.
----@field block_id? string The block to zoom. It takes focus, and its window becomes active. Leave it out to use the focused block of window_id, or of the active window.
+---@field block_id? string|RexBlockHandle The block to zoom. It takes focus, and its window becomes active. Leave it out to use the focused block of window_id, or of the active window.
 ---@field window_id? string A window whose focused block to zoom. The active window doesn't change. Send it only when block_id is left out.
 ---@field zoom? boolean Set true to zoom or false to restore the layout. Leave it out to switch between the two.
 
@@ -743,7 +743,7 @@ local RexClient = {}
 ---@class RexClientActionArgs
 ---@field action string The full name of the action, such as dev_layout or com.superlogical.terminal.reset. client.keymap lists them.
 ---@field args? any The action's arguments, as a JSON object. Leave it out if there are none, and always for an action a creator declares.
----@field block_id? string The block the action applies to. Defaults to the session's focused block, unless server is set. Requires session_id.
+---@field block_id? string|RexBlockHandle The block the action applies to. Defaults to the session's focused block, unless server is set. Requires session_id.
 ---@field origin? string What caused the request: key, palette, or api (the default). The action reads it as ctx.origin. Other values count as api, but script makes the call fail with bad_request.
 ---@field server? string The name, from servers, of the server that holds session_id and block_id. Leave it out when they're on the server you're sending this to.
 ---@field servers? RexClientActionArgsServersItem[] Other servers this client is connected to, which a configuration file action can call with rex.server(name). Don't list the server you're sending this to.
@@ -826,7 +826,7 @@ function RexClient.inspect(args) end
 ---@class RexClientKeyArgs
 ---@field key RexClientKeyArgsKey The key event, as the keyboard reported it.
 ---@field session_id string The session the key is typed in.
----@field block_id? string The block to send the key to. Defaults to the session's focused block.
+---@field block_id? string|RexBlockHandle The block to send the key to. Defaults to the session's focused block.
 ---@field prefix? string[] The keys pressed before key when key ends a key sequence, in order. For ctrl+b then x, send x as key and ctrl+b here.
 
 ---@class RexClientKeyArgsKey
@@ -871,13 +871,13 @@ function RexClient.key(args) end
 
 ---@class RexClientKeymapArgsDefaultsItemBindingsItem
 ---@field action string The name of the action to run.
----@field keys? string[] The keys that trigger the binding, such as cmd+k, or cmd+[KeyK] for a key by its position. A key sequence has one element per key, in the order pressed.
+---@field keys string[] The keys that trigger the binding, such as cmd+k, or cmd+[KeyK] for a key by its position. A key sequence has one element per key, in the order pressed.
 ---@field args? any The arguments to run the action with, as a JSON object, exactly as the user wrote them. Left out if there are none.
 ---@field mode? string The mode the binding belongs to, such as resize. The binding applies only while that mode is active. Left out for a binding outside every mode.
 ---@field source? string Where the binding came from: a layer name, such as default, or a file:line, such as init.lua:12. Ignored in a request.
 
 ---@class RexClientKeymapArgsDefaultsItemRemovalsItem
----@field keys? string[] The keys to clear, spelled like a binding's keys. Only the same spelling matches. Empty, with mode set, to remove that whole mode.
+---@field keys string[] The keys to clear, spelled like a binding's keys. Only the same spelling matches. Empty, with mode set, to remove that whole mode.
 ---@field action? string The one action to take off the keys, such as pane.split. Leave it out to clear the keys whatever is bound to them.
 ---@field mode? string The mode to remove the keys from. Leave it out for keys outside every mode. With empty keys, it removes the whole mode.
 
@@ -888,13 +888,13 @@ function RexClient.key(args) end
 
 ---@class RexClientKeymapArgsOverridesItemBindingsItem
 ---@field action string The name of the action to run.
----@field keys? string[] The keys that trigger the binding, such as cmd+k, or cmd+[KeyK] for a key by its position. A key sequence has one element per key, in the order pressed.
+---@field keys string[] The keys that trigger the binding, such as cmd+k, or cmd+[KeyK] for a key by its position. A key sequence has one element per key, in the order pressed.
 ---@field args? any The arguments to run the action with, as a JSON object, exactly as the user wrote them. Left out if there are none.
 ---@field mode? string The mode the binding belongs to, such as resize. The binding applies only while that mode is active. Left out for a binding outside every mode.
 ---@field source? string Where the binding came from: a layer name, such as default, or a file:line, such as init.lua:12. Ignored in a request.
 
 ---@class RexClientKeymapArgsOverridesItemRemovalsItem
----@field keys? string[] The keys to clear, spelled like a binding's keys. Only the same spelling matches. Empty, with mode set, to remove that whole mode.
+---@field keys string[] The keys to clear, spelled like a binding's keys. Only the same spelling matches. Empty, with mode set, to remove that whole mode.
 ---@field action? string The one action to take off the keys, such as pane.split. Leave it out to clear the keys whatever is bound to them.
 ---@field mode? string The mode to remove the keys from. Leave it out for keys outside every mode. With empty keys, it removes the whole mode.
 
@@ -997,7 +997,7 @@ function RexClient.list(args) end
 ---@field action string The name of an action the client declared, such as pane.split. client.inspect lists them. At most 256 bytes.
 ---@field client_id? string The client to ask. To find one by its label, call target.resolve with kinds set to client. Filled in when left out.
 ---@field args? any The action's arguments, as a JSON object. Leave it out if there are none.
----@field block_id? string The block to act on instead of the client's focused block, if any. The client receives it without the server checking it.
+---@field block_id? string|RexBlockHandle The block to act on instead of the client's focused block, if any. The client receives it without the server checking it.
 ---@field origin? string What caused the request, such as key, palette, api, or cli. The client receives it unchanged. Empty means api.
 ---@field session_id? string The session the action applies to, if any. The client receives it without the server checking it.
 ---@field timeout_ms? integer How long to wait for the answer, in milliseconds, once the client is sent the request. Defaults to 10000. Values over 30000 count as 30000.
@@ -1037,7 +1037,7 @@ function RexClient.reply(args) end
 function RexClient.set_label(args) end
 
 ---@class RexClientSetScriptArgs
----@field scripts? RexClientSetScriptArgsScriptsItem[] Every Lua source to load, run in order. They replace all the scripts loaded before. An empty list unloads them.
+---@field scripts RexClientSetScriptArgsScriptsItem[] Every Lua source to load, run in order. They replace all the scripts loaded before. An empty list unloads them.
 
 ---@class RexClientSetScriptArgsScriptsItem
 ---@field source string The Lua code.

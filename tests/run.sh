@@ -113,7 +113,7 @@ stop_workers() {
 
 cleanup() {
   # A second signal must not cut the cleanup short.
-  trap '' INT TERM HUP
+  trap '' INT TERM HUP PIPE
   stop_workers
   stop_server
   if [ -n "$work" ]; then
@@ -129,6 +129,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
+trap 'exit 141' PIPE
 trap 'exit 143' TERM
 
 # Starts the scratch server and points REX_SERVER at it. The server gets its own HOME and XDG
@@ -283,8 +284,8 @@ exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
 '
 
 # One of the `jobs` workers: takes the next file nobody has claimed (`mkdir` is the claim),
-# runs it under `run_in_session` with its output in a file, and prints that output and the
-# result in one piece. On TERM (from `stop_workers`) or HUP the worker stops the file it is
+# runs it under `run_in_session`, and publishes its complete log for the parent to print.
+# On TERM (from `stop_workers`) or HUP the worker stops the file it is
 # running and waits until the file and its commands are gone.
 worker() {
   child=
@@ -303,9 +304,10 @@ worker() {
     mode=$(mode_of "$f")
     name=${f#"$root"/}
     t0=$(now)
+    echo "==> $mode $name" > "$work/out.$i" || exit 1
     case $mode in
-      "rex do") perl -e "$run_in_session" "$rex_bin" --autostart=false 'do' "$f" > "$work/out.$i" 2>&1 & ;;
-      *) perl -e "$run_in_session" "$mode" "$f" > "$work/out.$i" 2>&1 & ;;
+      "rex do") perl -e "$run_in_session" "$rex_bin" --autostart=false 'do' "$f" >> "$work/out.$i" 2>&1 & ;;
+      *) perl -e "$run_in_session" "$mode" "$f" >> "$work/out.$i" 2>&1 & ;;
     esac
     child=$!
     # TERM may have arrived before `child` was set.
@@ -327,16 +329,19 @@ worker() {
     else
       line="<== FAIL  ${t}s  $mode $name (exit $rc)"
     fi
-    until mkdir "$work/print" 2>/dev/null; do
-      sleep 0.02
-    done
-    {
-      echo "==> $mode $name"
-      cat "$work/out.$i"
-      echo "$line"
-    } >&2
-    rmdir "$work/print"
-    echo "$rc" > "$work/rc.$i"
+    echo "$line" >> "$work/out.$i" || exit 1
+    mv "$work/out.$i" "$work/ready/$i" || exit 1
+    echo "$rc" > "$work/rc.$i" || exit 1
+  done
+}
+
+# Only the parent writes to the caller's log. A broken pipe takes the normal
+# cleanup path, even if other workers are still running.
+print_ready() {
+  for log in "$work/ready/"*; do
+    [ -f "$log" ] || continue
+    cat "$log" >&2 || exit 1
+    rm "$log" || exit 1
   done
 }
 
@@ -355,16 +360,27 @@ else
   done
   [ "$rest" -ge "$jobs" ] || jobs=$rest
   work=$(mktemp -d "${TMPDIR:-/tmp}/clutch-run.XXXXXX") || exit 1
+  mkdir "$work/ready" || exit 1
   n=0
   while [ $n -lt "$jobs" ]; do
     worker "$@" &
     workers="$workers $!"
     n=$((n + 1))
   done
-  for pid in $workers; do
-    wait "$pid"
+  while [ -n "$workers" ]; do
+    print_ready
+    running=
+    for pid in $workers; do
+      if kill -0 "$pid" 2>/dev/null; then
+        running="$running $pid"
+      else
+        wait "$pid" || exit 1
+      fi
+    done
+    workers=$running
+    [ -z "$workers" ] || sleep 0.05
   done
-  workers=
+  print_ready
   i=0
   for f in "$@"; do
     i=$((i + 1))
