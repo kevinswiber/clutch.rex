@@ -1466,12 +1466,42 @@ LuaJIT, and Lua 5.4.
     parent reaps it, and the wrapper reaps only its own children, so the remaining window is the
     microseconds between that check and the signal, and only after the child exited and was
     reaped in them.
-  A timer independent of the wrapper writes `timeout` into the FIFO the first line is read from
+  A timer independent of the wrapper writes `timeout` into the FIFO the answer is read from
   after the timeout, so a lost wrapper or a helper that never answers can't block the caller;
   such a hold is then ended the same way (a helper that ignores end of file is killed, as
   above). The FIFOs' directory lives until the hold ends (the wrapper removes it); its name is
   parsed whole, so a `TMPDIR` with spaces works. The acquisition is
-  acknowledged only after both the helper's `ok` and the wrapper's report that the watchdog runs. The helper retries a non-blocking lock
+  acknowledged only after both the helper's `ok` and the wrapper's report that the watchdog runs.
+  The sixth review found that this handshake could lose both answers: the wrapper and the timer
+  opened the answer FIFO read/write and the reader opened it read-only afterwards, so a writer
+  that wrote and closed before the reader opened had its bytes dropped (a FIFO keeps data only
+  while some descriptor is open). A reader 250 ms late turned `busy` into a timeout; one later
+  than the deadline blocked in its open for good. Options were writers that open write-only
+  (blocking until a reader exists, which leaves a writer blocked forever if the owner dies before
+  it reads), answers in regular files with the FIFO only as a wake-up (the wake-up has the same
+  loss), or a process that keeps the FIFO open until the reader confirms (one more process, and
+  its own bound). Chosen: the reader opens the FIFO first, read/write (`io.open(..., "r+")`,
+  which never blocks on Linux or macOS), right after the setup and before starting the wrapper,
+  and keeps it open until it has its answer. Every later write then stays in the FIFO until
+  read, however late the read is, and the reader never blocks in an open. The reader is a writer
+  too, so it never sees end of file; every outcome is a line: the helper's output comes through
+  a relay as `out <line>` followed by `eof` when it ends, the wrapper writes `watching <pid>`,
+  the timer `timeout`. The timer is started by the setup, before the reader opens, so it first
+  creates `fired` and then writes `timeout`; the reader checks for `fired` after its open, and
+  if it is there takes the timeout without starting the wrapper. If `fired` isn't there, the
+  timer's write comes after the reader's open and is kept. So: an answer before the read is
+  kept; a timeout before the read is kept (or seen as `fired`); with both, they are read in the
+  order written; with neither, the timer's line arrives at the deadline. If the owner dies after
+  starting the wrapper, before or while it reads, the wrapper sees the owner's pipe close (or
+  its own reparenting) and ends the hold, removing the directory; the timer's later write goes
+  into its own descriptor and it exits. A non-`ok` line is the helper's final answer: no holder
+  is returned for it even if the wrapper's report was read first.
+  Left open: an owner killed in the instant between the setup and starting the wrapper (two Lua
+  statements with no wait between them) leaves the empty FIFO directory in `TMPDIR`; the timer
+  still exits at its deadline. The timer outlives a finished hold by up to the timeout (10 s),
+  sleeping; it then creates `fired` by path, so if `mktemp` handed the same directory name to
+  another hold in those seconds, that hold would report a timeout (never a false `ok`). And the wrapper and its children inherit the reader's descriptor on the FIFO (Lua
+  can't set close-on-exec); none of them uses it. The helper retries a non-blocking lock
   for 50 ms (to ride over a `held()` probe), prints `busy` and exits 75 if it can't, or writes
   `<id> <pid>` into `.oplock` and prints `ok <pid>`.
 - The helper is found once per process by opening `flock`, `lockf`, and `perl` in the usual

@@ -22,6 +22,9 @@ local bin_cache = {}
 -- Optional test/host override backend: { exec = fn, start = fn }
 M._backend = nil
 
+-- Test hook: called by `M.hold` outside Rex after the wrapper starts and before the reader reads.
+M._before_hold_read = nil
+
 local function shell_quote(s)
   return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
 end
@@ -185,47 +188,65 @@ child_of() {
 ]]
 
 -- Outside Rex, `M.hold` starts the helper under HOLD_WRAPPER with `io.popen(..., "w")` and reads
--- the helper's first line from a FIFO.
+-- its answer from a FIFO, `f`, in a private directory.
 --
--- HOLD_SETUP makes a private directory for the FIFO and starts a timer, independent of the
--- wrapper, that writes `timeout` into the FIFO after $1 seconds. Whatever happens to the wrapper
--- or the helper, the reader's blocking open and reads end by then. The directory stays until the
--- hold ends (the wrapper removes it), and its `release` file is how the owner asks the wrapper to
--- finish. A late `timeout` lands in a FIFO no one reads, or nowhere once the directory is gone.
--- Prints `<dir> <timer pid>`; the directory may contain spaces (a `TMPDIR` can).
+-- Nothing written to a FIFO survives the moment its last descriptor closes, and a blocking
+-- read-only open of a FIFO waits for a writer. So the reader opens `f` read/write (`io.open`
+-- "r+"; Linux and the BSDs allow it on a FIFO, and it never blocks) before anything can write to
+-- it: before the wrapper starts, and before the timer's deadline (see below). From then on every
+-- line written to `f` stays in it until the reader reads it, however late that is, and the
+-- reader never waits on an open. Because the reader is itself a writer it never sees end of file,
+-- so every outcome is an explicit line: `out <line>` for each line of the helper's output, `eof`
+-- when the helper's output ends, `watching <pid>` from the wrapper, `timeout` from the timer.
+--
+-- HOLD_SETUP makes the directory and the FIFO and starts a timer, independent of the wrapper,
+-- that opens `f` at once and, after $1 seconds, creates `fired` and then writes `timeout` into
+-- it. The reader checks for `fired` after its open: if it isn't there yet, the timer's `timeout`
+-- comes after the reader's open, into a FIFO the reader holds; if it is, the reader takes it as
+-- the timeout without reading. Either way the reader learns of the deadline. The directory stays
+-- until the hold ends (the wrapper removes it), and its `release` file is how the owner asks the
+-- wrapper to finish. Prints `<dir> <timer pid>`; the directory may contain spaces (a `TMPDIR` can).
 local HOLD_SETUP = [[
 d=$(mktemp -d "${TMPDIR:-/tmp}/clutch-hold.XXXXXX") || exit 1
 mkfifo -m 600 "$d/f" || { rmdir "$d"; exit 1; }
-( sleep "$1"; printf 'timeout\n' 1<>"$d/f" ) </dev/null >/dev/null 2>&1 &
+( exec 5<>"$d/f" || exit 1; sleep "$1"; : >"$d/fired"; printf 'timeout\n' >&5 ) </dev/null >/dev/null 2>&1 &
 echo "$d $!"
 ]]
 
--- Runs the helper ($2...) with standard output to the FIFO in $1 and standard input from a
--- second FIFO, `$1/in`, whose only writer is this wrapper (descriptor 4). The owner's pipe
--- (this wrapper's standard input) is read by a `cat` of the wrapper's own (c). The hold ends when
--- that `cat` ends: at end of file on the owner's pipe (a release, or the owner exited and no
--- child of it inherited the pipe), or when a watchdog stops it because the owner created
--- `$1/release` or is gone (this wrapper was reparented). Either way the wrapper then closes
--- descriptor 4, so the helper and anything under it read end of file and exit by themselves.
+-- Runs the helper ($2...) with standard input from a FIFO, `$1/in`, whose only writer is this
+-- wrapper (descriptor 4), and standard output to a FIFO, `$1/out`, read by a relay (r) that
+-- copies each line to `$1/f` as `out <line>` and then writes `eof`. The owner's pipe (this
+-- wrapper's standard input) is read by a `cat` of the wrapper's own (c). The hold ends when that
+-- `cat` ends: at end of file on the owner's pipe (a release, or the owner exited and no child of
+-- it inherited the pipe), or when a watchdog stops it because the owner created `$1/release` or
+-- is gone (this wrapper was reparented). Either way the wrapper then closes descriptor 4, so the
+-- helper and anything under it read end of file and exit by themselves.
 --
 -- Lua can't mark the owner's pipe close-on-exec, so a child the owner starts (`os.execute`) can
 -- inherit its write end; that is why the owner's end of file alone isn't enough. No process is
 -- found or killed through a `ps` snapshot of a tree: the wrapper signals only its own children
--- (the `cat`, the watchdog, and a helper that ignores end of file), each after checking that it
--- is still the wrapper's child, and the owner's exit is seen as the wrapper's reparenting, not
--- from the owner's PID, which could be reused.
+-- (the `cat`, the watchdog, and a helper or relay that outlives the helper's end of file), each
+-- after checking that it is still the wrapper's child, and the owner's exit is seen as the
+-- wrapper's reparenting, not from the owner's PID, which could be reused.
 --
--- The wrapper reports `watching <helper pid>` on the FIFO once the watchdog runs, then lets go of
--- the FIFO. The reader acknowledges an acquisition only after both the helper's line and that
--- report, so a helper whose watchdog couldn't start is never handed out.
+-- The wrapper reports `watching <helper pid>` on `f` once the watchdog runs, then lets go of `f`.
+-- The reader acknowledges an acquisition only after both the helper's line and that report, so a
+-- helper whose watchdog couldn't start is never handed out. The wrapper and everything under it
+-- also inherit the reader's descriptor on `f`; they never use it, and nothing waits for `f`'s end
+-- of file.
 local HOLD_WRAPPER = CHILD_OF .. [[
 d=$1; shift
 owner=$PPID
 exec 3<&0 </dev/null
 exec 1<>"$d/f" 2>/dev/null || exit 1
-mkfifo -m 600 "$d/in" || exit 1
-exec 4<>"$d/in" || exit 1
-"$@" <"$d/in" 3<&- 4>&- &
+{ mkfifo -m 600 "$d/in" && mkfifo -m 600 "$d/out" && exec 4<>"$d/in"; } || { echo eof; exit 1; }
+(
+  while IFS= read -r l; do printf 'out %s\n' "$l"; done
+  [ -n "$l" ] && printf 'out %s\n' "$l"
+  echo eof
+) <"$d/out" 3<&- 4>&- &
+r=$!
+"$@" <"$d/in" >"$d/out" 3<&- 4>&- &
 h=$!
 cat <&3 >/dev/null 4>&- &
 c=$!
@@ -242,8 +263,9 @@ wait "$c"
 exec 4>&-
 child_of "$w" $$ && kill "$w"
 i=0
-while [ "$i" -lt 5 ] && child_of "$h" $$; do sleep 0.1; i=$((i + 1)); done
+while [ "$i" -lt 5 ] && { child_of "$h" $$ || child_of "$r" $$; }; do sleep 0.1; i=$((i + 1)); done
 child_of "$h" $$ && kill -KILL "$h"
+child_of "$r" $$ && kill "$r"
 wait
 rm -rf "$d"
 exit 0
@@ -267,7 +289,8 @@ exit 0
 ---@param argv string[]
 ---@param timeout? number seconds to wait for the first line (default 10)
 ---@return string? line the first line printed (without the newline), nil if none
----@return ClutchProcessHolder? holder set only while the helper is still running
+---@return ClutchProcessHolder? holder set only while the helper is still running (outside Rex, only
+---  when its line starts with `ok`: any other line is its final answer)
 ---@return string? err why no line was read
 function M.hold(argv, timeout)
   timeout = timeout or 10
@@ -332,6 +355,28 @@ function M.hold(argv, timeout)
     return nil, nil, "Could not create a FIFO for " .. tostring(argv[1])
   end
   local fifo = dir .. "/f"
+  local timed_out = ("Timed out after %ds waiting for %s"):format(timeout, tostring(argv[1]))
+  local function remove_dir()
+    for _, name in ipairs({ "release", "in", "out", "fired", "f" }) do
+      os.remove(dir .. "/" .. name)
+    end
+    os.remove(dir)
+  end
+  -- Open the reader before anything but the timer can write (see HOLD_SETUP). Read/write, so the
+  -- open never blocks and what is written stays in the FIFO until it is read.
+  local r = io.open(fifo, "r+")
+  if not r then
+    remove_dir()
+    return nil, nil, "Could not open the FIFO for " .. tostring(argv[1])
+  end
+  -- The timer fired before the reader was open: its `timeout` may be lost, so take it from here.
+  local fired = io.open(dir .. "/fired", "r")
+  if fired then
+    fired:close()
+    r:close()
+    remove_dir()
+    return nil, nil, timed_out
+  end
   -- `exec`, so the wrapper replaces the shell `io.popen` runs and its parent is this process.
   -- Without it, `dash` (Debian and Ubuntu's `/bin/sh`) forks the wrapper and waits: the
   -- wrapper's parent is that shell, which outlives this process for as long as the helper runs,
@@ -342,36 +387,36 @@ function M.hold(argv, timeout)
   end
   local p = io.popen(table.concat(parts, " "), "w")
   if not p then
-    os.remove(fifo)
-    os.remove(dir)
+    r:close()
+    remove_dir()
     return nil, nil, "Failed to start " .. tostring(argv[1])
   end
-  -- Blocks until the wrapper (or the timer) opens the FIFO for writing. Then read the helper's
-  -- first line and the wrapper's `watching <pid>`, until the timer's `timeout` or end of file
-  -- (the helper exited and the wrapper let go of the FIFO).
-  local line, group, why
-  local r = io.open(fifo, "r")
-  if r then
-    while true do
-      local l = r:read("*l")
-      if not l then
-        break
-      end
-      local g = l:match("^watching (%d+)$")
-      if l == "timeout" then
-        why = ("Timed out after %ds waiting for %s"):format(timeout, tostring(argv[1]))
-        break
-      elseif g then
-        group = g
-      elseif not line then
-        line = l
-      end
-      if line and (group or not line:match("^ok")) then
-        break
-      end
-    end
-    r:close()
+  if M._before_hold_read then
+    M._before_hold_read()
   end
+  -- Read the helper's first line and the wrapper's `watching <pid>`, until the timer's `timeout`
+  -- or `eof` (the helper's output ended). The timer always writes `timeout` or has left `fired`
+  -- (checked above), so this ends by the deadline.
+  local line, group, why
+  while true do
+    local l = r:read("*l")
+    if not l or l == "eof" then
+      break
+    end
+    local g = l:match("^watching (%d+)$")
+    if l == "timeout" then
+      why = timed_out
+      break
+    elseif g then
+      group = g
+    elseif not line and l:sub(1, 4) == "out " then
+      line = l:sub(5)
+    end
+    if line and (group or not line:match("^ok")) then
+      break
+    end
+  end
+  r:close()
   local closed = false
   -- Ends the hold: the `release` file stops the wrapper's reader even if a child of this process
   -- inherited the pipe (within the watchdog's one-second poll); closing the pipe stops it at once
@@ -388,12 +433,9 @@ function M.hold(argv, timeout)
     end
     p:close()
     -- In case the wrapper never got as far as removing it.
-    os.remove(dir .. "/release")
-    os.remove(dir .. "/in")
-    os.remove(fifo)
-    os.remove(dir)
+    remove_dir()
   end
-  if line and group then
+  if line and group and line:match("^ok") then
     return line, { line = line, running = function() return nil end, close = close }, nil
   end
   -- No acquisition to acknowledge: end the hold now (the helper may hold what it was started for,
