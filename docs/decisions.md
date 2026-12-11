@@ -213,6 +213,28 @@ tampered pin by overwriting it, and moving the checkout while keeping the bad pi
 two disagreeing. Clean, Install, Build, Restore, and an update limited to other plugins write the
 entry back unchanged; Install and Restore fail on it, as before.
 
+Review 6 found two holes in that. With `pin = true`, Update and Sync of everything skipped the
+plugin as pinned before looking at its entry, and reported success; and Sync, having reported the
+plugin as failed, still ran its pending build in the checkout. Now, for each early skip in an
+Update (and Sync's update step), in order:
+- local, `dev`, and virtual plugins are skipped as before: they have no entry to keep
+  (`Lock.update` drops theirs). Disabled plugins aren't in the run at all; their entry is kept as
+  written and not reported.
+- a plugin that isn't installed, or whose directory isn't a repository, is skipped as before: that
+  is Install's business, and Install fails a rejected entry.
+- a rejected entry is reported next, before the pinned skip. A pinned plugin is reported even when
+  the update names it: a pinned plugin is never updated, so naming it can't repair the entry, and
+  the message says to edit or remove the entry, or unpin the plugin and update it by name.
+- clutch.rex's own entry: a checkout outside the plugin root (or one git can't read) is skipped
+  first, since it isn't managed here and `Lock.update` doesn't write its entry from it. Otherwise
+  the rejected entry is reported before the pinned skip (as for plugins) and before the
+  local-changes skip; a self-update that names a clutch.rex with local changes still skips it for
+  those, since they must go before it can update and repair the entry.
+The failure carries `rejected_pin = true`, and Sync's build step skips those plugins (listed as
+skipped, not failed again), as it already did for missing submodules. Sync's other steps don't
+write into the checkout: Install skips installed plugins, Clean removes only unmanaged
+directories, and shell snapshots and loaders are written under the state and config directories.
+
 **Trade-offs:** Restore compares commits only, so it accepts the locked commit from a fork the
 lockfile didn't name. A malformed entry blocks installing its plugin with `lockfile_install` on
 until it is fixed or removed, rather than falling back to the remote tip. An installed plugin with
