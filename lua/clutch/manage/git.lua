@@ -870,8 +870,20 @@ local function remove_file(path)
   return false, "Could not remove " .. path .. ": " .. tostring(err)
 end
 
+--- Whether this process still holds the operation lock (or runs outside any operation). Hold-back
+--- state (the discard record, the submodule mark) is removed only while it does: once the lock is
+--- lost, what is there may be the current owner's, and leaving it only holds the plugin back.
+---@return boolean
+local function still_owner()
+  return (pcall(Oplock.ensure))
+end
+
+--- What a failed run says when the discard record it should have removed is still there.
+M.RECORD_LEFT = "the record of the unfinished forced update could not be removed, so the plugin stays held back until a forced update or restore finishes"
+
 --- Forget the unfinished forced discard in `dir` (see `M.DISCARD_RECORD`), once HEAD, the index,
---- and the files agree.
+--- and the files agree. Raises (`Oplock.ensure`) when the operation lock is lost: the record is
+--- then left for the current owner.
 ---@param dir string
 ---@return boolean ok
 ---@return string? err
@@ -880,7 +892,12 @@ function M.finish_discard(dir)
   if kind == "gitfile" or kind == "none" then
     return true, nil
   end
-  return remove_file(discard_record(dir))
+  Oplock.ensure()
+  local ok, err = remove_file(discard_record(dir))
+  if not ok then
+    return false, tostring(err) .. "; " .. M.RECORD_LEFT
+  end
+  return true, nil
 end
 
 --- What `.git/index.lock` holds while a `discard_changes` run owns it: a line no git command
@@ -934,8 +951,33 @@ local function sweep_private(gitdir, own)
   end
 end
 
---- How many paths go on one command line.
+--- How many paths, and how many bytes of them, go on one command line. The byte budget keeps
+--- each command far below the system's limits whatever the path lengths: 1 MiB of arguments
+--- and environment on macOS, and, outside Rex, where the command runs as one `sh -c` string,
+--- Linux's 128 KiB for a single argument.
 local PATH_BATCH = 200
+local ARG_BYTES = 64 * 1024
+
+--- Split `items` (strings, or anything `size(item)` measures) into runs that each fit one command
+--- line: at most `PATH_BATCH` items and `ARG_BYTES` bytes. Returns `{first, last}` index pairs.
+---@param items any[]
+---@param size? fun(item: any): integer
+---@return integer[][]
+local function arg_ranges(items, size)
+  local ranges, first, bytes = {}, 1, 0
+  for i = 1, #items do
+    local n = (size and size(items[i]) or #items[i]) + 1
+    if i > first and (i - first >= PATH_BATCH or bytes + n > ARG_BYTES) then
+      ranges[#ranges + 1] = { first, i - 1 }
+      first, bytes = i, 0
+    end
+    bytes = bytes + n
+  end
+  if #items >= first then
+    ranges[#ranges + 1] = { first, #items }
+  end
+  return ranges
+end
 
 --- The work of `discard_changes` (see there) once this run's private directory is named. `st`
 --- tracks what the run owns, so the caller can clean up after a return or an error: `st.lock` is
@@ -1011,10 +1053,10 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
 
   --- Run `prefix` followed by `paths`, a batch of paths at a time.
   local function batched(prefix, paths, extra)
-    for first = 1, #paths, PATH_BATCH do
+    for _, r in ipairs(arg_ranges(paths)) do
       local args = {}
       Util.list_extend(args, prefix)
-      for i = first, math.min(first + PATH_BATCH - 1, #paths) do
+      for i = r[1], r[2] do
         args[#args + 1] = paths[i]
       end
       local out, berr = run(args, extra)
@@ -1029,9 +1071,9 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
   --- as `dir/`), as a set.
   local function others(paths)
     local listed = {}
-    for first = 1, #paths, PATH_BATCH do
+    for _, r in ipairs(arg_ranges(paths)) do
       local args = { "--literal-pathspecs", "ls-files", "--others", "-z", "--" }
-      for i = first, math.min(first + PATH_BATCH - 1, #paths) do
+      for i = r[1], r[2] do
         args[#args + 1] = paths[i]
       end
       local out, lerr = list_z(dir, args, env)
@@ -1049,12 +1091,12 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
   --- conversion), in order. With `write`, the objects are written too (`-w`).
   local function raw_hashes(files, write)
     local hashes = {}
-    for first = 1, #files, PATH_BATCH do
+    for _, r in ipairs(arg_ranges(files)) do
+      local first, last = r[1], r[2]
       local args = { "hash-object", "--no-filters", "--" }
       if write then
         table.insert(args, 2, "-w")
       end
-      local last = math.min(first + PATH_BATCH - 1, #files)
       for i = first, last do
         args[#args + 1] = files[i]
       end
@@ -1183,7 +1225,7 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
       if not written then
         return nil, werr
       end
-      local args = { "update-index", "--add" }
+      local entries = {}
       for i, e in ipairs(own_files) do
         if written[i] ~= e.blob then
           return nil,
@@ -1192,12 +1234,21 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
               e.path
             )
         end
-        args[#args + 1] = "--cacheinfo"
-        args[#args + 1] = e.mode .. "," .. e.blob .. "," .. e.path
+        entries[i] = e.mode .. "," .. e.blob .. "," .. e.path
       end
-      local ok3, uerr = run(args)
-      if not ok3 then
-        return nil, uerr
+      -- Batched like the paths: one `--cacheinfo` per entry.
+      for _, r in ipairs(arg_ranges(entries, function(x)
+        return #x + #"--cacheinfo" + 1
+      end)) do
+        local args = { "update-index", "--add" }
+        for i = r[1], r[2] do
+          args[#args + 1] = "--cacheinfo"
+          args[#args + 1] = entries[i]
+        end
+        local ok3, uerr = run(args)
+        if not ok3 then
+          return nil, uerr
+        end
       end
     end
     return taken, nil
@@ -1382,6 +1433,28 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
     for _, p in ipairs(written and fresh_paths or {}) do
       any = any or written[p] == true
     end
+    if same == nil and same_index ~= nil and not any then
+      -- Files this run took back hold the recorded blobs' bytes, but a clean filter maps those
+      -- bytes to something else, so git sees them as changed and refuses (nothing changed).
+      local differ = list_z(dir, { "diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--ignore-submodules" }, env)
+      local only_taken = differ ~= nil and #differ > 0
+      for _, p in ipairs(differ or {}) do
+        only_taken = only_taken and taken_back[p] == true
+      end
+      if only_taken then
+        return false,
+          ("Can't finish the unfinished forced update in %s: %s %s exactly what an earlier run checked out, but %s clean filter changes %s, so git won't replace %s; move %s out of the plugin and retry (still held back)"):format(
+            dir,
+            table.concat(differ, ", "),
+            #differ == 1 and "holds" or "hold",
+            #differ == 1 and "its" or "their",
+            #differ == 1 and "it" or "them",
+            #differ == 1 and "it" or "them",
+            #differ == 1 and "it" or "them"
+          ),
+          true
+      end
+    end
     if same == nil or same_index == nil or any then
       return false,
         "The checkout stopped partway ("
@@ -1398,7 +1471,14 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
       rok, rerr2 = M.finish_discard(dir)
     end
     if not rok then
-      return false, tostring(rerr2)
+      -- The user's files are untouched, but the record is still there and holds the plugin back.
+      local left = Fs.present(discard_record(dir))
+      return false,
+        "Local files are in the way (nothing changed; move them and retry): "
+          .. tostring(err)
+          .. "; "
+          .. tostring(rerr2)
+          .. ((left and not tostring(rerr2):find(M.RECORD_LEFT, 1, true)) and ("; " .. M.RECORD_LEFT) or "")
     end
     return false, "Local files are in the way (nothing changed; move them and retry): " .. tostring(err)
   end
@@ -1514,6 +1594,15 @@ local function submodule_mark(dir)
   return nil
 end
 
+--- Why a plugin whose ordinary checkout stopped partway is held back (the mark holds
+--- `PARTIAL_MARK`): HEAD didn't move, but files or the index may have.
+M.CHECKOUT_INCOMPLETE = "an update or restore stopped partway through its checkout, so its files may be half changed"
+  .. " (run it again; if its files no longer match the target, with force=true)"
+
+--- What the mark holds when an ordinary checkout stopped partway, as opposed to one whose
+--- submodules aren't set up yet.
+local PARTIAL_MARK = "checkout stopped partway"
+
 --- Why a managed checkout whose `.git` can't be read is held back: whether a run left it half
 --- changed can't be told.
 M.GIT_UNREADABLE = "its git metadata can't be read, so whether an update left it half changed is unknown"
@@ -1543,8 +1632,12 @@ function M.incomplete_reason(plugin)
   if present then
     return M.DISCARD_INCOMPLETE, err and ("can't read the record: " .. err) or nil
   end
-  present, err = Fs.present(Util.join(plugin.dir, ".git", M.SUBMODULE_MARK))
+  local mark = Util.join(plugin.dir, ".git", M.SUBMODULE_MARK)
+  present, err = Fs.present(mark)
   if present then
+    if not err and (Fs.read_file(mark) or ""):sub(1, #PARTIAL_MARK) == PARTIAL_MARK then
+      return M.CHECKOUT_INCOMPLETE, nil
+    end
     return M.SUBMODULES_INCOMPLETE, err and ("can't read the mark: " .. err) or nil
   end
   return nil
@@ -1562,12 +1655,17 @@ end
 M.MARK_LEFT = "the submodule mark could not be removed, so the plugin stays held back until an update or restore finishes its submodules"
 
 --- Remove the mark a refused checkout wrote. Returns false when it is still there afterwards
---- (the removal failed), which holds the plugin back at the next config load.
+--- (the removal failed), which holds the plugin back at the next config load. Never removes it
+--- once the operation lock is lost (second result true): the mark may be the current owner's.
 ---@param mark string
 ---@return boolean gone
+---@return boolean? lost
 local function drop_mark(mark)
+  if not still_owner() then
+    return false, true
+  end
   os.remove(mark)
-  return not Fs.present(mark)
+  return not Fs.present(mark), nil
 end
 
 --- Write the mark (see `M.submodules_incomplete`) unless it is there already.
@@ -1622,6 +1720,37 @@ function M.ensure_upstream(dir, branch, ref, missing_only)
   return true, nil
 end
 
+--- Whether the index and the working tree of `dir` already hold commit `sha` (tracked files only;
+--- submodules ignored), so a checkout to it would change no file.
+---@param dir string
+---@param sha string
+---@return boolean
+local function at_commit(dir, sha)
+  local idx = M.exec({ "diff-index", "--cached", "--quiet", "--ignore-submodules", sha, "--" }, { cwd = dir })
+  if not idx or not idx.ok then
+    return false
+  end
+  local wt = M.exec({ "diff", "--quiet", "--no-ext-diff", "--no-textconv", "--ignore-submodules" }, { cwd = dir })
+  return wt ~= nil and wt.ok == true
+end
+
+--- What an ordinary checkout can change in `dir`, as one string: the status of every tracked and
+--- untracked path against HEAD and the index (the checkout writes only paths it tracks, so
+--- whatever it wrote shows here; ignored files, which it doesn't overwrite, are left out). Equal before and after a failed
+--- checkout means it changed nothing. nil when git can't say.
+---@param dir string
+---@return string?
+local function checkout_state(dir)
+  local res = M.exec(
+    { "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=all" },
+    { cwd = dir }
+  )
+  if not res or not res.ok then
+    return nil
+  end
+  return res.stdout
+end
+
 --- Checkout the resolved target for an already-cloned plugin.
 ---
 --- Uncommitted changes to tracked files stop the checkout unless `force` is set; then they are
@@ -1665,6 +1794,7 @@ function M.checkout(plugin, target, opts)
   opts = opts or {}
   local dir = plugin.dir
   local discard = false
+  local sha
   if not opts.fresh then
     local pending, perr = M.discard_pending(dir)
     if pending and not opts.force then
@@ -1672,18 +1802,30 @@ function M.checkout(plugin, target, opts)
     end
     local info = M.info(dir)
     if info and (info.dirty or pending) then
-      if not opts.force then
-        return false, "Working tree has uncommitted changes (skipping checkout)"
+      if opts.force then
+        discard = true
+      else
+        -- An ordinary checkout that stopped after writing the index and the files (a ref it
+        -- couldn't move, say) leaves them at the target with HEAD behind. Then the checkout
+        -- changes no file, so it may finish without force; any other change stops it.
+        sha = target.commit or M.rev_parse(dir, target.ref)
+        if not (sha and at_commit(dir, sha)) then
+          local held = M.incomplete_reason(plugin) == M.CHECKOUT_INCOMPLETE
+          return false,
+            "Working tree has uncommitted changes (skipping checkout)"
+              .. (held and ("; held back: " .. M.CHECKOUT_INCOMPLETE) or "")
+        end
       end
-      discard = true
     end
   end
-  local sha = target.commit or M.rev_parse(dir, target.ref)
+  sha = sha or target.commit or M.rev_parse(dir, target.ref)
   if not sha then
     return false, "Could not resolve " .. tostring(target.ref) .. " (nothing changed)"
   end
 
-  local mark = plugin.submodules ~= false and submodule_mark(dir) or nil
+  -- The mark holds the plugin back while the checkout is unfinished, whether or not the plugin
+  -- sets `submodules = false` (`update_submodules` removes it at the end either way).
+  local mark = submodule_mark(dir)
   local new_mark = mark ~= nil and not Fs.present(mark)
   if new_mark then
     local ok, err = write_mark(mark)
@@ -1691,12 +1833,18 @@ function M.checkout(plugin, target, opts)
       return false, err
     end
   end
+  -- HEAD before anything changes, to tell whether a failed checkout moved it.
+  local info_head = M.head_commit(dir) or M.rev_parse(dir, "HEAD")
   -- `changed`: files may have changed; then a failure keeps the mark, and is reported as a
   -- change. `moved`: HEAD has moved.
   local st = { changed = false, moved = false }
   local function refused(err)
-    if new_mark and not st.changed and not drop_mark(mark) then
-      return false, tostring(err) .. "; " .. M.MARK_LEFT, nil, true, true
+    if new_mark and not st.changed then
+      -- Only while this run still owns the operation: otherwise the error path leaves it.
+      Oplock.ensure()
+      if not drop_mark(mark) then
+        return false, tostring(err) .. "; " .. M.MARK_LEFT, nil, true, true
+      end
     end
     return false, err, nil, st.changed or nil
   end
@@ -1732,13 +1880,35 @@ function M.checkout(plugin, target, opts)
     else
       Util.list_extend(args, { "--detach", sha })
     end
+    -- What an ordinary checkout may change, to tell a refusal (nothing changed) from a checkout
+    -- that stopped partway (`checkout_state`). A forced one has its record instead.
+    local state_before = not discard and checkout_state(dir) or nil
     local res, err = M.exec(args, { cwd = dir })
     if not res or not res.ok then
       err = err or (res and Util.trim(res.stderr)) or ("git checkout failed for " .. plugin.name)
       if st.moved then
+        -- The forced path's `checkout -B` after `update-ref`: the record is still there.
         return false, err, true, true
       end
-      return refused(err)
+      local now = M.head_commit(dir) or M.rev_parse(dir, "HEAD")
+      local state_after = state_before and checkout_state(dir) or nil
+      if now ~= nil and now ~= info_head and info_head ~= nil then
+        -- HEAD moved after all: report it like any moved checkout; the mark stays.
+        st.moved, st.changed = true, true
+        return false, err, true, true
+      end
+      if state_before and state_after and state_before == state_after then
+        return refused(err)
+      end
+      -- It stopped partway, or that can't be told: keep holding the plugin back.
+      st.changed = true
+      if mark then
+        Fs.write_in_dir(mark, PARTIAL_MARK .. "\n")
+      end
+      return false,
+        "The checkout stopped partway (" .. tostring(err) .. "); the plugin is held back until an update or restore finishes it",
+        nil,
+        true
     end
     -- HEAD has moved: from here on a failure is reported with `moved`.
     st.moved = true
@@ -1781,9 +1951,16 @@ function M.checkout(plugin, target, opts)
     if st.changed or st.moved or M.partially_changed(a) then
       error(M.partial_error(a, dir, plugin.name), 0)
     end
-    if new_mark and not Fs.present(discard_record(dir)) and not drop_mark(mark) then
-      -- The mark stays and holds the plugin back: a change the caller must report.
-      error(M.partial_error(a, dir, plugin.name, { partial = false, list = "marked" }), 0)
+    if new_mark and not Fs.present(discard_record(dir)) then
+      local gone, lost = drop_mark(mark)
+      if lost then
+        -- No longer this operation's: the mark may be the current owner's. Left as it is, it
+        -- holds the plugin back until an update or restore finishes.
+        error(tostring(a) .. " (the submodule mark was left for the operation's current owner)", 0)
+      elseif not gone then
+        -- The mark stays and holds the plugin back: a change the caller must report.
+        error(M.partial_error(a, dir, plugin.name, { partial = false, list = "marked" }), 0)
+      end
     end
     error(a, 0)
   end
@@ -1804,8 +1981,17 @@ function M.update_submodules(plugin)
     return false, "Not setting up submodules: " .. M.DISCARD_INCOMPLETE
   end
   local mark = submodule_mark(dir)
+  if mark and M.incomplete_reason(plugin) == M.CHECKOUT_INCOMPLETE then
+    -- An ordinary checkout stopped partway: the mark goes only once the files and the index
+    -- are at HEAD again (a later checkout, or a forced discard, puts them there).
+    local head = M.head_commit(dir) or M.rev_parse(dir, "HEAD")
+    if not (head and at_commit(dir, head)) then
+      return false, "Held back: " .. M.CHECKOUT_INCOMPLETE
+    end
+  end
   if plugin.submodules == false or not Fs.fast_file_exists(Util.join(dir, ".gitmodules")) then
     if mark then
+      Oplock.ensure()
       return remove_file(mark)
     end
     return true, nil
@@ -1822,6 +2008,7 @@ function M.update_submodules(plugin)
   end
   if mark then
     -- A mark that stays holds the plugin back, so this hasn't finished until it is gone.
+    Oplock.ensure()
     return remove_file(mark)
   end
   return true, nil

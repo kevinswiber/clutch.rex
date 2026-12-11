@@ -37,12 +37,13 @@ local function snapshot(dir, file)
   }
 end
 
-local function assert_unchanged(dir, file, before, what)
+--- `held` is the hold-back reason expected afterwards (nil: none).
+local function assert_unchanged(dir, file, before, what, held)
   local now = snapshot(dir, file)
   T.assert_eq(now.head, before.head, what .. ": HEAD")
   T.assert_eq(now.file, before.file, what .. ": tracked edit kept")
   T.assert_eq(now.index, before.index, what .. ": index unchanged")
-  T.assert_eq(Git.incomplete_reason(Config.plugins[Util.basename(dir)]), nil, what .. ": not held back")
+  T.assert_eq(Git.incomplete_reason(Config.plugins[Util.basename(dir)]), held, what .. ": hold-back")
   T.assert_true(not Fs.exists(Util.join(dir, ".git", Git.DISCARD_RECORD)), what .. ": no record")
   F.assert_cleaned_up(dir)
 end
@@ -212,7 +213,8 @@ T.test("a forced update that loses the operation lock while it holds the index l
   local dir, file = staged_and_edited("lw")
   local before = snapshot(dir, file)
   lose_lock_at("write-tree")
-  assert_unchanged(dir, file, before, "lost the lock")
+  -- The mark the run wrote stays: once the lock is lost it may be the new owner's (review 10).
+  assert_unchanged(dir, file, before, "lost the lock", Git.SUBMODULES_INCOMPLETE)
 end)
 
 T.test("a forced update that loses the operation lock leaves an index lock that isn't its own", function()
