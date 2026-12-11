@@ -97,4 +97,83 @@ T.test("a forced update that loses the operation lock after files changed reload
   F.assert_recovers(dir, before, target, "sp")
 end)
 
+--- Install plugin `name` through Script.main with its own config; returns its dir and repo.
+local function script_installed(name)
+  local repo = T.make_repo(name, name)
+  local config = make_config(Util.join(T.tmp, name), repo.url)
+  Fs.write_file(config, (Fs.read_file(config):gsub("name = 'sp'", "name = '" .. name .. "'")))
+  T.assert_eq(Script.main({ cmd = "install", config = config }, {
+    print = function() end,
+    reload = function()
+      return { reloaded = true }
+    end,
+  }), 0)
+  return Config.plugins[name].dir, repo, config
+end
+
+--- Script.main `args` with the operation lock lost as soon as Git.checkout returns. Returns
+--- the exit status and how many reloads it asked for.
+local function lost_after_checkout(args)
+  local lost, reloads, code = false, 0, nil
+  F.patched(Git, "checkout", function(checkout)
+    return function(...)
+      local a, b, c, d = checkout(...)
+      lost = true
+      return a, b, c, d
+    end
+  end, function()
+    F.patched(Oplock, "ensure", function(ensure)
+      return function()
+        if lost then
+          error(Oplock.LOST .. " (injected)", 0)
+        end
+        return ensure()
+      end
+    end, function()
+      code = Script.main(args, {
+        print = function() end,
+        reload = function()
+          reloads = reloads + 1
+          return { reloaded = true }
+        end,
+      })
+    end)
+  end)
+  return code, reloads
+end
+
+T.test("an update that loses the operation lock right after its checkout still reloads", function()
+  local dir, repo, config = script_installed("sl")
+  local target = repo.commit("x.txt", "x\n")
+  local code, reloads = lost_after_checkout({ cmd = "update", config = config })
+  T.assert_eq(code, 1)
+  T.assert_eq(Git.head_commit(dir), target, "HEAD reached the target")
+  T.assert_eq(reloads, 1, "reloaded")
+  local last = Job.last()
+  T.assert_eq(last.changed, true, last.summary)
+  T.assert_true(last.summary:find("sl", 1, true), last.summary)
+end)
+
+T.test("a forced update whose publish failed and that then lost the lock still reloads", function()
+  local dir, repo, config = script_installed("sx")
+  repo.commit("x.txt", "x\n")
+  Fs.write_file(Util.join(dir, "lua", "sx", "init.lua"), "return 'edit'\n")
+  local code, reloads
+  F.patched(os, "rename", function(rename)
+    return function(from, to)
+      if F.private_index(dir, from) then
+        return nil, "injected failure"
+      end
+      return rename(from, to)
+    end
+  end, function()
+    code, reloads = lost_after_checkout({ cmd = "update", force = true, config = config })
+  end)
+  T.assert_eq(code, 1)
+  T.assert_eq(reloads, 1, "reloaded")
+  T.assert_eq(Job.last().changed, true)
+  T.assert_true(Job.last().summary:find("held back", 1, true), Job.last().summary)
+  T.assert_true(Fs.present(Util.join(dir, ".git", Git.DISCARD_RECORD)), "journal kept")
+end)
+
 T.finish()

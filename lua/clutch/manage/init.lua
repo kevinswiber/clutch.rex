@@ -166,6 +166,29 @@ local function should_verify_signature(plugin)
   return Config.options.security and Config.options.security.verify_signature == true or false
 end
 
+--- The checkouts the current operation has changed so far (see `note_change`), so a change
+--- the operation already knew about survives an error raised later (the operation lock lost,
+--- a lockfile or status write that fails): `locked` attaches them to the error, and the
+--- background script reports them and reloads. Reset at the start of each public operation.
+local op_changes = {}
+
+--- Record that `name`'s checkout in `dir` changed: `list` is the summary list it belongs in
+--- ("installed", "updated", "restored"); `partial` when its files may be half changed (it is
+--- held back until a forced run finishes).
+---@param name string
+---@param dir string
+---@param list string
+---@param partial? boolean
+local function note_change(name, dir, list, partial)
+  op_changes[#op_changes + 1] = { name = name, dir = dir, list = list, partial = partial == true }
+end
+
+--- The changes the current operation has recorded so far (see `note_change`).
+---@return {name: string, dir: string, list: string, partial: boolean}[]
+function M.changes()
+  return Util.tbl_deep_extend("force", {}, op_changes)
+end
+
 --- A copy of `plugin` that clones into a private staging directory under the plugin root.
 --- Staging names start with `.`, which no plugin name may, so they never collide with plugins.
 ---@param plugin table
@@ -222,12 +245,15 @@ end
 ---@param to string
 ---@return boolean ok
 ---@return string? err
-local function promote(from, to)
+local function promote(from, to, name)
   Oplock.ensure()
   local ok, err = Fs.rename_noreplace(from, to)
   if not ok then
     Fs.rm_rf(from)
     return false, err
+  end
+  if name then
+    note_change(name, to, "installed")
   end
   Oplock.ensure()
   os.remove(to .. ".cloning")
@@ -365,7 +391,7 @@ local function install_unlocked(opts)
         pending = ok_ref
       end
       if ok_ref then
-        ok_ref, ref_err = promote(staged.dir, plugin.dir)
+        ok_ref, ref_err = promote(staged.dir, plugin.dir, plugin.name)
         if not ok_ref and pending then
           Builds.forget({ plugin.name })
         end
@@ -482,6 +508,14 @@ local function apply_update(plugin, summary, force)
   end
   local discard = force and (before.dirty or pending)
   local incomplete = Git.submodules_incomplete(plugin)
+  -- A checkout that stopped between `checkout -B` and setting up tracking left the branch at
+  -- the target without its upstream: set it up now (only git config changes).
+  if same and target.kind == "branch" and before.branch == target.branch then
+    local uok, uerr = Git.ensure_upstream(plugin.dir, target.branch, target.ref)
+    if not uok then
+      return fail(uerr)
+    end
+  end
   if same and not discard and not incomplete then
     summary.up_to_date[#summary.up_to_date + 1] = plugin.name
     return
@@ -496,6 +530,7 @@ local function apply_update(plugin, summary, force)
   --- Report a forced discard that failed after it started changing files: HEAD didn't move,
   --- but the files did, and the plugin is now held back, so the run must reload.
   local function partly_discarded()
+    note_change(plugin.name, plugin.dir, "updated", true)
     summary.updated[#summary.updated + 1] = {
       name = plugin.name,
       from = before.short_commit or before.commit,
@@ -517,7 +552,13 @@ local function apply_update(plugin, summary, force)
         return fail(derr)
       end
     end
+    if discard then
+      note_change(plugin.name, plugin.dir, "updated")
+    end
     local reconciled = finish_submodules(plugin, summary)
+    if reconciled ~= nil then
+      note_change(plugin.name, plugin.dir, "updated")
+    end
     if discard or reconciled then
       summary.updated[#summary.updated + 1] = {
         name = plugin.name,
@@ -534,6 +575,9 @@ local function apply_update(plugin, summary, force)
   end
 
   local cok, cerr, moved, changed = Git.checkout(plugin, target, { force = force })
+  if cok or moved then
+    note_change(plugin.name, plugin.dir, "updated", not cok)
+  end
   if not cok and not moved then
     if changed then
       partly_discarded()
@@ -759,6 +803,7 @@ local function update_me(me, summary, named)
     summary.failed[#summary.failed + 1] = { name = me.name, error = serr }
     return
   end
+  note_change(me.name, me.dir, "updated")
   local after = Git.info(me.dir) or {}
   summary.updated[#summary.updated + 1] = {
     name = me.name,
@@ -947,6 +992,8 @@ local function restore_me(me, entry, summary)
     local sok, serr = swap_me(me, staged)
     if not sok then
       err = serr
+    else
+      note_change(me.name, me.dir, "restored")
     end
   end
   if err or not staged then
@@ -1002,6 +1049,7 @@ local function restore_plugin(plugin, entry, summary, force)
   end
   --- See `partly_discarded` in apply_update.
   local function partly_discarded()
+    note_change(plugin.name, plugin.dir, "restored", true)
     summary.restored[#summary.restored + 1] = {
       name = plugin.name,
       from = info.short_commit,
@@ -1019,7 +1067,13 @@ local function restore_plugin(plugin, entry, summary, force)
         return fail(derr)
       end
     end
+    if discard then
+      note_change(plugin.name, plugin.dir, "restored")
+    end
     local reconciled = finish_submodules(plugin, summary)
+    if reconciled ~= nil then
+      note_change(plugin.name, plugin.dir, "restored")
+    end
     if discard or reconciled then
       summary.restored[#summary.restored + 1] = {
         name = plugin.name,
@@ -1032,6 +1086,9 @@ local function restore_plugin(plugin, entry, summary, force)
     return
   end
   local cok, cerr, moved, changed = Git.checkout(plugin, { kind = "commit", ref = sha, commit = sha }, { force = force })
+  if cok or moved then
+    note_change(plugin.name, plugin.dir, "restored", not cok)
+  end
   if not cok and not moved then
     if changed then
       partly_discarded()
@@ -1332,12 +1389,23 @@ local function locked(fn, fields)
   local on_busy = type(fields) == "function" and fields or busy(fields)
   return function(opts)
     return Oplock.with_lock(function()
-      -- Plugins installed before build tracking get a record before anything changes them,
-      -- and plugins this operation installed without a `build` get one afterwards. (Each
-      -- operation refreshes `plugin._.installed` itself; `adopt` only reads files.)
-      Builds.adopt()
-      local res = fn(opts)
-      Builds.adopt()
+      op_changes = {}
+      local ok, res = pcall(function()
+        -- Plugins installed before build tracking get a record before anything changes them,
+        -- and plugins this operation installed without a `build` get one afterwards. (Each
+        -- operation refreshes `plugin._.installed` itself; `adopt` only reads files.)
+        Builds.adopt()
+        local r = fn(opts)
+        Builds.adopt()
+        return r
+      end)
+      if not ok then
+        -- Whatever raised, the checkouts changed before it stay reported (see `note_change`).
+        for _, c in ipairs(op_changes) do
+          res = Git.partial_error(res, c.dir, c.name, { partial = c.partial, list = c.list })
+        end
+        error(res, 0)
+      end
       return res
     end, on_busy)
   end
