@@ -13,7 +13,9 @@ local Config = require("clutch.core.config")
 local Git = require("clutch.manage.git")
 local Job = require("clutch.manage.job")
 local Manage = require("clutch.manage")
+local Progress = require("clutch.manage.progress")
 local Util = require("clutch.core.util")
+local Watch = require("clutch.watch")
 
 ---@class ClutchScript
 local M = {}
@@ -23,6 +25,7 @@ M.USAGE = table.concat({
   "",
   "commands: sync, install, update, self-update, clean, restore, build, check, status, verify, health",
   "  self-update     update clutch.rex itself (also part of update and sync)",
+  "  watch           follow a background run's output until it ends (job=ID, default: the latest)",
   "options:",
   "  plugin=NAME     only these plugins (comma-separated)",
   "  force=true      update/restore/sync: discard local changes in plugin checkouts",
@@ -33,7 +36,10 @@ M.USAGE = table.concat({
   "  config=PATH     the Rex config file to read plugin specs from",
   "                  (default: $REX_CONFIG, else $XDG_CONFIG_HOME/rex/init.lua)",
   "  job=ID          set by background runs: the id their status is recorded under",
+  "                  watch: the run to follow",
   "  job_state=PATH  set by background runs: the state directory their id was reserved in",
+  "  pane=true       watch: set by the floating pane the Plugins actions open",
+  "  keys=true       watch: set by that pane once its terminal delivers single keys",
 }, "\n")
 
 -- Commands that install missing plugins.
@@ -634,13 +640,42 @@ local function raised_result(cmd, err)
   return res
 end
 
+--- `cmd=watch`: follow a background run (see `clutch.watch`). A run the pane was opened for
+--- names its state directory; otherwise the config says where runs are recorded.
+---@param args table
+---@param opts table
+---@return integer
+local function watch(args, opts)
+  local out = opts.print or print
+  if args.job ~= nil and not Job.valid_id(args.job) then
+    out("clutch.rex: not a run id: " .. tostring(args.job))
+    return 2
+  end
+  if type(args.job_state) == "string" and args.job_state ~= "" then
+    Job.pin(Util.norm(args.job_state))
+  else
+    local ok, err = M.load_config(M.config_path(args))
+    if not ok then
+      out("clutch.rex: " .. tostring(err))
+      return 1
+    end
+  end
+  return Watch.main({ id = args.job, pane = args.pane == true, keys = args.keys == true }, opts.watch)
+end
+
+---@class ClutchScriptOpts
+---@field print? fun(s: string) where output goes (default: `print`)
+---@field reload? fun(): table reloads the Rex config (default: `M.reload`)
+---@field watch? ClutchWatchEnv what `cmd=watch` runs with (see `clutch.watch`)
+
 --- Run the script. Returns the process exit status.
 ---@param args table rex.args
----@param opts? {print?: fun(s: string), reload?: fun(): table}
+---@param opts? ClutchScriptOpts
 ---@return integer
 function M.main(args, opts)
   local ok, code = pcall(main, args or {}, opts or {})
   Job.pin(nil)
+  Progress.set(nil)
   if not ok then
     error(code, 0)
   end
@@ -653,6 +688,9 @@ end
 main = function(args, opts)
   local out = opts.print or print
   local cmd = args.cmd
+  if cmd == "watch" then
+    return watch(args, opts)
+  end
   if type(cmd) ~= "string" or not Job.COMMANDS[cmd] then
     out(M.USAGE)
     return 2
@@ -712,7 +750,15 @@ main = function(args, opts)
     end
   end
 
+  if args.json ~= true then
+    -- Each slow step as it starts, for whoever follows the output (see `clutch.watch`).
+    Progress.set(function(verb, text)
+      out(Progress.line(verb, text))
+      io.stdout:flush()
+    end)
+  end
   local rok, res = pcall(run, cmd, args)
+  Progress.set(nil)
   if not rok then
     res = raised_result(cmd, res)
   end

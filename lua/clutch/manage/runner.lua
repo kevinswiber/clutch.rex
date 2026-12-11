@@ -1,6 +1,7 @@
 local Config = require("clutch.core.config")
 local Oplock = require("clutch.manage.oplock")
 local Process = require("clutch.core.process")
+local Progress = require("clutch.manage.progress")
 local Util = require("clutch.core.util")
 
 ---@class ClutchManageRunner
@@ -23,8 +24,10 @@ local M = {}
 ---@field elapsed_ms number
 
 --- Execute a list of process jobs in parallel batches up to `concurrency` using `Process.start`.
+--- With `verb` ("fetching"), reports how many are running and each one that finishes
+--- (`Progress.emit`).
 ---@param jobs ClutchRunnerJob[]
----@param opts? {concurrency?: integer}
+---@param opts? {concurrency?: integer, verb?: string}
 ---@return table<string, ClutchRunnerResult>
 function M.run_parallel(jobs, opts)
   local concurrency = (opts and opts.concurrency) or Config.options.concurrency or 8
@@ -35,6 +38,11 @@ function M.run_parallel(jobs, opts)
   local results = {}
   local index = 1
   local total = #jobs
+  local verb = opts and opts.verb
+  local done = 0
+  if verb and total > 0 then
+    Progress.emit(verb, total == 1 and jobs[1].name or Progress.plugins(total))
+  end
 
   while index <= total do
     local batch = {}
@@ -84,6 +92,10 @@ function M.run_parallel(jobs, opts)
         error = ok and nil or err,
         elapsed_ms = elapsed,
       }
+      done = done + 1
+      if verb and total > 1 then
+        Progress.emit(verb, ("%d of %d done"):format(done, total))
+      end
     end
 
     index = limit + 1

@@ -39,8 +39,9 @@ there, so it sees exactly what Rex sees, including function fields. It writes a 
 
 **Trade-offs:**
 - A finished background job doesn't announce itself; a script has no notification call. Users
-  check **Plugins: Last Background Run**.
-- The palette lost its post-sync summary screen.
+  check **Plugins: Last Background Run**. (Since decision 27 a run started from the palette or a
+  key shows in a floating pane; a run started at config load still doesn't announce itself.)
+- The palette lost its post-sync summary screen. (Decision 27 brings it back, in the pane.)
 - Running the user's config up to `setup()` assumes nothing before it has side effects that matter
   in a script. Config-only calls (`rex.bind`, `rex.set`, `rex.action`) were checked and are safe.
 - `rex do` arguments must be `KEY=VALUE`, hence `cmd=sync` rather than `sync`.
@@ -1981,3 +1982,78 @@ users have.
 
 **Revisit if:** a plugin needs its files in the platform's line endings and its own
 `.gitattributes` can't say so.
+
+## 27. Background runs show in a floating pane; the palette only chooses
+
+**Status:** Active (2026-12-11)
+
+**Goal:** Someone who starts Sync, Update, or a build from the Command Palette sees that it is
+working, what it is doing, and how it ended, without looking for it, and can read and copy a
+long error.
+
+**What we measured:** Rex gives Lua two surfaces. `rex.ui.pick` and `rex.ui.input` are prompts in
+the Command Palette: a filtered list of rows with a title, a subtitle, one of 16 icons, and a
+short detail. They can't update while open, wrap or scroll long text, or let text be copied, and
+choosing a row closes them. `rex.session.new_layer` opens a floating terminal over a window.
+There is no notification or toast call (a request for one was deferred), and a prompt takes no
+keys beyond its filter. On a scratch server, a `rex do` script in a floating layer printed
+output as it was written, could ask Rex for its own block's size, and started in about 0.2
+seconds; with `stty -icanon -echo min 0 time 2` set by a shell wrapper, `io.read(1)` returned
+single keys and timed out in between, so a pure-Lua program can also poll keys there.
+
+Before this, a started run answered with a picker ("Started in the background", pointing at
+**Plugins: Last Background Run**), and the result was a second picker whose rows held the
+summary lines: no progress, nothing at the end, long errors cut off.
+
+**Options considered:**
+- Keep everything in pickers and polish them. Rejected: none of the limits above go away.
+- A full interactive window in the pane, as lazy.nvim and amber have (amber's is a Go program).
+  Rejected for now: choosing a plugin or an action is what the palette already does, natively
+  and with filtering, on every Rex app; redoing it means key handling and screen drawing in Lua
+  5.1 that must work in three runtimes. A binary is still rejected for decision 1's reason.
+- Run the operation inside the pane. Rejected: closing the pane would kill it halfway, and runs
+  started at config load or from a terminal would have no pane.
+- **The palette chooses; a floating pane shows. The pane is a viewer of the background run.**
+
+**Decision:** Decision 1 stands: the operation is a detached `bin/clutch.lua` run that writes a
+log and a status file. Started from the palette or a key, it also opens a floating pane running
+`bin/clutch.lua cmd=watch job=ID pane=true` (`clutch.watch`), a second process that only reads
+those files. Closing it never stops the run, and **Plugins: Last Background Run** opens it
+again for the latest run, finished or not. Operations report each slow step as it starts
+(`clutch.manage.progress`); the script prints steps as lines starting with `> `, which the pane
+keeps in one status line with a spinner and the elapsed time, and everything else is the
+result, colored by its label. The pane reports working, then done or error, to Rex (OSC 7501),
+so the tab shows the run's state while the pane is out of sight; that stands in for a
+notification. The pane's command is a shell that first runs `stty -icanon -echo min 0 time 0`,
+so the viewer can poll for single keys between looks at the files and typing isn't echoed over
+the status line: `q` or Ctrl-C closes the view while the run works, any key once it has ended
+(a blocking read for Enter, the first version, couldn't be interrupted with Ctrl-C under
+`rex do`; it remains the fallback when `stty` fails). Then it exits, and Rex closes the pane. Without
+`pane=true` (run by hand) the viewer prints the log as it is, with no escape sequences, and
+returns when the run ends. When the pane can't open (`ui.pane = false`, no session, an older
+Rex), the pickers answer as before.
+
+**Trade-offs:**
+- A step is reported when it starts, and parallel clones and fetches only count how many are
+  done: the pane doesn't show which plugin is slow.
+- The pane shows the log, so it shows what the run printed, not live state: a run that died
+  without a record is noticed by checking its process every 5 seconds.
+- The Rex app (macOS, an open bug) hands keyboard focus back to the pane the Command Palette
+  was opened from when a prompt closes, just after `new_layer` focused the new pane: opened
+  through **Plugins: Manage…**, the run pane appeared without focus (seen in the app). An
+  action can't wait that out, since `rex.sleep` and `rex.after` don't exist in the config's Lua.
+  So the viewer asks Rex to focus its own block when it starts, a moment after the prompt
+  closed, and once more about half a second in, and never again. With that the pane has focus
+  in the app (checked there on 2026-12-11, and on a scratch server by handing focus back right
+  after the pane opened). If an app closes its prompt later than half a second after the pane
+  starts, the pane stays unfocused until it is clicked.
+- The read-only reports (Status, Health Check, Verify Integrity, Log, Startup Profile, Shell
+  Hooks) are still pickers, with the limits above. Most of the icon names they use are not among
+  the 16 Rex documents; by its documentation such a row gets no icon and a warning (not observed:
+  no app was attached to the scratch server).
+- `cmd=watch` needs a Rex server to run under (`rex do`), though it only reads files.
+
+**Revisit if:** Rex adds a notification call or richer prompts (updating rows, long text, keys);
+the reports move to the pane and want keys to act on a row (then the key polling above is the
+way in); or people want per-plugin progress, which needs the runner to report each job as it
+ends rather than in batch order.

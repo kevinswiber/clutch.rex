@@ -1,5 +1,7 @@
+local Config = require("clutch.core.config")
 local Job = require("clutch.manage.job")
 local Manage = require("clutch.manage")
+local Watch = require("clutch.watch")
 
 ---@class ClutchUI
 local M = {}
@@ -251,10 +253,56 @@ function M.show_plugin_detail(p, ctx)
   end
 end
 
---- Tell the user a background run started (or why it didn't).
+--- Open the run viewer (`clutch.watch`) for background run `id` in a floating pane over the
+--- active window. The pane only follows the run: closing it doesn't stop the run. Off with
+--- `ui.pane = false`.
+---@param id string
+---@return boolean opened
+---@return string? err
+function M.open_run(id)
+  local pane = Config.options.ui and Config.options.ui.pane
+  if type(pane) ~= "table" then
+    return false, "ui.pane is off"
+  end
+  if type(rex) ~= "table" or type(rex.session) ~= "table" or type(rex.layout) ~= "table" then
+    return false, "Rex has no floating panes here"
+  end
+  local argv, aerr = Job.watch_argv(id, { pane = true })
+  if not argv then
+    return false, aerr
+  end
+  -- Through a shell that first sets the terminal up for single keys (see `Watch.PANE_SH`).
+  local command = { "/bin/sh", "-c", Watch.PANE_SH, "sh" }
+  for _, a in ipairs(argv) do
+    command[#command + 1] = a
+  end
+  local ok, layer, err = pcall(function()
+    return rex.session.new_layer({
+      bounds = pane.bounds,
+      focus = true,
+      layout = rex.layout.block({
+        flavor = "com.superlogical.terminal.shell",
+        options = { command = command, shell = "none" },
+      }),
+    })
+  end)
+  if not ok then
+    return false, tostring(layer)
+  end
+  if type(layer) ~= "table" then
+    return false, tostring(err or "session.new_layer failed")
+  end
+  return true, nil
+end
+
+--- Show a background run that just started: its output in a floating pane (`M.open_run`). When
+--- the pane can't open, or the run didn't start, say so in a picker.
 ---@param title string
----@param res {started: boolean, log?: string, error?: string, busy?: string}
+---@param res {started: boolean, id?: string, log?: string, error?: string, busy?: string}
 function M.show_started(title, res)
+  if res.started and res.id and M.open_run(res.id) then
+    return
+  end
   local lines = {}
   if res.started then
     lines[#lines + 1] = {
@@ -364,9 +412,14 @@ function M.job_lines(last)
   return lines, hooks
 end
 
---- Show the result of the last background run.
+--- Show the last background run: its output in a floating pane (`M.open_run`), which follows it
+--- when it is still going; in a picker when the pane can't open.
 function M.show_job()
-  local lines, hooks = M.job_lines(Job.last())
+  local last = Job.last()
+  if last and type(last.id) == "string" and M.open_run(last.id) then
+    return
+  end
+  local lines, hooks = M.job_lines(last)
   local items = {}
   if hooks then
     items[1] = { id = "shell", title = "Review Shell Hooks", icon = "terminal" }
