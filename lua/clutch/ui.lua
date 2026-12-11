@@ -41,6 +41,17 @@ local function fmt_ms(ms)
   return string.format("%.2fms", ms)
 end
 
+--- What being held back did to a plugin: kept it from loading, or (held back after it loaded)
+--- stopped it reading more of its modules. Empty for a plugin that isn't held back.
+---@param p table
+---@return string
+local function held_note(p)
+  if not p.held_back then
+    return ""
+  end
+  return p.loaded and ", reads no more modules" or ", not loaded"
+end
+
 local function plugin_subtitle(p)
   local parts = {}
   if p.error then
@@ -50,15 +61,18 @@ local function plugin_subtitle(p)
   elseif not p.installed then
     parts[#parts + 1] = "not installed"
   elseif p.discard_incomplete then
-    parts[#parts + 1] = "forced update unfinished" .. (p.held_back and ", not loaded" or "")
+    parts[#parts + 1] = "forced update or restore unfinished" .. held_note(p)
   elseif p.submodules_incomplete then
-    parts[#parts + 1] = "submodules not set up" .. (p.held_back and ", not loaded" or "")
+    parts[#parts + 1] = "submodules not set up" .. held_note(p)
   elseif p.checkout_incomplete then
-    parts[#parts + 1] = "checkout stopped partway" .. (p.held_back and ", not loaded" or "")
+    parts[#parts + 1] = "checkout stopped partway" .. held_note(p)
   elseif p.incomplete then
-    parts[#parts + 1] = "checkout incomplete" .. (p.held_back and ", not loaded" or "")
+    parts[#parts + 1] = "checkout incomplete" .. held_note(p)
   elseif p.needs_build then
-    parts[#parts + 1] = "needs build" .. (p.held_back and ", not loaded" or "")
+    parts[#parts + 1] = "needs build" .. held_note(p)
+  elseif p.held_back then
+    -- Still held back by the running config, though its checkout and build are fine now.
+    parts[#parts + 1] = "held back until the config reloads" .. held_note(p)
   elseif p.loaded then
     parts[#parts + 1] = "loaded" .. (p.load_time_ms and (" (" .. fmt_ms(p.load_time_ms) .. ")") or "")
   elseif not p.cond then
@@ -94,7 +108,7 @@ local function plugin_subtitle(p)
 end
 
 local function plugin_icon(p)
-  if p.error or p.needs_build or p.incomplete then
+  if p.error or p.needs_build or p.incomplete or p.held_back then
     return "exclamationmark.triangle"
   elseif not p.installed then
     return "arrow.down.circle"

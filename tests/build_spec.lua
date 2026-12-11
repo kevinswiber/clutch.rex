@@ -15,6 +15,7 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
+local Report = require("clutch.report")
 local Script = require("clutch.script")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
@@ -63,6 +64,7 @@ T.test("records builds; a failed build at a new commit holds the plugin back unt
   local st = T.status_of("alpha")
   T.assert_eq(st.needs_build, "the last build failed")
   T.assert_eq(st.held_back, true)
+  T.assert_eq(st.held_back_reason, "the last build failed")
   T.assert_true(st.build and st.build.error, "status shows the last build error")
   local warned = false
   for _, c in ipairs(clutch.health().checks) do
@@ -87,8 +89,38 @@ T.test("records builds; a failed build at a new commit holds the plugin back unt
   T.assert_eq(rec.commit, good)
   T.assert_eq(rec.ok, true)
   T.assert_eq(rec.error, nil)
+
+  -- Built, but this config load held it back and hasn't been replaced: the build is no longer
+  -- owed, the plugin still isn't loaded, and the Status report doesn't call it healthy.
+  st = T.status_of("alpha")
+  T.assert_eq(st.needs_build, nil)
+  T.assert_eq(st.loaded, false)
+  T.assert_eq(st.held_back, true)
+  T.assert_eq(st.held_back_reason, "the last build failed")
+  local view = Report.view("status", clutch.status())
+  local shown = {}
+  for _, item in ipairs(view.items) do
+    shown[#shown + 1] = type(item) == "table" and item.text or item
+  end
+  local listed = table.concat(shown, "\n")
+  T.assert_true(listed:find("  held back  alpha", 1, true), listed)
+  T.assert_true(
+    listed:find(
+      "not loaded: what held it back is gone (the last build failed): run Plugins: Reload Rex Config",
+      1,
+      true
+    ),
+    listed
+  )
+  T.assert_eq(view.mark, "warn")
+  view = Report.view("status", clutch.status(), { plugin = "alpha" })
+  T.assert_eq(view.headline, "Not loaded until the Rex config reloads")
+
   T.load(spec, opts, { "alpha" })
   T.assert_true(marks.__alpha, "loads after a good build")
+  st = T.status_of("alpha")
+  T.assert_eq(st.held_back, false)
+  T.assert_eq(st.held_back_reason, nil)
 end)
 
 T.test("cmd=build builds only what needs it; a changed build spec needs a build; force rebuilds all", function()

@@ -262,18 +262,40 @@ end
 --- `Builds.needs_build`'s reason when the build ran and failed: then the failure says it all.
 local BUILD_FAILED = "the last build failed"
 
---- Why a plugin's checkout is incomplete, and what finishes it.
+--- Why a plugin's checkout is incomplete, in `Git.incomplete_reason`'s own words: they say how
+--- to finish it (run it again, and when that takes `force=true`), for an update and a restore
+--- alike. Unfinished submodules name no fix there, so theirs is added.
 ---@param p table one of `Manage.status().plugins`
 ---@return string
 local function incomplete_reason(p)
-  if p.discard_incomplete then
-    return "forced update unfinished: run the update again with force=true"
-  elseif p.submodules_incomplete then
-    return "submodules not set up: Update or Restore sets them up"
-  elseif p.checkout_incomplete then
-    return "checkout stopped partway: Update or Restore finishes it"
+  local reason = one_line(p.incomplete)
+  if p.submodules_incomplete then
+    reason = reason .. " (run Plugins: Update or Plugins: Restore)"
   end
-  return one_line(p.incomplete)
+  return reason
+end
+
+--- What being held back means for a plugin, before `cause`: it was kept from loading, or it
+--- loaded and the loader reads no more of its modules (`Loader.held_back_now`). Nothing for a
+--- plugin that isn't held back.
+---@param p table
+---@param cause string
+---@return string
+local function held(p, cause)
+  if not p.held_back then
+    return cause
+  end
+  return (p.loaded and "loaded, but reads no more of its modules: " or "not loaded: ") .. cause
+end
+
+--- A plugin stays held back until the config loads again, also after what held it back is gone
+--- (the build ran, the checkout was finished): what to say then.
+---@param p table
+---@return string
+local function held_over(p)
+  return "what held it back is gone"
+    .. (type(p.held_back_reason) == "string" and (" (" .. one_line(p.held_back_reason) .. ")") or "")
+    .. ": run Plugins: Reload Rex Config"
 end
 
 --- One plugin's state as the Status table shows it: the label, how it ranks (problems first),
@@ -292,13 +314,17 @@ local function plugin_state(p)
   elseif not p.installed then
     return "missing", 3, "yellow", nil
   elseif p.incomplete then
-    return p.held_back and "held back" or "incomplete", 4, "yellow", incomplete_reason(p)
+    return p.held_back and "held back" or "incomplete", 4, "yellow", held(p, incomplete_reason(p))
   elseif p.needs_build then
     local reason = "needs build: " .. one_line(p.needs_build)
     if p.build and p.build.error then
       reason = reason .. " (" .. one_line(p.build.error) .. ")"
     end
-    return p.held_back and "held back" or "unbuilt", 5, "yellow", reason
+    return p.held_back and "held back" or "unbuilt", 5, "yellow", held(p, reason)
+  elseif p.held_back then
+    -- `held_back` is the running config's state; the checkout and the build were just read
+    -- from disk and are fine. The plugin is no healthier for that until the config reloads.
+    return "held back", 5, "yellow", held(p, held_over(p))
   elseif p.loaded then
     return "loaded", 6, "green", nil
   elseif p.lazy and p.cond ~= false then
@@ -458,12 +484,14 @@ local function status_plugin(res, name)
     fact("state", "not installed", "yellow")
     view.mark, view.headline = "warn", "Not installed"
   elseif p.loaded then
+    -- Held back after it loaded: what it has read keeps working, and it reads nothing more.
     fact(
       "state",
       "loaded"
         .. (type(p.load_time_ms) == "number" and (" in " .. fmt_ms(p.load_time_ms)) or "")
-        .. (why ~= "" and (" (" .. why .. ")") or ""),
-      "green"
+        .. (why ~= "" and (" (" .. why .. ")") or "")
+        .. (p.held_back and ", but held back: it reads no more of its modules" or ""),
+      p.held_back and "yellow" or "green"
     )
   elseif p.held_back then
     fact("state", "not loaded: held back", "yellow")
@@ -486,11 +514,21 @@ local function status_plugin(res, name)
     fact("broken", one_line(p.broken), "red")
     view.mark, view.headline = "fail", "Its directory can't be used"
   end
+  -- What being held back did: kept it from loading, or stopped it reading more.
+  local blocked = p.held_back and (p.loaded and "Reads no more of its modules" or "Not loaded") or nil
   if p.incomplete then
     fact("checkout", incomplete_reason(p), "yellow")
+    if p.discard_incomplete or p.checkout_incomplete then
+      items[#items + 1] = {
+        text = string.rep(" ", 13)
+          .. "force=true discards uncommitted changes to its tracked files: save what you want to keep first",
+        style = "dim",
+        indent = 13,
+      }
+    end
     if not view.mark then
-      view.mark, view.headline =
-        "warn", p.held_back and "Not loaded: the checkout is incomplete" or "The checkout is incomplete"
+      view.mark = "warn"
+      view.headline = blocked and (blocked .. ": the checkout is incomplete") or "The checkout is incomplete"
     end
   end
   if p.needs_build then
@@ -498,7 +536,13 @@ local function status_plugin(res, name)
       fact("build", "needs to run: " .. one_line(p.needs_build), "yellow")
     end
     if not view.mark then
-      view.mark, view.headline = "warn", p.held_back and "Not loaded: needs a build" or "Needs a build"
+      view.mark, view.headline = "warn", blocked and (blocked .. ": needs a build") or "Needs a build"
+    end
+  end
+  if p.held_back and not p.incomplete and not p.needs_build then
+    fact("held back", held_over(p), "yellow")
+    if not view.mark then
+      view.mark, view.headline = "warn", blocked .. " until the Rex config reloads"
     end
   end
   if p.build and p.build.error then

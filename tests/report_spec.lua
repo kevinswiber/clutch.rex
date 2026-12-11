@@ -12,6 +12,7 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 
 local Actions = require("clutch.actions")
 local Config = require("clutch.core.config")
+local Git = require("clutch.manage.git")
 local Job = require("clutch.manage.job")
 local Manage = require("clutch.manage")
 local Pane = require("clutch.pane")
@@ -551,7 +552,7 @@ T.test("report: status is one table of every plugin, problems first", function()
       "             init failed: boom",
       line("missing", "gone"),
       line("held back", "native", "def4567"),
-      "             needs build: never built (make: no rule)",
+      "             not loaded: needs build: never built (make: no rule)",
       line("loaded", "alpha", "main@abc1234 · 1.23ms"),
       line("loaded", "virt", "virtual"),
       line("loaded", "clutch.rex", "main@4490e05 · does not update itself"),
@@ -587,10 +588,15 @@ T.test("report: status is one table of every plugin, problems first", function()
   -- A row too long for the pane goes on under the column after the name; what is wrong with a
   -- plugin, under the names.
   shown = Pane.layout(view.items, 40)
-  has(plain(table.concat(shown, "\n")), "\n             needs build: never built\n             (make: no rule)\n")
+  has(
+    plain(table.concat(shown, "\n")),
+    "\n             not loaded: needs build:\n             never built (make: no rule)\n"
+  )
   shown = Pane.layout(view.items, 60)
-  assert_eq(plain(shown[8]), line("loaded", "clutch.rex", "main@4490e05 · does not update"))
-  assert_eq(plain(shown[9]), string.rep(" ", 29) .. "itself")
+  has(
+    plain(table.concat(shown, "\n")),
+    line("loaded", "clutch.rex", "main@4490e05 · does not update") .. "\n" .. string.rep(" ", 29) .. "itself\n"
+  )
 
   -- A load error comes with Lua's traceback: the table says what went wrong, and no more.
   local traced = status_of_everything()
@@ -609,13 +615,14 @@ T.test("report: status is one table of every plugin, problems first", function()
   assert_eq(text, "  loaded     alpha\n  lazy       z")
   assert_eq(view.mark, "ok")
   assert_eq(view.headline, "2 plugins: 1 loaded, 1 lazy")
-  -- An incomplete checkout says what finishes it; a build that is owed but didn't hold the
-  -- plugin back is `unbuilt`.
+  -- An incomplete checkout says what finishes it in git's own words: an update and a restore
+  -- alike, and when a retry takes force=true. A build that is owed but didn't hold the plugin
+  -- back is `unbuilt`.
   res.plugins = {
-    plugin("a", { incomplete = "x", submodules_incomplete = true, held_back = true }),
-    plugin("b", { incomplete = "x", checkout_incomplete = true }),
-    plugin("c", { incomplete = "x", discard_incomplete = true }),
-    plugin("d", { incomplete = "git metadata is unreadable" }),
+    plugin("a", { incomplete = Git.SUBMODULES_INCOMPLETE, submodules_incomplete = true, held_back = true }),
+    plugin("b", { incomplete = Git.CHECKOUT_INCOMPLETE, checkout_incomplete = true }),
+    plugin("c", { incomplete = Git.DISCARD_INCOMPLETE, discard_incomplete = true }),
+    plugin("d", { incomplete = Git.GIT_UNREADABLE }),
     plugin("e", { needs_build = "the build changed", loaded = true }),
     plugin("f", { broken = "a link to nowhere", installed = false }),
   }
@@ -626,19 +633,58 @@ T.test("report: status is one table of every plugin, problems first", function()
       "  broken     f",
       "             a link to nowhere",
       "  held back  a",
-      "             submodules not set up: Update or Restore sets them up",
+      "             not loaded: its submodules are not set up for the checked-out commit (run Plugins: Update or Plugins: Restore)",
       "  incomplete b",
-      "             checkout stopped partway: Update or Restore finishes it",
+      "             an update or restore stopped partway through its checkout, so its files may be half changed (run it again; if its files no longer match the target, with force=true)",
       "  incomplete c",
-      "             forced update unfinished: run the update again with force=true",
+      "             a forced update or restore didn't finish, so its files may be half changed (run it again with force=true)",
       "  incomplete d",
-      "             git metadata is unreadable",
+      "             its git metadata can't be read, so whether an update left it half changed is unknown",
       "  unbuilt    e",
       "             needs build: the build changed",
     }, "\n")
   )
   assert_eq(view.mark, "fail")
   assert_eq(view.headline, "6 plugins: 1 broken, 1 held back, 3 incomplete, 1 unbuilt")
+
+  -- Held back is what the running config did, and it lasts until the config loads again:
+  -- after the build ran or the checkout was finished, the plugin is still not loaded, and
+  -- isn't listed as healthy.
+  res.plugins = {
+    plugin("z", { lazy = true, held_back = true, held_back_reason = "the build has not run yet" }),
+    plugin("y", { held_back = true }),
+  }
+  text, view = lines("status", res)
+  assert_eq(
+    text,
+    table.concat({
+      "  held back  z",
+      "             not loaded: what held it back is gone (the build has not run yet): run Plugins: Reload Rex Config",
+      "  held back  y",
+      "             not loaded: what held it back is gone: run Plugins: Reload Rex Config",
+    }, "\n")
+  )
+  assert_eq(view.mark, "warn")
+  assert_eq(view.headline, "2 plugins: 2 held back")
+  -- A plugin held back after it loaded isn't "not loaded": it reads no more of its modules.
+  res.plugins = {
+    plugin("w", { loaded = true, held_back = true, incomplete = Git.CHECKOUT_INCOMPLETE, checkout_incomplete = true }),
+    plugin("v", { loaded = true, held_back = true, needs_build = "the build step changed since the last build" }),
+    plugin("u", { loaded = true, held_back = true, held_back_reason = Git.SUBMODULES_INCOMPLETE }),
+  }
+  text, view = lines("status", res)
+  assert_eq(
+    text,
+    table.concat({
+      "  held back  w",
+      "             loaded, but reads no more of its modules: " .. Git.CHECKOUT_INCOMPLETE,
+      "  held back  v",
+      "             loaded, but reads no more of its modules: needs build: the build step changed since the last build",
+      "  held back  u",
+      "             loaded, but reads no more of its modules: what held it back is gone (its submodules are not set up for the checked-out commit): run Plugins: Reload Rex Config",
+    }, "\n")
+  )
+  assert_eq(view.mark, "warn")
 
   -- A long name doesn't push every row's columns out, and nothing at all is said plainly.
   res.plugins =
@@ -734,7 +780,7 @@ T.test("report: status of one plugin says everything known about it", function()
   has(text, "  state      not loaded: held back\n  build      last run failed: make: no rule\n  commit     def4567\n")
   assert_eq(view.headline, "Not loaded: needs a build")
   text = lines("status", res)
-  has(text, "             needs build: the last build failed (make: no rule)\n")
+  has(text, "             not loaded: needs build: the last build failed (make: no rule)\n")
 
   text = lines("status", res, { plugin = "waiting" })
   has(text, "  state      installed, not loaded\n  build      last ran at f016789 (assumed: not run by clutch.rex)\n")
@@ -749,13 +795,58 @@ T.test("report: status of one plugin says everything known about it", function()
   has(text, "\n  updates    itself, with Update or Update clutch.rex")
 
   -- A checkout that isn't whole, and a directory that can't be used.
-  res.plugins[1] = plugin("alpha", { incomplete = "x", checkout_incomplete = true, held_back = true })
+  res.plugins[1] =
+    plugin("alpha", { incomplete = Git.CHECKOUT_INCOMPLETE, checkout_incomplete = true, held_back = true })
   text, view = lines("status", res, { plugin = "alpha" })
   has(
     text,
-    "  state      not loaded: held back\n  checkout   checkout stopped partway: Update or Restore finishes it\n"
+    table.concat({
+      "  state      not loaded: held back",
+      "  checkout   " .. Git.CHECKOUT_INCOMPLETE,
+      "             force=true discards uncommitted changes to its tracked files: save what you want to keep first",
+      "  source     ",
+    }, "\n")
   )
+  assert_eq(view.mark, "warn")
   assert_eq(view.headline, "Not loaded: the checkout is incomplete")
+  -- Unfinished submodules need no force, so nothing is said about saving changes.
+  res.plugins[1] =
+    plugin("alpha", { incomplete = Git.SUBMODULES_INCOMPLETE, submodules_incomplete = true, held_back = true })
+  text = lines("status", res, { plugin = "alpha" })
+  has(text, "  checkout   " .. Git.SUBMODULES_INCOMPLETE .. " (run Plugins: Update or Plugins: Restore)\n  source")
+  lacks(text, "force=true")
+  -- Held back after it loaded: the state and the headline agree that it is loaded.
+  res.plugins[1] = plugin("alpha", {
+    loaded = true,
+    load_time_ms = 2,
+    held_back = true,
+    incomplete = Git.DISCARD_INCOMPLETE,
+    discard_incomplete = true,
+  })
+  text, view = lines("status", res, { plugin = "alpha" })
+  has(text, "  state      loaded in 2.00ms, but held back: it reads no more of its modules\n  checkout   a forced")
+  assert_eq(view.items[1].label, "yellow")
+  assert_eq(view.headline, "Reads no more of its modules: the checkout is incomplete")
+  res.plugins[1] = plugin("alpha", { loaded = true, held_back = true, needs_build = "the build has not run yet" })
+  text, view = lines("status", res, { plugin = "alpha" })
+  has(text, "  state      loaded, but held back: it reads no more of its modules\n  build      needs to run: the build")
+  assert_eq(view.headline, "Reads no more of its modules: needs a build")
+  -- Still held back, with nothing wrong any more: only a config reload lifts it.
+  res.plugins[1] = plugin("alpha", { lazy = true, held_back = true, held_back_reason = "the last build failed" })
+  text, view = lines("status", res, { plugin = "alpha" })
+  has(
+    text,
+    "  state      not loaded: held back\n  held back  what held it back is gone (the last build failed): run Plugins: Reload Rex Config\n"
+  )
+  assert_eq(view.mark, "warn")
+  assert_eq(view.headline, "Not loaded until the Rex config reloads")
+  res.plugins[1] = plugin("alpha", { loaded = true, held_back = true })
+  text, view = lines("status", res, { plugin = "alpha" })
+  has(
+    text,
+    "  state      loaded, but held back: it reads no more of its modules\n  held back  what held it back is gone: run"
+  )
+  assert_eq(view.headline, "Reads no more of its modules until the Rex config reloads")
   res.plugins[1] =
     plugin("alpha", { broken = "a link to nowhere", installed = false, local_plugin = true, url = false })
   text, view = lines("status", res, { plugin = "alpha" })
@@ -1216,6 +1307,28 @@ T.test("ui: without a pane the reports are pickers", function()
     UI.report("status", { plugin = "nope" })
     assert_eq(picks[9].items[1].title, "No plugin named nope")
     assert_eq(#picks, 9)
+
+    -- The list says the same as the table about a held-back plugin: it isn't healthy while
+    -- the running config holds it back, and one that loaded first isn't "not loaded".
+    local saved = Manage.status
+    Manage.status = function()
+      return {
+        plugins = {
+          plugin("a", { lazy = true, held_back = true }),
+          plugin("b", { loaded = true, held_back = true, incomplete = "x", checkout_incomplete = true }),
+          plugin("c", { held_back = true, needs_build = "the build has not run yet" }),
+        },
+        disabled = {},
+        to_clean = {},
+      }
+    end
+    local ok, why = pcall(UI.report, "status")
+    Manage.status = saved
+    assert_true(ok, why)
+    local rows = picks[10].items
+    assert_eq(rows[1].subtitle, "held back until the config reloads, not loaded")
+    assert_eq(rows[2].subtitle, "checkout stopped partway, reads no more modules")
+    assert_eq(rows[3].subtitle, "needs build, not loaded")
   end)
 
   -- A pane that fails to open falls back the same way.
