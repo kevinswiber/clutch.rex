@@ -445,6 +445,8 @@ function M.format(cmd, res)
       seen[key] = true
       if c.list == "held_back" and not built[c.name] then
         add(lines, "held back", tostring(c.name) .. " (its build hasn't finished; run Plugins: Build)")
+      elseif c.list == "marked" then
+        add(lines, "held back", tostring(c.name) .. " (its submodule mark couldn't be removed; run Plugins: Update)")
       elseif c.list == "pinned" then
         add(lines, "pinned", tostring(c.name) .. " (lockfile entry changed; strict_lockfile reads it)")
       end
@@ -553,11 +555,11 @@ local function raised_result(cmd, err)
   local steps = { installed = "install", removed = "clean", built = "build" }
   local res = cmd == "sync" and { install = { failed = failed }, clean = {}, update = {}, build = {} }
     or { failed = failed }
-  -- Every noted change, also those no summary list holds ("held_back", "pinned"): `M.format`
-  -- shows those, and `main` reloads for any of them.
+  -- Every noted change, also those no summary list holds ("held_back", "marked", "pinned"):
+  -- `M.format` shows those, and `main` reloads for any of them.
   res.changes = changes
   for _, c in ipairs(changes) do
-    if c.list ~= "held_back" and c.list ~= "pinned" then
+    if c.list ~= "held_back" and c.list ~= "pinned" and c.list ~= "marked" then
       add_raised(res, cmd, steps, c)
     end
   end
