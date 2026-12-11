@@ -905,14 +905,13 @@ untracked), and a merge in progress.
    lost) after files may have changed raises an error object (`Git.partial_error`) that
    reads as the original message plus which checkout may have changed and carries the
    checkout and plugin name; `bin/clutch.lua` reports those plugins as changed and failed,
-   and reloads. An API caller gets the same error. An ordinary (non-forced) checkout has
-   no record, so the mark holds it back instead (21): `Git.checkout` writes it before every
-   checkout of a `.git` directory, whatever `submodules` says, and when git fails it
-   compares HEAD and `status --porcelain -z --untracked-files=all` (taken just before) with what is there now. Only when both are the same, git refused with nothing
-   changed, and the mark it wrote goes. Otherwise (git wrote the index and files and then
-   couldn't move the ref, say under a stale `refs/heads/<branch>.lock` or `HEAD.lock`) the
-   mark is rewritten to say the checkout stopped partway (`Git.CHECKOUT_INCOMPLETE`), the
-   result has `changed`, and the run reports the plugin and reloads.
+   and reloads. An API caller gets the same error. An ordinary checkout in a plugin with a `.git` directory first runs
+   `git read-tree --dry-run -u -m HEAD <target>` to detect conflicts without changing files.
+   Before dispatching the real checkout it atomically records the target in the hold-back
+   marker, even when submodules are disabled. Every real checkout failure retains this
+   evidence and reports a possible change. A failing filter can leave an ignored startup file
+   while HEAD, index and porcelain status all look unchanged. A stale owner has no marker to
+   rewrite after the command returns.
 
    **Change reporting (revised in reviews 9 and 10).** The rule: a run reloads when anything a
    config load reads may have changed on disk, whether the operation returned or raised, and
@@ -927,7 +926,10 @@ untracked), and a merge in progress.
       return and on raise. Each difference becomes a change (`state`, naming the plugin and
       what differed). A cleanup that fails, a write with no note, or a stale cache can't hide
       a change to state. After a lost lock the second read runs without the lock; a
-      difference the new owner made costs one extra reload.
+      difference the new owner made costs one extra reload. An unreadable state file makes
+      the snapshot uncertain and requests a reload. An unreadable or malformed build-record
+      file also blocks adoption and holds back managed plugins that declare builds. Missing
+      records retain the existing adoption behavior.
    2. *File contents are noted before the step.* Modules and `clutch.lua` can change while
       that state stays the same, so each step that can write them notes `attempted` before it
       starts, and counts as a change whether it succeeds, fails, or raises.
@@ -1034,7 +1036,16 @@ untracked), and a merge in progress.
   differ (the user changed something, or the target is now another commit), the plain run
   refuses with the uncommitted-changes error, and a forced one snapshots everything first.
   A run that finds HEAD at the target with this mark (same-commit repair) removes it only
-  when the files and index are at HEAD.
+  when the files and index are at HEAD, including staged gitlinks. Only an interrupted
+  checkout gets the dirty-index retry exception. The marker retains every attempted target.
+  If it differs from the recovered commit, Git lists untracked and ignored files at paths
+  removed or replaced since that target. A surviving path keeps the marker until the user
+  moves it. A legacy marker without a target checks every untracked or ignored Lua file,
+  including plugin metadata and startup modules. Other build outputs can stay. A successful
+  checkout confirms its commit directly. Comparing the index and working tree is necessary
+  only on a later repair that did not itself complete a checkout.
+  Path batches reserve up to 64 KiB for arguments after shell quoting, including embedded
+  apostrophes and repeated `--cacheinfo` options.
 - Operation lock lost, the next owner moved HEAD and left its own mark or record: the
   stale run's cleanup leaves it (invariant 3), so the plugin stays held back for the
   current owner's failure.
@@ -1292,11 +1303,11 @@ by then it could be the new owner's, written before that owner moved HEAD and fa
 submodule clone; the plugin then loaded with HEAD moved and submodules missing. And an ordinary
 checkout that git failed after it wrote the index and files (a stale ref lock) was treated as a
 refusal: the mark went, the run reported no change, and the next load used the new files with
-HEAD behind. Now no mark or record is removed after the lock is lost (19, invariant 3); a failed
-ordinary checkout removes the mark only when HEAD and the status are unchanged, otherwise it
-keeps the mark (written whatever `submodules` says), marks it as a checkout that stopped
-partway, and reports the change; and a plain retry finishes when the index and files already
-equal the target (19, crash points). `tests/checkout_hold_spec.lua` reproduces both.
+HEAD behind. Now no mark or record is removed after the lock is lost (19, invariant 3); an ordinary
+checkout records its target before Git can write files. A failed real checkout retains the
+marker and reports the change. A plain retry finishes when the index and tracked files match
+the target and no files from an abandoned target remain untracked (19, crash points).
+`tests/checkout_hold_spec.lua` and `tests/checkout_recovery_spec.lua` cover these cases.
 
 **Trade-offs:** A plugin whose `.git` is a `gitdir:` file (a linked worktree, a separate git
 dir) gets no mark, so a retry there doesn't finish its submodules and the plugin isn't held

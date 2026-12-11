@@ -10,6 +10,7 @@
 -- options such as `root` and `lockfile` come from the same setup() call.
 local Clutch = require("clutch")
 local Config = require("clutch.core.config")
+local Git = require("clutch.manage.git")
 local Job = require("clutch.manage.job")
 local Manage = require("clutch.manage")
 local Util = require("clutch.core.util")
@@ -286,7 +287,9 @@ local function notes(item)
   if item.discarded then
     list[#list + 1] = "discarded local changes"
   end
-  if item.discard_incomplete then
+  if item.checkout_incomplete then
+    list[#list + 1] = "checkout stopped partway (retry Update or Restore)"
+  elseif item.discard_incomplete then
     list[#list + 1] = "files partly changed, held back until a run with force=true finishes"
   end
   if item.submodules then
@@ -545,7 +548,14 @@ local function add_raised(res, cmd, steps, c)
   elseif list == "installed" then
     entry = { name = name, commit = "?" }
   else
-    entry = { name = name, from = "?", to = "?", discard_incomplete = c.partial or nil }
+    local forced = c.partial and Git.discard_pending(c.dir)
+    entry = {
+      name = name,
+      from = "?",
+      to = "?",
+      discard_incomplete = forced and true or nil,
+      checkout_incomplete = c.partial and not forced or nil,
+    }
   end
   local into = res
   if cmd == "sync" then

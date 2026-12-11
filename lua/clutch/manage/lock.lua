@@ -29,6 +29,7 @@ function M.reset()
   M.lock = {}
   M._read = {}
   M._loaded = false
+  M._read_error = nil
 end
 
 ---@return table<string, {branch: string, commit: string, url?: string}>
@@ -39,7 +40,10 @@ function M.load()
   M.lock = {}
   M._read = {}
   M._loaded = true
-  local content = Fs.read_file(Config.options.lockfile)
+  local content, read_err, missing = Fs.read_all(Config.options.lockfile)
+  if not content and not missing then
+    M._read_error = read_err
+  end
   if content and Util.trim(content) ~= "" then
     local raw = {}
     local decoded, err = Util.json_decode(content, { null = NULL, members = raw })
@@ -67,7 +71,8 @@ function M.load()
         M._read[name] = { entry = entry, raw = raw[name] }
       end
     else
-      Util.log("warn", "Failed to parse lockfile " .. Config.options.lockfile .. ": " .. tostring(err))
+      M._read_error = "Failed to parse lockfile " .. Config.options.lockfile .. ": " .. tostring(err)
+      Util.log("warn", M._read_error)
     end
   end
   return M.lock
@@ -277,6 +282,9 @@ end
 ---@return string[] changed
 function M.update(opts)
   M.load()
+  if M._read_error then
+    return false, M._read_error, {}
+  end
   local saved = M.lock
   local copy = {}
   for name, entry in pairs(saved) do

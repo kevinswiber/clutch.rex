@@ -48,46 +48,45 @@ end
 function M.reset()
   M.records = {}
   M._loaded = false
+  M._read_error = nil
+end
+
+--- Missing records are normal on a new installation. A read or decoding error
+--- must survive until the caller can report it, without replacing the file.
+---@return table<string, ClutchBuildRecord>? records
+---@return string? error
+function M.read_disk()
+  local path = M.path()
+  local content, err, missing = Fs.read_all(path)
+  if missing then
+    return {}, nil
+  end
+  if content then
+    local ok, records = pcall(Util.json_decode, content)
+    if ok and type(records) == "table" then
+      return records, nil
+    end
+    err = "invalid build records"
+  end
+  return nil, "Could not read build records from " .. path .. ": " .. tostring(err)
 end
 
 ---@return table<string, ClutchBuildRecord>
+---@return string? error
 function M.load()
-  if M._loaded then
-    return M.records
+  if not M._loaded then
+    local records, err = M.read_disk()
+    M.records, M._read_error, M._loaded = records or {}, err, true
   end
-  M.records = {}
-  M._loaded = true
-  local content = Fs.read_file(M.path())
-  if content and Util.trim(content) ~= "" then
-    local ok, decoded = pcall(Util.json_decode, content)
-    if ok and type(decoded) == "table" then
-      M.records = decoded
-    else
-      Util.log("warn", "Ignoring unreadable build records in " .. M.path())
-    end
-  end
-  return M.records
-end
-
---- The records as they are on disk now, without touching the cache: what the next config load
---- will read. An unreadable file reads as no records, as `load` does.
----@return table<string, ClutchBuildRecord> records
----@return string? raw the file's bytes (nil when it can't be read)
-function M.read_disk()
-  local content = Fs.read_file(M.path())
-  local records = {}
-  if content and Util.trim(content) ~= "" then
-    local ok, decoded = pcall(Util.json_decode, content)
-    if ok and type(decoded) == "table" then
-      records = decoded
-    end
-  end
-  return records, content
+  return M.records, M._read_error
 end
 
 ---@return boolean ok
 ---@return string? err
 function M.save()
+  if M._read_error then
+    return false, M._read_error
+  end
   local encoded, err = Util.json_encode(M.records, { indent = true })
   if not encoded then
     return false, err
@@ -273,6 +272,9 @@ function M.needs_build(plugin, commit, records, installed)
     rec = records[plugin.name]
   else
     rec = M.get(plugin.name)
+    if M._read_error then
+      return M._read_error, nil
+    end
   end
   if not rec then
     return nil, nil
@@ -300,7 +302,10 @@ end
 --- Record installed plugins that have no record yet as they are now, without building them
 --- (see the top of this file). Runs at the start and end of every operation that holds the lock.
 function M.adopt()
-  M.load()
+  local _, err = M.load()
+  if err then
+    error(err, 0)
+  end
   local changed = false
   for _, plugin in pairs(Config.plugins) do
     if plugin._.installed and not M.exempt(plugin) and plugin.dir and not M.records[plugin.name] then

@@ -325,7 +325,7 @@ for _, mode in ipairs({ "api", "script" }) do
       local mark = mark_sticks(dir, function()
         F.patched(Git, "exec", function(exec)
           return function(args, o)
-            if raised and args[1] == "checkout" then
+            if raised and args[1] == "read-tree" and args[2] == "--dry-run" then
               error(Oplock.LOST .. " (injected)", 0)
             end
             return exec(args, o)

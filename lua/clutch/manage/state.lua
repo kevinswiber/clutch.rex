@@ -32,14 +32,14 @@ local function pins()
     return nil
   end
   local out = {}
-  local content = Fs.read_file(Config.options.lockfile)
-  if not content then
+  local content, err, missing = Fs.read_all(Config.options.lockfile)
+  if missing then
     return out
   end
+  assert(content, err)
   local ok, decoded = pcall(Util.json_decode, content, { null = NULL })
   if not ok or type(decoded) ~= "table" or decoded == NULL then
-    out["\0unreadable"] = Util.trim(content)
-    return out
+    error("Could not decode " .. Config.options.lockfile, 0)
   end
   for name, entry in pairs(decoded) do
     if type(entry) == "table" and entry ~= NULL and type(entry.commit) == "string" then
@@ -71,7 +71,7 @@ local function plugin_state(plugin, records, pinned, me)
     st.hold = tostring(reason or "") .. (detail and (" " .. detail) or "")
   end
   if pinned and not me then
-    st.pin = pinned[plugin.name] or ("none" .. (pinned["\0unreadable"] and " (unreadable lockfile)" or ""))
+    st.pin = pinned[plugin.name] or "none"
   end
   return st
 end
@@ -79,7 +79,7 @@ end
 --- Read the state now.
 ---@return table<string, table>
 function M.snapshot()
-  local records = Builds.read_disk()
+  local records = assert(Builds.read_disk())
   local pinned = pins()
   local snap = {}
   for name, plugin in pairs(Config.plugins or {}) do

@@ -619,9 +619,9 @@ local function apply_update(plugin, summary, force)
     end
   end
 
-  --- Report a forced discard that failed after it started changing files: HEAD didn't move,
-  --- but the files did, and the plugin is now held back, so the run must reload.
-  local function partly_discarded()
+  --- Report a checkout that may have changed files before it could move HEAD.
+  local function partly_changed()
+    local forced = Git.discard_pending(plugin.dir) ~= nil
     note_change(plugin.name, plugin.dir, "updated", true)
     summary.updated[#summary.updated + 1] = {
       name = plugin.name,
@@ -630,7 +630,8 @@ local function apply_update(plugin, summary, force)
       branch = before.branch,
       tag = before.tag,
       subject = before.subject,
-      discard_incomplete = true,
+      discard_incomplete = forced or nil,
+      checkout_incomplete = not forced or nil,
     }
   end
 
@@ -640,7 +641,7 @@ local function apply_update(plugin, summary, force)
       local dok, derr, dchanged = Git.discard_changes(plugin.dir)
       if not dok then
         if dchanged then
-          partly_discarded()
+          partly_changed()
         end
         return fail(derr)
       end
@@ -674,7 +675,7 @@ local function apply_update(plugin, summary, force)
       -- No file changed, but the submodule mark stayed: the next load holds it back.
       note_change(plugin.name, plugin.dir, "marked")
     elseif changed then
-      partly_discarded()
+      partly_changed()
     end
     return fail(cerr or "Checkout failed")
   end
@@ -1149,14 +1150,16 @@ local function restore_plugin(plugin, entry, summary, force)
       return fail("Signature verification failed (refusing restore): " .. tostring(sig_err))
     end
   end
-  --- See `partly_discarded` in apply_update.
-  local function partly_discarded()
+  --- See `partly_changed` in apply_update.
+  local function partly_changed()
+    local forced = Git.discard_pending(plugin.dir) ~= nil
     note_change(plugin.name, plugin.dir, "restored", true)
     summary.restored[#summary.restored + 1] = {
       name = plugin.name,
       from = info.short_commit,
       to = info.short_commit,
-      discard_incomplete = true,
+      discard_incomplete = forced or nil,
+      checkout_incomplete = not forced or nil,
     }
   end
   if same then
@@ -1165,7 +1168,7 @@ local function restore_plugin(plugin, entry, summary, force)
       local dok, derr, dchanged = Git.discard_changes(plugin.dir)
       if not dok then
         if dchanged then
-          partly_discarded()
+          partly_changed()
         end
         return fail(derr)
       end
@@ -1194,7 +1197,7 @@ local function restore_plugin(plugin, entry, summary, force)
     if mark_only then
       note_change(plugin.name, plugin.dir, "marked")
     elseif changed then
-      partly_discarded()
+      partly_changed()
     end
     return fail(cerr or "Restore checkout failed")
   end
@@ -1498,6 +1501,8 @@ local function locked(fn, fields)
       local before_ok, before
       if outermost then
         last_changes = hold.changes
+        Builds.reset()
+        Lock.reset()
         -- The state a config load reads, before anything changes (see the top of this file).
         before_ok, before = pcall(State.snapshot)
       end
