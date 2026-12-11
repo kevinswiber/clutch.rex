@@ -23,14 +23,10 @@ local Process = require("clutch.core.process")
 local Script = require("clutch.script")
 local UI = require("clutch.ui")
 local Util = require("clutch.core.util")
+local Server = require("helpers.server")
 local T = require("helpers.build").new("script_reload")
 
 io.stderr:write("Running clutch.rex script reload tests in " .. _VERSION .. "...\n")
-
-local function getenv(name)
-  local v = os.getenv(name)
-  return (v ~= nil and v ~= "") and v or nil
-end
 
 -- Child processes run elsewhere, so make root_dir absolute.
 if root_dir:sub(1, 1) ~= "/" then
@@ -466,23 +462,9 @@ end)
 -- runs cover it).
 ---------------------------------------------------------------------------
 
-local function which(name)
-  if name:find("/", 1, true) then
-    return Fs.is_file(name) and name or nil
-  end
-  local res = Process.exec({ "/bin/sh", "-c", 'command -v "$0"', name }, { timeout = 5 })
-  local p = res and res.ok and Util.trim(res.stdout) or ""
-  return p ~= "" and p or nil
-end
-
-local rex_bin = type(rex) ~= "table"
-    and getenv("CLUTCH_TEST_NO_SERVER") ~= "1"
-    and (getenv("CLUTCH_TEST_REX") or which("rex"))
-  or nil
-if type(rex) == "table" then
-  io.stderr:write("  SKIP  scratch server: runs only under a standalone interpreter\n")
-elseif not rex_bin then
-  io.stderr:write("  SKIP  scratch server: no `rex` binary (or CLUTCH_TEST_NO_SERVER=1)\n")
+local rex_bin, why_not = Server.find_rex()
+if not rex_bin then
+  io.stderr:write("  SKIP  scratch server: " .. why_not .. "\n")
 else
   T.test("rex do bin/clutch.lua reports a reload that breaks the config", function()
     local base = Util.join(T.tmp, "server")
@@ -494,66 +476,14 @@ else
       ("{ { url = %q, name = 'brk', opts = {} } }"):format(repo.url),
       ("if io.open(%q) then error('broken after install') end"):format(Util.join(root, "brk", "lua", "brk", "init.lua"))
     )
-    local sock = Util.join(base, "rex.sock")
-    Fs.mkdir_p(Util.join(base, "home"))
-    local env = {
-      "/usr/bin/env",
-      "-i",
-      "PATH=" .. (os.getenv("PATH") or "/usr/bin:/bin"),
-      "HOME=" .. Util.join(base, "home"),
-      "XDG_CONFIG_HOME=" .. Util.join(base, "xdg", "config"),
-      "XDG_DATA_HOME=" .. Util.join(base, "xdg", "data"),
-      "XDG_STATE_HOME=" .. Util.join(base, "xdg", "state"),
-      "GIT_CONFIG_NOSYSTEM=1",
-      "GIT_CONFIG_GLOBAL=/dev/null",
-      "REX_SERVER=unix://" .. sock,
-      "REX_CLUTCH_PATH=" .. root_dir,
-    }
-    local function cmd(args)
-      local argv = {}
-      for _, a in ipairs(env) do
-        argv[#argv + 1] = a
-      end
-      argv[#argv + 1] = rex_bin
-      for _, a in ipairs(args) do
-        argv[#argv + 1] = a
-      end
-      return argv
-    end
-    local server = cmd({
-      "server",
-      "run",
-      "--listen",
-      "unix://" .. sock,
-      "--state-dir",
-      Util.join(base, "rexstate"),
-      "--restore=false",
-      "--config",
-      config,
-    })
-    T.assert_true(Process.start(server, { detach = true }), "start scratch server")
-    local up = false
-    for _ = 1, 100 do
-      local r = Process.exec(cmd({ "--autostart=false", "api", "call", "server.status" }), { timeout = 5 })
-      if r and r.ok then
-        up = true
-        break
-      end
-      Process.exec({ "sleep", "0.05" }, { timeout = 5 })
-    end
-    T.assert_true(up, "scratch server did not come up")
-
-    local ok, err = pcall(function()
-      local res = assert(Process.exec(
-        cmd({
-          "--autostart=false",
-          "do",
-          Util.join(root_dir, "bin", "clutch.lua"),
-          "cmd=install",
-          "config=" .. config,
-        }),
-        { timeout = 120 }
-      ))
+    Server.with({
+      rex = rex_bin,
+      base = base,
+      config = config,
+      env = { "REX_CLUTCH_PATH=" .. root_dir },
+    }, function(server)
+      local res =
+        assert(server.exec({ "do", Util.join(root_dir, "bin", "clutch.lua"), "cmd=install", "config=" .. config }, 120))
       local text = res.stdout .. res.stderr
       T.assert_true(text:find("installed  brk", 1, true), text)
       T.assert_true(text:find("Could not reload the Rex config:", 1, true), text)
@@ -567,10 +497,6 @@ else
       T.assert_eq(last.reloaded, false, Util.inspect(last))
       T.assert_true(tostring(last.reload_error):find("broken after install", 1, true), Util.inspect(last))
     end)
-    Process.exec(cmd({ "--autostart=false", "api", "call", "server.stop" }), { timeout = 10 })
-    if not ok then
-      error(err, 0)
-    end
   end)
 end
 

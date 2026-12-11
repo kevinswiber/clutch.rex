@@ -21,31 +21,18 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 local Fs = require("clutch.core.fs")
 local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
+local Server = require("helpers.server")
 local T = require("helpers.build").new("action_timeout")
 
 io.stderr:write("Running clutch.rex action timeout test in " .. _VERSION .. "...\n")
 
 local assert_eq, assert_true = T.assert_eq, T.assert_true
 
-local function getenv(name)
-  local v = os.getenv(name)
-  return (v ~= nil and v ~= "") and v or nil
-end
-
 -- Child processes run elsewhere, so make root_dir absolute.
 if root_dir:sub(1, 1) ~= "/" then
   local res = assert(Process.exec({ "pwd" }, { timeout = 5 }))
   root_dir = Util.trim(res.stdout) .. "/" .. root_dir:gsub("^%./?", "")
   root_dir = root_dir:gsub("/$", "")
-end
-
-local function which(name)
-  if name:find("/", 1, true) then
-    return Fs.is_file(name) and name or nil
-  end
-  local res = Process.exec({ "/bin/sh", "-c", 'command -v "$0"', name }, { timeout = 5 })
-  local p = res and res.ok and Util.trim(res.stdout) or ""
-  return p ~= "" and p or nil
 end
 
 --- The scratch server's config: clutch.rex set up under `base`, and two actions.
@@ -114,83 +101,20 @@ local function write_config(base)
   return path
 end
 
-local rex_bin = getenv("CLUTCH_TEST_NO_SERVER") ~= "1" and (getenv("CLUTCH_TEST_REX") or which("rex")) or nil
-if type(rex) == "table" then
-  io.stderr:write("  SKIP  action timeout: runs under LuaJIT only (see the header)\n")
-elseif type(rawget(_G, "jit")) ~= "table" then
+local rex_bin, why_not = Server.find_rex()
+if type(rex) == "table" or type(rawget(_G, "jit")) ~= "table" then
   io.stderr:write("  SKIP  action timeout: runs under LuaJIT only (see the header)\n")
 elseif not rex_bin then
-  io.stderr:write("  SKIP  action timeout: no `rex` binary (or CLUTCH_TEST_NO_SERVER=1)\n")
+  io.stderr:write("  SKIP  action timeout: " .. why_not .. "\n")
 else
   T.test("an action stopped at the time limit while holding the lock doesn't poison the next one", function()
     -- A short base path: a Unix socket path must fit in about 100 bytes.
     local base = T.tmp
-    local sock = Util.join(base, "rex.sock")
-    Fs.mkdir_p(Util.join(base, "home"))
-    local config = write_config(base)
-    local env = {
-      "/usr/bin/env",
-      "-i",
-      "PATH=" .. (os.getenv("PATH") or "/usr/bin:/bin"),
-      "HOME=" .. Util.join(base, "home"),
-      "XDG_CONFIG_HOME=" .. Util.join(base, "xdg", "config"),
-      "XDG_DATA_HOME=" .. Util.join(base, "xdg", "data"),
-      "XDG_STATE_HOME=" .. Util.join(base, "xdg", "state"),
-      "REX_SERVER=unix://" .. sock,
-    }
-    local function cmd(args)
-      local argv = {}
-      for _, a in ipairs(env) do
-        argv[#argv + 1] = a
+    Server.with({ rex = rex_bin, base = base, config = write_config(base) }, function(server)
+      local function action(name, timeout)
+        return server.action(name, { timeout = timeout })
       end
-      argv[#argv + 1] = rex_bin
-      for _, a in ipairs(args) do
-        argv[#argv + 1] = a
-      end
-      return argv
-    end
-    local function action(name, timeout)
-      local res = Process.exec(
-        cmd({
-          "--autostart=false",
-          "--timeout",
-          tostring(timeout) .. "s",
-          "api",
-          "call",
-          "client.action",
-          ('{"action":"%s"}'):format(name),
-        }),
-        { timeout = timeout + 10 }
-      )
-      local text = res and (res.stdout .. res.stderr) or ""
-      local decoded = res and res.ok and Util.json_decode(res.stdout) or nil
-      return type(decoded) == "table" and decoded.result or nil, text
-    end
 
-    local server = cmd({
-      "server",
-      "run",
-      "--listen",
-      "unix://" .. sock,
-      "--state-dir",
-      Util.join(base, "rexstate"),
-      "--restore=false",
-      "--config",
-      config,
-    })
-    assert_true(Process.start(server, { detach = true }), "start scratch server")
-    local up = false
-    for _ = 1, 100 do
-      local r = Process.exec(cmd({ "--autostart=false", "api", "call", "server.status" }), { timeout = 5 })
-      if r and r.ok then
-        up = true
-        break
-      end
-      Process.exec({ "sleep", "0.05" }, { timeout = 5 })
-    end
-    assert_true(up, "scratch server did not come up")
-
-    local ok, err = pcall(function()
       assert_eq((action("try_lock", 20)), "acquired", "the lock works before the timeout")
       local c0, ct0 = action("clean_late", 20)
       assert_eq(c0, "reported", "a late-failing Clean reports its removal before the timeout: " .. ct0)
@@ -211,10 +135,6 @@ else
         assert_eq(c, "reported", ("Clean %d after the timeout reports its removal: %s"):format(i, ct))
       end
     end)
-    Process.exec(cmd({ "--autostart=false", "api", "call", "server.stop" }), { timeout = 10 })
-    if not ok then
-      error(err, 0)
-    end
   end)
 end
 

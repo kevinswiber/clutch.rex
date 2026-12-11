@@ -21,6 +21,7 @@ local Job = require("clutch.manage.job")
 local Process = require("clutch.core.process")
 local Script = require("clutch.script")
 local Util = require("clutch.core.util")
+local Server = require("helpers.server")
 local TestGit = require("helpers.git")
 local clutch = require("clutch")
 local marks = _G --[[@as table<string, any>]] -- markers set by plugin code that tests load
@@ -62,14 +63,6 @@ end
 local function skip(name, why)
   skipped = skipped + 1
   io.stderr:write("  SKIP  " .. name .. ": " .. why .. "\n")
-end
-
-local function getenv(name)
-  local v = os.getenv(name)
-  if v == nil or v == "" then
-    return nil
-  end
-  return v
 end
 
 -- Child processes run elsewhere, so make root_dir absolute.
@@ -343,23 +336,9 @@ end)
 -- starting a server doesn't fit in `rex config check`'s 5 seconds).
 ---------------------------------------------------------------------------
 
-local function which(name)
-  if name:find("/", 1, true) then
-    return Fs.is_file(name) and name or nil
-  end
-  local res = Process.exec({ "/bin/sh", "-c", 'command -v "$0"', name }, { timeout = 5 })
-  local p = res and res.ok and Util.trim(res.stdout) or ""
-  return p ~= "" and p or nil
-end
-
-local rex_bin = type(rex) ~= "table"
-    and getenv("CLUTCH_TEST_NO_SERVER") ~= "1"
-    and (getenv("CLUTCH_TEST_REX") or which("rex"))
-  or nil
-if type(rex) == "table" then
-  skip("rex do bin/clutch.lua", "runs only under a standalone interpreter")
-elseif not rex_bin then
-  skip("rex do bin/clutch.lua", "no `rex` binary (or CLUTCH_TEST_NO_SERVER=1)")
+local rex_bin, why_not = Server.find_rex()
+if not rex_bin then
+  skip("rex do bin/clutch.lua", why_not)
 else
   test("rex do bin/clutch.lua against a scratch Rex server", function()
     local base = Util.join(tmp_root, "server")
@@ -371,66 +350,9 @@ else
       ("{ { url = %q, name = 'srv.rex', opts = {} } }"):format(url),
       ("package.path = %q .. package.path"):format(root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;")
     )
-    local sock = Util.join(base, "rex.sock")
-    local env = {
-      "/usr/bin/env",
-      "-i",
-      "PATH=" .. (os.getenv("PATH") or "/usr/bin:/bin"),
-      "HOME=" .. Util.join(base, "home"),
-      "XDG_CONFIG_HOME=" .. Util.join(base, "xdg", "config"),
-      "XDG_DATA_HOME=" .. Util.join(base, "xdg", "data"),
-      "XDG_STATE_HOME=" .. Util.join(base, "xdg", "state"),
-      "GIT_CONFIG_NOSYSTEM=1",
-      "GIT_CONFIG_GLOBAL=/dev/null",
-      "REX_SERVER=unix://" .. sock,
-    }
-    Fs.mkdir_p(Util.join(base, "home"))
-    local function cmd(args)
-      local argv = {}
-      for _, a in ipairs(env) do
-        argv[#argv + 1] = a
-      end
-      argv[#argv + 1] = rex_bin
-      for _, a in ipairs(args) do
-        argv[#argv + 1] = a
-      end
-      return argv
-    end
-
-    local server = cmd({
-      "server",
-      "run",
-      "--listen",
-      "unix://" .. sock,
-      "--state-dir",
-      Util.join(base, "rexstate"),
-      "--restore=false",
-      "--config",
-      config,
-    })
-    assert_true(Process.start(server, { detach = true }), "start scratch server")
-    local up = false
-    for _ = 1, 100 do
-      local r = Process.exec(cmd({ "--autostart=false", "api", "call", "server.status" }), { timeout = 5 })
-      if r and r.ok then
-        up = true
-        break
-      end
-      Process.exec({ "sleep", "0.05" }, { timeout = 5 })
-    end
-    assert_true(up, "scratch server did not come up")
-
-    local ok, err = pcall(function()
-      local res = assert(Process.exec(
-        cmd({
-          "--autostart=false",
-          "do",
-          Util.join(root_dir, "bin", "clutch.lua"),
-          "cmd=install",
-          "config=" .. config,
-        }),
-        { timeout = 120 }
-      ))
+    Server.with({ rex = rex_bin, base = base, config = config }, function(server)
+      local res =
+        assert(server.exec({ "do", Util.join(root_dir, "bin", "clutch.lua"), "cmd=install", "config=" .. config }, 120))
       local text = res.stdout .. res.stderr
       assert_eq(res.code, 0, text)
       assert_true(text:find("installed  srv.rex", 1, true), text)
@@ -438,18 +360,9 @@ else
       assert_true(Fs.is_dir(Util.join(paths.root, "srv.rex")), "installed")
 
       -- A failing command exits nonzero through rex.stop.
-      res = assert(
-        Process.exec(
-          cmd({ "--autostart=false", "do", Util.join(root_dir, "bin", "clutch.lua"), "cmd=nope" }),
-          { timeout = 60 }
-        )
-      )
+      res = assert(server.exec({ "do", Util.join(root_dir, "bin", "clutch.lua"), "cmd=nope" }, 60))
       assert_eq(res.code, 2, res.stdout .. res.stderr)
     end)
-    Process.exec(cmd({ "--autostart=false", "api", "call", "server.stop" }), { timeout = 10 })
-    if not ok then
-      error(err, 0)
-    end
   end)
 end
 
