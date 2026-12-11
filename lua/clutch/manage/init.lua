@@ -73,6 +73,16 @@ local function attempt(name, dir, what)
   note_change(name, dir, "attempted", true, what)
 end
 
+--- Report a write attempt once Git has finished its read-only preflight.
+local function checkout_in_place(plugin, target, force)
+  return Git.checkout(plugin, target, {
+    force = force,
+    before_write = function()
+      attempt(plugin.name, plugin.dir, "checkout")
+    end,
+  })
+end
+
 --- The changes the latest operation recorded (see `note_change`): while one runs, its own so far.
 ---@return {name: string, dir: string, list: string, partial: boolean}[]
 function M.changes()
@@ -619,9 +629,9 @@ local function apply_update(plugin, summary, force)
     end
   end
 
-  --- Report a forced discard that failed after it started changing files: HEAD didn't move,
-  --- but the files did, and the plugin is now held back, so the run must reload.
-  local function partly_discarded()
+  --- Report a checkout that may have changed files before it could move HEAD.
+  local function partly_changed()
+    local forced = Git.discard_pending(plugin.dir) ~= nil
     note_change(plugin.name, plugin.dir, "updated", true)
     summary.updated[#summary.updated + 1] = {
       name = plugin.name,
@@ -630,7 +640,9 @@ local function apply_update(plugin, summary, force)
       branch = before.branch,
       tag = before.tag,
       subject = before.subject,
-      discard_incomplete = true,
+      discard_incomplete = forced or nil,
+      checkout_incomplete = not forced or nil,
+      checkout_retry = not forced and (Git.at_commit(plugin.dir, target.commit) and "plain" or "force") or nil,
     }
   end
 
@@ -640,7 +652,7 @@ local function apply_update(plugin, summary, force)
       local dok, derr, dchanged = Git.discard_changes(plugin.dir)
       if not dok then
         if dchanged then
-          partly_discarded()
+          partly_changed()
         end
         return fail(derr)
       end
@@ -664,8 +676,7 @@ local function apply_update(plugin, summary, force)
     return
   end
 
-  attempt(plugin.name, plugin.dir, "checkout")
-  local cok, cerr, moved, changed, mark_only = Git.checkout(plugin, target, { force = force })
+  local cok, cerr, moved, changed, mark_only = checkout_in_place(plugin, target, force)
   if cok or moved then
     note_change(plugin.name, plugin.dir, "updated", not cok)
   end
@@ -674,7 +685,7 @@ local function apply_update(plugin, summary, force)
       -- No file changed, but the submodule mark stayed: the next load holds it back.
       note_change(plugin.name, plugin.dir, "marked")
     elseif changed then
-      partly_discarded()
+      partly_changed()
     end
     return fail(cerr or "Checkout failed")
   end
@@ -1149,14 +1160,17 @@ local function restore_plugin(plugin, entry, summary, force)
       return fail("Signature verification failed (refusing restore): " .. tostring(sig_err))
     end
   end
-  --- See `partly_discarded` in apply_update.
-  local function partly_discarded()
+  --- See `partly_changed` in apply_update.
+  local function partly_changed()
+    local forced = Git.discard_pending(plugin.dir) ~= nil
     note_change(plugin.name, plugin.dir, "restored", true)
     summary.restored[#summary.restored + 1] = {
       name = plugin.name,
       from = info.short_commit,
       to = info.short_commit,
-      discard_incomplete = true,
+      discard_incomplete = forced or nil,
+      checkout_incomplete = not forced or nil,
+      checkout_retry = not forced and (Git.at_commit(plugin.dir, sha) and "plain" or "force") or nil,
     }
   end
   if same then
@@ -1165,7 +1179,7 @@ local function restore_plugin(plugin, entry, summary, force)
       local dok, derr, dchanged = Git.discard_changes(plugin.dir)
       if not dok then
         if dchanged then
-          partly_discarded()
+          partly_changed()
         end
         return fail(derr)
       end
@@ -1185,8 +1199,7 @@ local function restore_plugin(plugin, entry, summary, force)
     end
     return
   end
-  attempt(plugin.name, plugin.dir, "checkout")
-  local cok, cerr, moved, changed, mark_only = Git.checkout(plugin, { kind = "commit", ref = sha, commit = sha }, { force = force })
+  local cok, cerr, moved, changed, mark_only = checkout_in_place(plugin, { kind = "commit", ref = sha, commit = sha }, force)
   if cok or moved then
     note_change(plugin.name, plugin.dir, "restored", not cok)
   end
@@ -1194,7 +1207,7 @@ local function restore_plugin(plugin, entry, summary, force)
     if mark_only then
       note_change(plugin.name, plugin.dir, "marked")
     elseif changed then
-      partly_discarded()
+      partly_changed()
     end
     return fail(cerr or "Restore checkout failed")
   end
@@ -1498,12 +1511,14 @@ local function locked(fn, fields)
       local before_ok, before
       if outermost then
         last_changes = hold.changes
+        Builds.reset()
+        Lock.reset()
         -- The state a config load reads, before anything changes (see the top of this file).
         before_ok, before = pcall(State.snapshot)
       end
       --- Add what differs on disk now from the first snapshot to the acquisition's list. Runs on
       --- both exits, after a lost lock too (a difference the new owner made costs one reload).
-      local function compare()
+      local function compare(operation_error)
         local after_ok, after = pcall(State.snapshot)
         if before_ok and after_ok then
           for _, c in ipairs(State.diff(before, after)) do
@@ -1512,7 +1527,13 @@ local function locked(fn, fields)
         else
           -- Unknown counts as changed.
           local why = tostring(before_ok and after or before)
-          note_change(Me.NAME, Config.options.root, "state", false, "could not read the state: " .. why)
+          -- If the operation raised the same diagnostic, keep the reload note but
+          -- let the failure carry the message once.
+          local detail
+          if why ~= operation_error then
+            detail = "could not read the state: " .. why
+          end
+          note_change(Me.NAME, Config.options.root, "state", false, detail)
         end
       end
       local ok, res = pcall(function()
@@ -1525,7 +1546,7 @@ local function locked(fn, fields)
         return r
       end)
       if outermost then
-        compare()
+        compare(not ok and tostring(res) or nil)
       end
       if not ok then
         -- Whatever raised, what changed before it stays reported (see `note_change`).

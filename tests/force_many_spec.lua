@@ -25,7 +25,7 @@ T.test("recovery takes back more files than fit on one command line", function()
   local repo, dir = F.installed(name)
   local before = Git.head_commit(dir)
   -- 1,600 tiny files with ~800-byte paths: well over 1 MiB of `--cacheinfo` arguments.
-  local deep = Util.join("d", ("a"):rep(200), ("b"):rep(200), ("c"):rep(200))
+  local deep = Util.join("d", ("'"):rep(200), ("'"):rep(190) .. "b", ("c"):rep(200))
   Fs.mkdir_p(Util.join(repo.work, deep))
   local count = 1600
   for i = 1, count do
@@ -38,7 +38,23 @@ T.test("recovery takes back more files than fit on one command line", function()
   local target = repo.head()
   Fs.write_file(Util.join(dir, "lua", name, "init.lua"), "return 'edit'\n")
   F.interrupted_update(dir)
-  F.assert_recovers(dir, before, target, name, before)
+  local largest = 0
+  F.patched(Git, "exec", function(exec)
+    return function(args, ...)
+      if args[3] == "--cacheinfo" then
+        local size = 0
+        for _, arg in ipairs(args) do
+          local _, quotes = arg:gsub("'", "")
+          size = size + #arg + 3 * quotes + 3
+        end
+        largest = math.max(largest, size)
+      end
+      return exec(args, ...)
+    end
+  end, function()
+    F.assert_recovers(dir, before, target, name, before)
+  end)
+  T.assert_true(largest > 0 and largest < 100 * 1024, "quoted command bytes: " .. largest)
 end)
 
 T.finish()

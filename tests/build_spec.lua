@@ -147,8 +147,6 @@ end)
 T.test("install doesn't move a checkout into place when its pending build record can't be saved", function()
   local repo = T.make_repo("uw", "uw")
   local opts = T.options(Util.join(T.tmp, "uw"))
-  -- A directory where builds.json goes: reads find nothing and writes fail.
-  Fs.mkdir_p(Util.join(opts.state_dir, "builds.json"))
   local builds = 0
   T.load({
     {
@@ -160,7 +158,17 @@ T.test("install doesn't move a checkout into place when its pending build record
       end,
     },
   }, opts, { "uw" })
-  local res = clutch.install()
+  local res
+  require("helpers.force").new(T).patched(Fs, "write_file", function(write)
+    return function(path, ...)
+      if path == Util.join(opts.state_dir, "builds.json") then
+        return false, "injected write failure"
+      end
+      return write(path, ...)
+    end
+  end, function()
+    res = clutch.install()
+  end)
   T.assert_eq(#res.installed, 0, Util.inspect(res))
   T.assert_eq(#res.failed, 1, Util.inspect(res))
   T.assert_true(res.failed[1].error:find("build record", 1, true), res.failed[1].error)

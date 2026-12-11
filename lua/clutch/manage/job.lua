@@ -615,8 +615,8 @@ end
 
 --- `install.missing` for builds: start a background `cmd=build` for plugins held back because
 --- their build hasn't run for their checkout. Same rules as `install_missing`: at most once per
---- `MISSING_RETRY_SECONDS` for the same set of plugins, never while an operation runs. A build
---- that fails again doesn't reload the config, and a reload doesn't retry it, so nothing loops.
+--- `MISSING_RETRY_SECONDS` for the same set of plugins, never while an operation runs. When a failed
+--- run requests a reload, the time guard suppresses another launch for the same plugins.
 ---@param names string[] plugins that need a build
 ---@return {started: boolean, reason?: string, log?: string, error?: string}
 function M.build_needed(names)

@@ -266,4 +266,59 @@ for _, mode in ipairs({ "api", "script" }) do
   end)
 end
 
+T.test("an unreadable build record survives Clean and a fresh config load", function()
+  local base, name = Util.join(T.tmp, "record-read"), "records"
+  local repo = T.make_repo(name, name)
+  local opts = T.options(base)
+  local spec = { { url = repo.url, name = name, opts = {}, build = "true" } }
+  local config = setup(base, spec, opts, { name })
+  T.assert_eq(#clutch.install().failed, 0)
+  local plugin = Config.plugins[name]
+  assert(Builds.pending(plugin, Git.head_commit(plugin.dir)))
+  local path = Builds.path()
+  local before = assert(Fs.read_file(path))
+  F.patched(Fs, "read_all", function(read)
+    return function(file)
+      if file == path then return nil, "injected read failure", false end
+      return read(file)
+    end
+  end, function()
+    T.load(spec, opts, { name })
+    T.assert_true(Config.plugins[name]._.held_back)
+    local code, reloads, last = script("clean", config)
+    T.assert_eq(code, 1)
+    T.assert_true(last.summary:find("build records", 1, true), last.summary)
+    assert_reloaded(code, reloads, last, "unreadable records")
+  end)
+  T.assert_eq(Fs.read_file(path), before)
+  Fs.write_file(path, "")
+  local code, reloads, last = script("clean", config)
+  T.assert_eq(code, 1, "a truncated file is a read error")
+  local _, mentions = last.summary:gsub("Could not read build records", "")
+  T.assert_eq(mentions, 1, last.summary)
+  T.assert_true(last.summary:find("Restore read access or a valid backup", 1, true), last.summary)
+  T.assert_true(not last.summary:find("state.lua:", 1, true), last.summary)
+  T.assert_true(not last.summary:find("could not read the state", 1, true), last.summary)
+  assert_reloaded(code, reloads, last, "truncated records")
+  T.assert_eq(Fs.read_file(path), "", "the failed operation preserved the file")
+  Fs.write_file(path, before)
+  T.load(spec, opts, { name })
+  T.assert_true(Config.plugins[name]._.held_back, "the pending record survived")
+end)
+
+T.test("a strict update replacing an empty lockfile reloads for the new pin", function()
+  local base, name = Util.join(T.tmp, "empty-pins"), "emptypins"
+  local repo = T.make_repo(name, name)
+  local opts = T.options(base, { security = { strict_lockfile = true } })
+  local spec = { { name = name, url = repo.url } }
+  local config = setup(base, spec, opts, { name })
+  T.assert_eq(#clutch.install().failed, 0)
+  Fs.write_file(opts.lockfile, "  \n")
+  local code, reloads, last = script("update", config)
+  T.assert_eq(code, 0, last.summary)
+  assert_reloaded(code, reloads, last, "new pin")
+  T.assert_true(last.summary:find("pin", 1, true), last.summary)
+  T.assert_true(not last.summary:find("could not read the state", 1, true), last.summary)
+end)
+
 T.finish()
