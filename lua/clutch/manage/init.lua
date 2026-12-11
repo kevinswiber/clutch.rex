@@ -9,6 +9,7 @@ local Process = require("clutch.core.process")
 local Runner = require("clutch.manage.runner")
 local Shell = require("clutch.manage.shell")
 local Spec = require("clutch.core.spec")
+local State = require("clutch.manage.state")
 local Util = require("clutch.core.util")
 
 ---@class ClutchManage
@@ -18,16 +19,25 @@ local GIT_ENV = {
   GIT_TERMINAL_PROMPT = "0",
 }
 
---- Change notes. The rule (decision 19, invariant 4): a run reloads the config when anything a
---- config load reads has changed on disk, whether the operation returned or raised and whether
---- or not the step succeeded. Every point that writes such an input calls `note_change` at once,
---- before the next call that can raise or lose the lock. The notes live on the operation lock's
---- acquisition (`Oplock.current().changes`), never in a module-wide counter or list: Sync's
---- nested steps re-enter the outer acquisition and add to its list, each new acquisition starts
---- empty, and an operation Rex stopped without unwinding (its action timed out) takes its list
---- with it when the next acquisition retires its hold (review 9). The outermost operation hands
---- the list on: in its summary (`summary.changes`) when it returns, attached to the error
---- (`Git.partial_error`) when it raises; `M.changes()` returns the latest one too.
+--- The reload rule (decision 19, invariant 4): a run reloads the config when anything a config
+--- load reads may have changed on disk, whether the operation returned or raised and whether or
+--- not the step succeeded. Two parts, so the decision doesn't depend on every path remembering:
+---  1. State (plugin directories, `.git` kind and HEAD, hold-back state, builds.json, and under
+---     `strict_lockfile` the lockfile pins) is compared, not noted: `locked` reads a snapshot
+---     from disk (`clutch.manage.state`) when the operation takes the lock and another when it
+---     ends, on return and on raise, and every difference is a change.
+---  2. File contents (modules, `clutch.lua`) can change while that state doesn't. Each step that
+---     can write them notes "attempted" before it starts (`attempt`): a checkout or discard in a
+---     plugin's directory, submodule setup, a build command (local plugins too), removing a
+---     plugin directory, moving a new checkout into place, and clutch.rex's swap. A step that was
+---     attempted counts as a change whether or not it succeeded. The notes made after a step
+---     succeeds ("installed", "updated", ...) only feed the status text.
+--- Notes and differences live on the operation lock's acquisition (`Oplock.current().changes`),
+--- never in a module-wide counter: Sync's nested steps re-enter the outer acquisition and add to
+--- its list, each new acquisition starts empty, and an operation Rex stopped without unwinding
+--- takes its list with it when the next acquisition retires its hold (review 9). The outermost
+--- operation hands the list on: in its summary (`summary.changes`) when it returns, attached to
+--- the error (`Git.partial_error`) when it raises; `M.changes()` returns the latest one too.
 
 --- Notes made with no hold (none should be): kept so nothing is lost.
 local loose_changes = {}
@@ -35,7 +45,8 @@ local loose_changes = {}
 local last_changes = loose_changes
 
 --- Record that `name`'s checkout in `dir`, or something else a config load reads about it,
---- changed. `list` says what: "installed", "updated", "restored", "removed", "built" (the
+--- changed. `list` says what: "attempted" (see `attempt`), "state" (a snapshot difference, see
+--- `locked`), "installed", "updated", "restored", "removed", "built" (the
 --- checkout or its build record, as the summary lists them), "held_back" (a pending build record
 --- was saved: the next load holds the plugin back until its build succeeds), "marked" (a
 --- refused checkout couldn't remove the submodule mark it wrote: held back, no file changed),
@@ -46,10 +57,20 @@ local last_changes = loose_changes
 ---@param dir string
 ---@param list string
 ---@param partial? boolean
-local function note_change(name, dir, list, partial)
+---@param what? string what was attempted or what differed ("attempted" and "state" entries)
+local function note_change(name, dir, list, partial, what)
   local hold = Oplock.current()
   local into = hold and hold.changes or loose_changes
-  into[#into + 1] = { name = name, dir = dir, list = list, partial = partial == true }
+  into[#into + 1] = { name = name, dir = dir, list = list, partial = partial == true, what = what }
+end
+
+--- Note, before it starts, a step that can write files a config load reads (see the top of this
+--- file): from here on the run reloads, whether the step succeeds, fails, or raises.
+---@param name string
+---@param dir string
+---@param what string
+local function attempt(name, dir, what)
+  note_change(name, dir, "attempted", true, what)
 end
 
 --- The changes the latest operation recorded (see `note_change`): while one runs, its own so far.
@@ -207,6 +228,9 @@ local function run_build(plugin, commit)
     return false, perr
   end
   Oplock.ensure()
+  -- The build command may write into the plugin's files (a local plugin's too), whatever it
+  -- returns: a change from here on.
+  attempt(plugin.name, plugin.dir, "build")
   local ok, err = M.build_plugin(plugin)
   local sok, serr = Builds.record(plugin, commit, ok, err)
   if ok and sok then
@@ -307,6 +331,7 @@ end
 ---@return string? err
 local function promote(from, to, name)
   Oplock.ensure()
+  attempt(name or Util.basename(to), to, "move into place")
   local ok, err = Fs.rename_noreplace(from, to)
   if not ok then
     Fs.rm_rf(from)
@@ -519,6 +544,7 @@ local function finish_submodules(plugin, summary, list)
     ok, err = save_pending(plugin, Git.head_commit(plugin.dir))
   end
   if ok then
+    attempt(plugin.name, plugin.dir, "submodule setup")
     ok, err = Git.update_submodules(plugin)
     if ok then
       -- The mark is gone: the next config load admits the plugin.
@@ -609,6 +635,7 @@ local function apply_update(plugin, summary, force)
 
   if same then
     if discard then
+      attempt(plugin.name, plugin.dir, "forced discard")
       local dok, derr, dchanged = Git.discard_changes(plugin.dir)
       if not dok then
         if dchanged then
@@ -636,6 +663,7 @@ local function apply_update(plugin, summary, force)
     return
   end
 
+  attempt(plugin.name, plugin.dir, "checkout")
   local cok, cerr, moved, changed, mark_only = Git.checkout(plugin, target, { force = force })
   if cok or moved then
     note_change(plugin.name, plugin.dir, "updated", not cok)
@@ -752,6 +780,7 @@ local function swap_me(me, staged, list)
   -- Fenced before each rename and the removal: an owner that lost the lock halfway leaves the
   -- backup for the new owner's `Me.recover` (review 5). Noted as soon as the new checkout is
   -- in place, before the fence that guards removing the backup.
+  attempt(me.name, me.dir, "swap")
   local ok, err = Fs.swap_dir(staged.dir, me.dir, Me.aside_path(), Oplock.ensure, function()
     note_change(me.name, me.dir, list)
   end)
@@ -1009,6 +1038,7 @@ local function clean_unlocked(opts)
       summary.removed[#summary.removed + 1] = item.name
     else
       Oplock.ensure()
+      attempt(item.name, item.dir, "removal")
       local ok, err = Fs.rm_rf(item.dir)
       -- Gone, or partly gone: either way the next config load must see it, also when this
       -- returns a failed summary rather than raising (review 9).
@@ -1130,6 +1160,7 @@ local function restore_plugin(plugin, entry, summary, force)
   end
   if same then
     if discard then
+      attempt(plugin.name, plugin.dir, "forced discard")
       local dok, derr, dchanged = Git.discard_changes(plugin.dir)
       if not dok then
         if dchanged then
@@ -1153,6 +1184,7 @@ local function restore_plugin(plugin, entry, summary, force)
     end
     return
   end
+  attempt(plugin.name, plugin.dir, "checkout")
   local cok, cerr, moved, changed, mark_only = Git.checkout(plugin, { kind = "commit", ref = sha, commit = sha }, { force = force })
   if cok or moved then
     note_change(plugin.name, plugin.dir, "restored", not cok)
@@ -1462,8 +1494,25 @@ local function locked(fn, fields)
       -- This call took the lock (it isn't one of Sync's steps re-entering it): it owns the
       -- acquisition's change list and hands it on. Tied to the hold, not to a counter.
       local outermost = hold.depth == 1
+      local before_ok, before
       if outermost then
         last_changes = hold.changes
+        -- The state a config load reads, before anything changes (see the top of this file).
+        before_ok, before = pcall(State.snapshot)
+      end
+      --- Add what differs on disk now from the first snapshot to the acquisition's list. Runs on
+      --- both exits, after a lost lock too (a difference the new owner made costs one reload).
+      local function compare()
+        local after_ok, after = pcall(State.snapshot)
+        if before_ok and after_ok then
+          for _, c in ipairs(State.diff(before, after)) do
+            hold.changes[#hold.changes + 1] = c
+          end
+        else
+          -- Unknown counts as changed.
+          local why = tostring(before_ok and after or before)
+          note_change(Me.NAME, Config.options.root, "state", false, "could not read the state: " .. why)
+        end
       end
       local ok, res = pcall(function()
         -- Plugins installed before build tracking get a record before anything changes them,
@@ -1474,11 +1523,14 @@ local function locked(fn, fields)
         Builds.adopt()
         return r
       end)
+      if outermost then
+        compare()
+      end
       if not ok then
         -- Whatever raised, what changed before it stays reported (see `note_change`).
         if outermost then
           for _, c in ipairs(hold.changes) do
-            res = Git.partial_error(res, c.dir, c.name, { partial = c.partial, list = c.list })
+            res = Git.partial_error(res, c.dir, c.name, { partial = c.partial, list = c.list, what = c.what })
           end
         end
         error(res, 0)

@@ -145,7 +145,7 @@ end
 ---@return boolean ok
 ---@return string? err
 ---@return string[] changed
-function M.update(opts)
+local function update(opts)
   local repair = opts and opts.repair or {}
   Oplock.ensure()
   M.load()
@@ -265,6 +265,33 @@ function M.update(opts)
   local ok, err = Fs.write_file(Config.options.lockfile, table.concat(lines, "\n"))
   -- The write is atomic (a rename): when it fails, nothing changed.
   return ok, err, ok and changed or {}
+end
+
+--- See `update` above. The entries in memory change only when the file does: the update works
+--- on a copy, which becomes `M.lock` once the write succeeded. After a failed write, or an
+--- error raised on the way (the operation lock lost), `M.lock` still matches the file, so a
+--- retry in the same Lua state compares against what is on disk (review 10).
+---@param opts? {repair?: table<string, boolean>}
+---@return boolean ok
+---@return string? err
+---@return string[] changed
+function M.update(opts)
+  M.load()
+  local saved = M.lock
+  local copy = {}
+  for name, entry in pairs(saved) do
+    copy[name] = entry
+  end
+  M.lock = copy
+  local done, ok, err, changed = pcall(update, opts)
+  if not done then
+    M.lock = saved
+    error(ok, 0)
+  end
+  if not ok then
+    M.lock = saved
+  end
+  return ok, err, changed
 end
 
 return M

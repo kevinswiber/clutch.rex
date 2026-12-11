@@ -41,6 +41,7 @@ M.MODULES = {
   "clutch.manage.runner",
   "clutch.manage.semver",
   "clutch.manage.shell",
+  "clutch.manage.state",
 }
 
 --- Load every module in `MODULES` now, before the checkout they come from changes.

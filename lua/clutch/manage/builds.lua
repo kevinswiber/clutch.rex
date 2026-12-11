@@ -69,6 +69,22 @@ function M.load()
   return M.records
 end
 
+--- The records as they are on disk now, without touching the cache: what the next config load
+--- will read. An unreadable file reads as no records, as `load` does.
+---@return table<string, ClutchBuildRecord> records
+---@return string? raw the file's bytes (nil when it can't be read)
+function M.read_disk()
+  local content = Fs.read_file(M.path())
+  local records = {}
+  if content and Util.trim(content) ~= "" then
+    local ok, decoded = pcall(Util.json_decode, content)
+    if ok and type(decoded) == "table" then
+      records = decoded
+    end
+  end
+  return records, content
+end
+
 ---@return boolean ok
 ---@return string? err
 function M.save()
@@ -203,6 +219,7 @@ end
 ---@return string? err
 function M.pending(plugin, commit)
   M.load()
+  local before = M.records[plugin.name]
   M.records[plugin.name] = {
     commit = commit,
     build = M.fingerprint(plugin.build),
@@ -212,6 +229,8 @@ function M.pending(plugin, commit)
   }
   local ok, err = M.save()
   if not ok then
+    -- Keep memory in step with the file (as `record` does).
+    M.records[plugin.name] = before
     return false, "Could not save the build record to " .. M.path() .. ": " .. tostring(err)
   end
   return true, nil
@@ -239,12 +258,22 @@ end
 ---@param commit? string the checked-out commit; read from .git when nil
 ---@return string? reason
 ---@return ClutchBuildRecord? record
-function M.needs_build(plugin, commit)
+---@param records? table<string, ClutchBuildRecord> records to judge by instead of the cached ones
+---@param installed? boolean whether the plugin is installed, instead of `plugin._.installed`
+function M.needs_build(plugin, commit, records, installed)
   local fp = M.fingerprint(plugin.build)
-  if not fp or M.exempt(plugin) or not plugin._.installed then
+  if installed == nil then
+    installed = plugin._.installed
+  end
+  if not fp or M.exempt(plugin) or not installed then
     return nil, nil
   end
-  local rec = M.get(plugin.name)
+  local rec
+  if records then
+    rec = records[plugin.name]
+  else
+    rec = M.get(plugin.name)
+  end
   if not rec then
     return nil, nil
   end

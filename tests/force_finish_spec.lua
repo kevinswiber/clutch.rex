@@ -195,8 +195,14 @@ T.test("a forced update that loses the operation lock after files changed says s
   end)
   T.assert_true(not ok, "raised")
   T.assert_true(tostring(err):find(Oplock.LOST, 1, true), tostring(err))
-  local changed = Git.partially_changed(err)
-  T.assert_true(changed and #changed == 1, "carries the change: " .. tostring(err))
+  -- What the checkout became; the "attempted" and "state" entries (review 10) come with it.
+  local changed = {}
+  for _, c in ipairs(Git.partially_changed(err) or {}) do
+    if c.list ~= "attempted" and c.list ~= "state" then
+      changed[#changed + 1] = c
+    end
+  end
+  T.assert_true(#changed == 1, "carries the change: " .. tostring(err))
   T.assert_eq(changed[1].dir, dir)
   T.assert_eq(changed[1].name, name)
   T.assert_true(tostring(err):find(dir, 1, true), tostring(err))
