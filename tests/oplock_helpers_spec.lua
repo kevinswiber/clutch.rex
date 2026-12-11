@@ -48,12 +48,7 @@ local function process_with(name)
   return copy
 end
 
-local function kill_holder(lock)
-  local pid = (Fs.read_file(lock) or ""):match("^%S+ (%d+)")
-  assert_true(pid, "the lock file names its holder: " .. tostring(Fs.read_file(lock)))
-  local res = Process.exec({ "/bin/kill", "-KILL", pid }, { timeout = 5 })
-  assert_true(res and res.ok, Util.inspect(res))
-end
+local kill_holder = require("helpers.oplock").kill_holder
 
 local installed = {}
 for _, name in ipairs({ "flock", "lockf", "perl" }) do

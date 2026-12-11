@@ -17,7 +17,6 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Oplock = require("clutch.manage.oplock")
-local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
 local T = require("helpers.build").new("oplock")
@@ -51,13 +50,7 @@ local function other_process()
   return copy
 end
 
---- Kill the helper process that holds the lock now, as if its operation's process crashed.
-local function kill_holder(lock)
-  local pid = (Fs.read_file(lock) or ""):match("^%S+ (%d+)")
-  assert_true(pid, "the lock file names its holder")
-  local res = Process.exec({ "/bin/kill", "-KILL", pid }, { timeout = 5 })
-  assert_true(res and res.ok, Util.inspect(res))
-end
+local kill_holder = require("helpers.oplock").kill_holder
 
 local function raises_lost(fn)
   local ok, err = pcall(fn)

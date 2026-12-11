@@ -385,6 +385,9 @@ tests/run.sh rex
 # Standalone LuaJIT / Lua
 tests/run.sh luajit && tests/run.sh lua5.4
 
+# Files run several at a time; -j 1 (or CLUTCH_TEST_JOBS=1) runs them one at a time, in order
+tests/run.sh -j 1 luajit
+
 # One file
 tests/run.sh rex tests/update_spec.lua
 

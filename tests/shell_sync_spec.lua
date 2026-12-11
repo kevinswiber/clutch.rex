@@ -19,7 +19,6 @@ package.path = root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;" .. pa
 package.path = root_dir .. "/tests/?.lua;" .. package.path
 
 local Fs = require("clutch.core.fs")
-local Process = require("clutch.core.process")
 local Shell = require("clutch.manage.shell")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
@@ -319,11 +318,7 @@ end
 
 --- Kill the helper that holds the operation lock now, as if it were killed from outside.
 local function kill_holder()
-  local Oplock = require("clutch.manage.oplock")
-  local pid = (Fs.read_file(Oplock.path()) or ""):match("^%S+ (%d+)")
-  assert_true(pid, "the lock file names its holder")
-  local res = Process.exec({ "/bin/kill", "-KILL", pid }, { timeout = 5 })
-  assert_true(res and res.ok, Util.inspect(res))
+  require("helpers.oplock").kill_holder(require("clutch.manage.oplock").path())
 end
 
 T.test("an owner that lost the lock after publishing loaders doesn't prune the new owner's snapshots", function()
