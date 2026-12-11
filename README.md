@@ -207,6 +207,8 @@ require("clutch").setup({ { import = "plugins" } }, {
 
 ¹ Runs in the background (see [Time limits](#time-limits)). The action returns `{ "started": true, "log": "..." }` right away. When the operation changes plugins it reloads your Rex config; pass `reload=false` to skip that. Its output goes to the run's log, `~/.local/state/rex/clutch/jobs/runs/<id>/output.log`, and **Plugins: Last Background Run** shows the summary. If the run exits before it reports in (for example because the Rex server went away while it was connecting), Last Background Run shows it as failed with its exit code; a run that hasn't reported in after a minute and hasn't exited shows as "not confirmed". Only one operation runs at a time: starting another while one runs reports that it's busy.
 
+A **Plugins:** action manages the Rex server that loaded your config, whichever session is focused. In Rex for Mac and Rex for Windows that is the app's own server, also while you work in a session on another host. When the session is on another server, the background run finds its server through `$REX_SERVER`, else the CLI's default; a server you started yourself on a custom `--listen`, without `REX_SERVER` set in its environment, isn't found then (the same holds for runs started while the config loads).
+
 ### From a terminal
 
 `bin/clutch.lua` runs the same operations in your terminal and prints the results as they finish:

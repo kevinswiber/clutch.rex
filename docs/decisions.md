@@ -72,7 +72,7 @@ install-on-start behavior.
 
 ## 3. The config load can't find a server started with a custom `--listen`
 
-**Status:** Active (2026-12-09) · 4524779, 4766dc2
+**Status:** Revisited (2026-12-11) · 4524779, 4766dc2
 
 **Goal:** A background job started at config load (startup install, first-start bootstrap) reloads
 the server that started it.
@@ -97,10 +97,65 @@ unless whoever started the server set one. Inside an action, `server.status` wor
 
 **Trade-offs:** A startup install or the bootstrap's reload goes to the wrong server when a server
 runs on a custom `--listen` without `REX_SERVER` pointing at it. Servers on the defaults aren't
-affected. Palette-started jobs are always right.
+affected. A palette-started job is always right when its session is on the server running the
+action; when the session is on another server it has the same limitation as the config load (see
+Revisited).
 
 **Revisit if:** Rex lets config-load Lua learn its own address, sets `REX_SERVER` for commands it
-starts, or adds a server-ready event.
+starts, adds a server-ready event, or gives an action a way to call the server it runs on when
+its session is on another one.
+
+**Revisited (2026-12-11):** "Inside an action, `server.status` works" held only for a session on
+the server running the action. An action's API calls go to the server that owns its session (Rex
+docs, "Where Lua Runs"), and Rex for Mac and Rex for Windows run every action from their bundled
+server, also when the focused session is on a remote host. A job started from the palette there
+was given the remote server's primary listener, an address that only means something on that
+machine: a Windows server reports `npipe:////./pipe/rex-<SID>`, which the Mac CLI refuses ("named
+pipe endpoints are only available on Windows"); a Linux server's socket path doesn't exist here
+("no Rex server is running at ..., and autostart is disabled"); two Macs with the same username
+agree by coincidence.
+
+*What we measured* (rex 1.0.2-snapshot.3133, a scratch server; calling `client.action` with
+`server` and `servers` gives the action `ctx.server` and that server in `rex.servers()`, without a
+second server; not reproduced in the Mac app):
+- With `ctx.server` set, `rex.exec` still runs locally, but `rex.call("server.status")` waits for
+  the client to relay it to the other server. A client that relays nothing (`rex api call`) leaves
+  the action blocked until the caller's timeout.
+- Nothing addresses the server running the action from there. `rex.server(label)` takes only the
+  names `rex.servers()` lists, which never include it (`rex.server("")` and `rex.server("local")`
+  raise "no server named"). `rex.client.<method>` does go to the server running the Lua
+  (`rex.client.list{}` answers there), but no `client.*` method reports the server's listeners.
+- Rex sets no `REX_SERVER` for commands started with `rex.exec`; they inherit the server's. The two
+  servers on the dev Mac that Rex started itself (on
+  `~/Library/Application Support/rex/server.sock`, which Rex for Mac's terminals use, and on
+  `~/.local/run/rex/server.sock`) both have `REX_SERVER` set to their own `--listen` address in
+  their environment (`ps eww`). A server started by hand with `rex server run --listen ...` has
+  one only if its shell did.
+- A config reload starts a new Lua state, so nothing an earlier action learned survives it.
+
+*Options considered:*
+- Remember the address the first time an action with a local session learns it, and use it for
+  later actions with a remote session. Rejected: it lives in the Lua state, which every config
+  reload replaces (and background runs reload the config), so the same action would reach the
+  right server only some of the time.
+- Ask `server.status` only when the caller passes the context of an action whose session is on
+  this server, and use the fallback for every other caller (built first, then dropped). Rejected:
+  a caller that passes no context silently gets the fallback, which on a custom `--listen` is the
+  wrong server even for a session on this one. Quietly managing the wrong server is worse than a
+  call that blocks.
+- **Keep asking by default. Skip `server.status`, and use the config-load fallback, only when the
+  caller passes a context with `ctx.server` set (or says it is the config load).**
+
+*Decision:* `Job.start` takes the action's `ctx` (`opts.ctx`) next to `at_load`. It asks
+`server.status` unless `at_load` is set or `ctx.server` is; then the run gets `$REX_SERVER`, else
+the CLI's default server. Every action and picker that starts a run passes its context, and
+`tests/job_server_spec.lua` checks each of them: a caller in an action that passes none still
+blocks, or picks up the other machine's address, when its session is on another server.
+
+*Remaining limitation:* a job started while the session is on another server reaches the wrong
+server, or none (it then shows as failed in Last Background Run), when the server running the
+action was started on a custom `--listen` without `REX_SERVER` pointing at it. The servers Rex
+starts itself aren't affected (above).
 
 ## 4. Installs are staged, and one operation runs at a time
 

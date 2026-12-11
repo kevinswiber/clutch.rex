@@ -396,12 +396,26 @@ function M.read_log(path, max)
 end
 
 --- The address of the Rex server running this Lua, so the background run talks to it and not
---- to some other server. Only asks the server inside an action: at config load `rex.call` reaches
---- no server and returns nil and an error (it doesn't raise).
+--- to some other server.
+---
+--- The server is asked for its primary listener (`server.status`), except where the answer
+--- wouldn't be this server's:
+--- - At config load (`at_load`): `rex.call` reaches no server and returns nil and an error (it
+---   doesn't raise).
+--- - In an action whose session is on another server (`ctx.server` is set): `rex.call` goes to
+---   the server that owns the action's session, and Rex for Mac and Rex for Windows run every
+---   action from their bundled server, also when the focused session is on a remote host.
+---   `server.status` would be answered by that server, with an address that only means something
+---   on its machine, and the call blocks until the client relays it.
+--- Then the address is `$REX_SERVER` when this process has one, else nil: the CLI's default.
+--- An action must therefore pass its context: without it a session on another server can't be
+--- told from one here. See docs/decisions.md (3).
 ---@param at_load? boolean
+---@param ctx? RexContext the context of the action that starts the run
 ---@return string?
-local function server_address(at_load)
-  if not at_load and type(rex) == "table" and type(rex.call) == "function" then
+local function server_address(at_load, ctx)
+  local elsewhere = type(ctx) == "table" and ctx.server ~= nil
+  if not at_load and not elsewhere and type(rex) == "table" and type(rex.call) == "function" then
     local ok, st = pcall(rex.call, "server.status")
     if ok and type(st) == "table" and type(st.listeners) == "table" then
       local first
@@ -469,9 +483,13 @@ function M.script_argv(cli, cmd, args, server)
 end
 
 --- Start `bin/clutch.lua cmd=<cmd>` in the background and return without waiting.
+---
+--- An action passes its context as `opts.ctx`, so the run is given the address of the server
+--- that loaded this config whichever server holds the action's session; the config load passes
+--- `opts.at_load` (see `server_address`).
 ---@param cmd string
 ---@param args? table<string, any> script arguments (plugin, force, dry_run, reload, ...)
----@param opts? {at_load?: boolean}
+---@param opts? {at_load?: boolean, ctx?: RexContext}
 ---@return {started: boolean, cmd: string, id?: string, log?: string, error?: string, busy?: string}
 function M.start(cmd, args, opts)
   opts = opts or {}
@@ -533,7 +551,7 @@ function M.start(cmd, args, opts)
     M.exit_path(id),
     M.pid_path(id),
   }
-  for _, a in ipairs(M.script_argv(cli, cmd, script_args, server_address(opts.at_load))) do
+  for _, a in ipairs(M.script_argv(cli, cmd, script_args, server_address(opts.at_load, opts.ctx))) do
     argv[#argv + 1] = a
   end
   local handle, err = Process.start(argv, {

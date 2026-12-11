@@ -24,7 +24,7 @@ function M.register()
     keywords = "plugins clutch install update sync clean",
     run = function(ctx)
       if UI.is_interactive(ctx) then
-        UI.show_home()
+        UI.show_home(ctx)
         return
       end
       return Manage.status()
@@ -39,7 +39,7 @@ function M.register()
     keywords = "plugins clutch status list",
     run = function(ctx)
       if UI.is_interactive(ctx) then
-        UI.show_status()
+        UI.show_status(ctx)
         return
       end
       return Manage.status()
@@ -65,7 +65,7 @@ function M.register()
           end
           return res
         end
-        local res = Job.start(spec.cmd, spec.script_args(args))
+        local res = Job.start(spec.cmd, spec.script_args(args), { ctx = ctx })
         if UI.is_interactive(ctx) then
           UI.show_started(spec.title, res)
         end
