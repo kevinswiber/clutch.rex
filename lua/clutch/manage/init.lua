@@ -6,6 +6,7 @@ local Lock = require("clutch.manage.lock")
 local Me = require("clutch.manage.me")
 local Oplock = require("clutch.manage.oplock")
 local Process = require("clutch.core.process")
+local Progress = require("clutch.manage.progress")
 local Runner = require("clutch.manage.runner")
 local Shell = require("clutch.manage.shell")
 local Spec = require("clutch.core.spec")
@@ -244,6 +245,7 @@ local function run_build(plugin, commit)
   -- The build command may write into the plugin's files (a local plugin's too), whatever it
   -- returns: a change from here on.
   attempt(plugin.name, plugin.dir, "build")
+  Progress.emit("building", plugin.name)
   local ok, err = M.build_plugin(plugin)
   local sok, serr = Builds.record(plugin, commit, ok, err)
   if ok and sok then
@@ -413,7 +415,7 @@ local function install_unlocked(opts)
     end
   end
 
-  local results = Runner.run_parallel(jobs)
+  local results = Runner.run_parallel(jobs, { verb = "cloning" })
 
   for _, item in ipairs(to_install) do
     local plugin, staged = item.plugin, item.staged
@@ -554,6 +556,7 @@ local function finish_submodules(plugin, summary, list)
   end
   if ok then
     attempt(plugin.name, plugin.dir, "submodule setup")
+    Progress.emit("setting up submodules of", plugin.name)
     ok, err = Git.update_submodules(plugin)
     if ok then
       -- The mark is gone: the next config load admits the plugin.
@@ -675,6 +678,7 @@ local function apply_update(plugin, summary, force)
     return
   end
 
+  Progress.emit("checking out", plugin.name)
   local cok, cerr, moved, changed, mark_only = checkout_in_place(plugin, target, force)
   if cok or moved then
     note_change(plugin.name, plugin.dir, "updated", not cok)
@@ -895,6 +899,7 @@ local function update_me(me, summary, named)
   end
   Me.preload()
   local before = Git.info(me.dir) or {}
+  Progress.emit("fetching", me.name)
   local staged, _, err = stage_me(me, function(st)
     local fok, ferr = Git.fetch(st)
     if not fok then
@@ -993,7 +998,7 @@ local function update_unlocked(opts)
     end
   end
 
-  local results = Runner.run_parallel(jobs)
+  local results = Runner.run_parallel(jobs, { verb = "fetching" })
 
   for _, plugin in ipairs(candidates) do
     local r = results[plugin.name]
@@ -1052,6 +1057,7 @@ local function clean_unlocked(opts)
     else
       Oplock.ensure()
       attempt(item.name, item.dir, "removal")
+      Progress.emit("removing", item.name)
       local ok, err = Fs.rm_rf(item.dir)
       -- Gone, or partly gone: either way the next config load must see it, also when this
       -- returns a failed summary rather than raising (review 9).
@@ -1093,6 +1099,7 @@ local function restore_me(me, entry, summary)
     return
   end
   Me.preload()
+  Progress.emit("restoring", me.name)
   local staged, target, err = stage_me(me, function(st)
     local sha = Git.rev_parse(st.dir, entry.commit)
     if not sha then
@@ -1150,6 +1157,7 @@ local function restore_plugin(plugin, entry, summary, force)
     summary.unchanged[#summary.unchanged + 1] = plugin.name
     return
   end
+  Progress.emit("restoring", plugin.name)
   local sha = same and info.commit or Git.rev_parse(plugin.dir, entry.commit)
   if not sha then
     Git.fetch(plugin)
@@ -1370,7 +1378,7 @@ function M.check(opts)
     end
   end
 
-  local results = Runner.run_parallel(jobs)
+  local results = Runner.run_parallel(jobs, { verb = "checking" })
 
   for _, plugin in ipairs(candidates) do
     local r = results[plugin.name]

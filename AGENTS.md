@@ -32,7 +32,11 @@ Notes for anyone, human or agent, changing clutch.rex itself. To use clutch.rex,
 | `lua/clutch/manage/job.lua` | Starting `bin/clutch.lua` in the background, its log and status file, the `install.missing` guard |
 | `lua/clutch/script.lua`, `bin/clutch.lua` | The `rex do bin/clutch.lua cmd=...` script: loads the spec by running the user's config, runs one operation, reloads |
 | `bin/reload` | Finds the `rex` CLI and reloads the config; the README bootstrap runs it after cloning |
-| `lua/clutch/actions.lua`, `lua/clutch/ui.lua` | `clutch_*` Rex actions and Command Palette pickers |
+| `lua/clutch/actions.lua`, `lua/clutch/ui.lua` | `clutch_*` Rex actions, Command Palette pickers, and opening the floating pane |
+| `lua/clutch/watch.lua` | The run viewer (`cmd=watch`): follows a background run's log and status in a terminal; the floating pane runs it |
+| `lua/clutch/report.lua` | The report viewer (`cmd=report`): asks the server's actions for a read-only report (health, verify, profile, log, clean dry run) and shows it; the floating pane runs it |
+| `lua/clutch/pane.lua` | What both viewers share: the pane's terminal setup, cleaning, wrapping and coloring lines, keys, focus, and the screen that scrolls |
+| `lua/clutch/manage/progress.lua` | The steps an operation reports while it runs (`Progress.emit`), printed as `> ` lines the run viewer turns into its status line |
 | `lua/clutch/types.lua` | lua-language-server annotations for specs; never loaded at runtime |
 | `meta/` | lua-language-server stubs for Rex's Lua API, never loaded at runtime: `rex_api.lua` is written by hand from the Lua reference, `rex_methods.lua` is generated |
 | `tools/` | `update-rex-meta.sh` and `rex_meta.lua`, which generate `meta/rex_methods.lua` from `rex api list --json` |
@@ -54,6 +58,12 @@ Notes for anyone, human or agent, changing clutch.rex itself. To use clutch.rex,
 - A new module under `lua/clutch/` must be added to `Me.MODULES` in `manage/me.lua`, so `Me.preload()` loads it before the swap; `tests/self_update_spec.lua` fails until it is.
 - Code that runs a plugin's `build` goes through `run_build` in `manage/init.lua`, which records the result in `builds.json`. A build that isn't recorded leaves the plugin held back or wrongly marked as built.
 - An action that starts a background run passes its `ctx` to `Job.start` (`{ ctx = ctx }`), and so does every picker in `ui.lua` an action opens. `Job.start` asks `server.status` for this server's address unless `ctx.server` is set (or `at_load` is); then the run gets `$REX_SERVER` or the CLI's default (docs/decisions.md 3). Without the context it can't tell a session on another server, and the call blocks or returns that machine's address. `tests/job_server_spec.lua` checks each action and picker; add a new one there.
+- The same context goes to whatever opens the floating pane (`UI.show_started`, `UI.show_job`, `UI.report`, down to `UI.open_run` and `UI.open_report`). With `ctx.server` set no pane opens and the pickers answer: `rex.session.new_layer` would open it in the session, on the other server's machine, while the viewer's command, the run's files, and this server's actions are here.
+- A slow step of an operation (a clone, fetch, checkout, build, or removal) calls `Progress.emit(verb, what)` just before it starts, so the run pane has something to show. A step line only says what started: the pane hides it behind its status line, so anything the user must read (a result, a failure) goes in the operation's summary, never through `Progress.emit`. Summary lines never start with `> ` (`Progress.PREFIX`).
+- The run viewer (`clutch.watch`) only reads a run's files. Nothing in an operation may wait for it, write to it, or behave differently because it is open: runs start at config load and from terminals with no pane at all, and closing the pane must never stop a run.
+- The viewers (`clutch.watch`, `clutch.report`) print text that plugins control (commit subjects, git's messages, error text) into a terminal. Everything they show goes through `Pane.clean`, which drops control characters (C0, DEL, and C1) and bytes that aren't well-formed UTF-8 (`Pane.layout` and `Pane.view` do it for a report's lines); keep it that way.
+- A report's action (`clutch_health`, `clutch_verify`, `clutch_profile`, `clutch_log`, `clutch_clean dry_run=true`) opens the pane only for the palette or a key (`UI.is_interactive`) and answers every other caller with its data. The report viewer is such a caller: it asks the action from its pane (`rex.invoke`, where `ctx.origin` is `api`). An action that opened the pane for every caller would open panes without end.
+- A new report goes in `Report.REPORTS` (its action, the arguments it passes, how the answer becomes lines) and gets a picker fallback in `UI.report`, for `ui.pane = false`.
 - Per-plugin work at config load should read files rather than start processes, since every process counts against the 5-second limit. `Git.head_commit` reads the checked-out commit straight from `.git` for that reason; `Git.info` runs git twice.
 
 ## Tests

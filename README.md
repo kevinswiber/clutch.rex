@@ -6,7 +6,7 @@ A plugin manager for [Rex](https://www.superlogical.com/rex/docs). You list plug
 - **Reproducible installs.** `clutch-lock.json` records the exact commit of every plugin; commit it with your config and restore it anywhere.
 - **Lazy loading.** A plugin can load on first `require()`, first use of one of its actions, or first press of one of its keys.
 - **Safe by default.** Installs are staged and verified before they land, git runs with hooks disabled, plugin shell hooks need your approval, and optional signature checks are supported.
-- **Commands in Rex.** Everything is in the Command Palette under **Plugins:** and scriptable with `rex do clutch_* --json`. Long operations run in the background, outside Rex's time limits, and `bin/clutch.lua` runs them from a terminal.
+- **Commands in Rex.** Everything is in the Command Palette under **Plugins:** and scriptable with `rex do clutch_* --json`. Long operations run in the background, outside Rex's time limits, and show their progress and result in a floating pane, where the reports (health, integrity, logs) open too; `bin/clutch.lua` runs them from a terminal.
 
 ## Requirements
 
@@ -49,7 +49,7 @@ return {
 }
 ```
 
-**3. Install it.** Run **Plugins: Sync** from the Command Palette. It runs in the background: it clones missing plugins, writes `~/.config/rex/clutch-lock.json`, and reloads your config so they load. **Plugins: Last Background Run** shows what it did.
+**3. Install it.** Run **Plugins: Sync** from the Command Palette. It runs in the background: it clones missing plugins, writes `~/.config/rex/clutch-lock.json`, and reloads your config so they load. A floating pane shows what it is doing and how it ended; **Plugins: Last Background Run** opens it again.
 
 From a terminal, run the same operation and watch its results:
 
@@ -180,6 +180,7 @@ require("clutch").setup({ { import = "plugins" } }, {
 | `security.allow_insecure_urls` | `false` | Allow `http://` and `git://` URLs |
 | `actions.enabled` | `true` | Register the **Plugins:** commands |
 | `actions.key` | `false` | Key for the **Plugins: Manage…** picker, e.g. `"cmd+shift+p"` |
+| `ui.pane` | `{ bounds = { 0.15, 0.15, 0.7, 0.7 } }` | The [floating pane](#the-floating-pane) background operations and reports show in. `bounds` is `{ x, y, width, height }` as fractions of the window. `false` reports in the Command Palette instead |
 
 `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and `XDG_STATE_HOME` move the default paths, and `REX_CONFIG` sets the config directory.
 
@@ -194,24 +195,42 @@ require("clutch").setup({ { import = "plugins" } }, {
 | **Plugins: Update** ¹ | `rex do clutch_update --json` | Fetch and update non-pinned plugins, then clutch.rex itself |
 | **Plugins: Update clutch.rex** ¹ | `rex do clutch_self_update --json` | Update only clutch.rex (see [Updating clutch.rex](#updating-clutchrex)) |
 | **Plugins: Check for Updates** ¹ | `rex do clutch_check --json` | Check remotes without modifying checkouts |
-| **Plugins: Clean Unused** ¹ | `rex do clutch_clean dry_run=true --json` | Remove unmanaged directories from plugin root (`dry_run=true` lists them and answers at once) |
+| **Plugins: Clean Unused** ¹ | `rex do clutch_clean dry_run=true --json` | Remove unmanaged directories from plugin root (`dry_run=true` ² lists them and answers at once) |
 | **Plugins: Restore from Lockfile** ¹ | `rex do clutch_restore --json` | Checkout exact commits from `clutch-lock.json` |
 | **Plugins: Build** ¹ | `rex do clutch_build --json` | Run `build` steps that haven't succeeded for the plugin's current commit (`force=true`: all of them) |
-| **Plugins: Last Background Run** | `rex do clutch_job --json` | Result and log of the last ¹ operation |
-| **Plugins: Log** | `rex do clutch_log plugin=foo --json` | View recent commits |
-| **Plugins: Health Check** | `rex do clutch_health --json` | Diagnose git, specs, dirty repos, lockfile drift |
-| **Plugins: Verify Integrity** | `rex do clutch_verify --json` | Verify lockfile SHAs, allowed URLs, dirty trees, and signatures |
+| **Plugins: Last Background Run** | `rex do clutch_job --json` | Output and result of the last ¹ operation, in [the floating pane](#the-floating-pane); it follows a run that is still going |
+| **Plugins: Log** ² | `rex do clutch_log plugin=foo --json` | Recent commits of every plugin, or of one (`limit=N`: how many) |
+| **Plugins: Health Check** ² | `rex do clutch_health --json` | Diagnose git, specs, dirty repos, lockfile drift |
+| **Plugins: Verify Integrity** ² | `rex do clutch_verify --json` | Verify lockfile SHAs, allowed URLs, dirty trees, and signatures |
 | **Plugins: Shell Hooks** | `rex do clutch_shell --json` | Inspect, approve, revoke, or view snippets for plugin shell hooks |
-| **Plugins: Startup Profile** | `rex do clutch_profile --json` | Inspect setup and per-plugin load timings |
+| **Plugins: Startup Profile** ² | `rex do clutch_profile --json` | Inspect setup and per-plugin load timings |
 | **Plugins: Reload Rex Config** | `rex do clutch_reload --json` | Run `rex config reload` |
 
-¹ Runs in the background (see [Time limits](#time-limits)). The action returns `{ "started": true, "log": "..." }` right away. When the operation changes plugins it reloads your Rex config; pass `reload=false` to skip that. Its output goes to the run's log, `~/.local/state/rex/clutch/jobs/runs/<id>/output.log`, and **Plugins: Last Background Run** shows the summary. If the run exits before it reports in (for example because the Rex server went away while it was connecting), Last Background Run shows it as failed with its exit code; a run that hasn't reported in after a minute and hasn't exited shows as "not confirmed". Only one operation runs at a time: starting another while one runs reports that it's busy.
+¹ Runs in the background (see [Time limits](#time-limits)). The action returns `{ "started": true, "log": "..." }` right away. When the operation changes plugins it reloads your Rex config; pass `reload=false` to skip that. Its output goes to the run's log, `~/.local/state/rex/clutch/jobs/runs/<id>/output.log`, which [the floating pane](#the-floating-pane) follows from the Command Palette or a key. If the run exits before it reports in (for example because the Rex server went away while it was connecting), it shows as failed with its exit code; a run that hasn't reported in after a minute and hasn't exited shows as never having reported in. Only one operation runs at a time: starting another while one runs reports that it's busy.
+
+² A report: it changes nothing. From the Command Palette or a key it opens in [the floating pane](#the-floating-pane); run any other way, the action returns the report as data.
+
+### The floating pane
+
+Started from the Command Palette or a key, a ¹ operation opens a floating pane over the active window. While the run works, one status line shows the step it is on (cloning, fetching, checking out, building) and how long it has run. When it ends, the pane shows the result, with failures in full and text you can select and copy, and then `✓ Done` or `✗ Failed` with the path of the log. Press any key to close it then; while the run works, `q` or Ctrl-C closes it.
+
+The pane only follows the run. Closing it, or switching away, never stops the operation: it keeps going in the background, Rex shows its state as it does for any program that reports one (a spinner on a tab you aren't looking at, a mark in the session picker once it is done), and **Plugins: Last Background Run** opens the pane again, for a run that is still going or one that has finished. `ui.pane = false` turns the pane off, and so does a Rex that can't open one; the Command Palette then says that the run started, and Last Background Run lists its summary there. The same goes for a session on another Rex server (a remote host): a pane would open on that machine, where the run isn't, so the Command Palette answers instead.
+
+A ² report opens in the same pane: every line in full and wrapped to the pane, problems first, then a line that says what it comes to (`✓ No problems`, `✗ 1 plugin has issues`). A report that fits closes on any key. A longer one scrolls: the arrow keys or `j`/`k` move a line, Space and `b` (or Page Down and Page Up) a page, `g` and `G` to either end, and `q` or Esc closes it. Without the pane, a report is a list in the Command Palette, as before.
+
+Both views run in any terminal too, as plain text. `cmd=watch` returns when the run ends (exit status 1 when it failed). `cmd=report` asks the running Rex server for the report, so it shows what Rex has loaded, and exits with status 1 when the report found something wrong:
+
+```sh
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=watch          # the latest run
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=watch job=ID   # one run, by the id in its log's path
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=report report=health   # or verify, profile, log, clean
+```
 
 A **Plugins:** action manages the Rex server that loaded your config, whichever session is focused. In Rex for Mac and Rex for Windows that is the app's own server, also while you work in a session on another host. When the session is on another server, the background run finds its server through `$REX_SERVER`, else the CLI's default; a server you started yourself on a custom `--listen`, without `REX_SERVER` set in its environment, isn't found then (the same holds for runs started while the config loads).
 
 ### From a terminal
 
-`bin/clutch.lua` runs the same operations in your terminal and prints the results as they finish:
+`bin/clutch.lua` runs the same operations in your terminal. It prints each slow step as it starts, on a line beginning with `> ` (not with `json=true`), then the results:
 
 ```sh
 rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=sync
@@ -222,7 +241,7 @@ rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=self-update
 
 | Argument | What it does |
 | --- | --- |
-| `cmd=` | `sync`, `install`, `update`, `self-update`, `clean`, `restore`, `build`, `check`, `status`, `verify`, or `health` |
+| `cmd=` | `sync`, `install`, `update`, `self-update`, `clean`, `restore`, `build`, `check`, `status`, `verify`, or `health`; `watch` follows a background run and `report` shows one of the server's reports (see [The floating pane](#the-floating-pane)) |
 | `plugin=NAME` | Only these plugins (comma-separated). `build` builds the plugins you name even if they don't need it |
 | `force=true` | `update`, `restore`, `sync`: discard uncommitted changes to tracked files in plugin checkouts, even when the checkout is already at its target commit. Untracked and ignored files, and files you staged as new (also with `git add -N`), are never removed or overwritten: git checks each one (respecting `core.ignorecase`), and when one is in the way of the current or new commit, that plugin's update or restore fails and nothing in it changes, tracked edits included. Files staged as new end up untracked. A checkout in the middle of a merge, rebase, or `stash pop` with unresolved conflicts fails with nothing changed: finish or abort it first. The discarded changes are kept as a commit in `refs/clutch/discarded` in the plugin's repo, as `git stash` keeps them: `git show refs/clutch/discarded` shows the working-tree version of the latest, `git show refs/clutch/discarded^2` what was staged, and `git reflog refs/clutch/discarded` lists earlier ones. While another git command holds the repo's `.git/index.lock` (or one left it behind), or the index can't be read in full, the plugin fails with nothing changed. If a forced update or restore stops after it started changing files, it is reported as updated or restored with "files partly changed" (so the config reloads) as well as failed, and the plugin is held back: an update or restore without `force=true` fails and leaves it alone, and a later run with `force=true` finishes the job, also when upstream has moved on since. When an operation raises partway (it lost the operation lock, or saving its results failed), the error lists every plugin it had already installed, updated, restored, removed, or built, or whose files may have changed (also across Sync's steps), and a background run still records those changes and reloads. The later run takes back only files the stopped run could have created (where nothing untracked was before) and only when their bytes are exactly the file as committed upstream, which git already has; a file the checkout converted on the way out (line endings, `ident`, a smudge filter, `working-tree-encoding`) never is, nor is one you edited or one the run had only half written. Then that run fails with nothing changed and names the file: move it out of the plugin and run it again. While the record of an unfinished run (`.git/clutch-discard-record`) or the submodule mark is there, even when it can't be read, or while the plugin's `.git` can't be searched or its `.git/HEAD` read, the plugin stays held back. A checkout whose `.git` is a `gitdir:` file updates normally but can't be forced. An update puts a branch at the commit it resolved and checked, even if a fetch moves the remote branch meanwhile, and sets up the branch's tracking (also on a later update, if a stopped run left it unset; an update with nothing to do sets it only when the branch tracks nothing, so tracking you chose stays). Doesn't apply to clutch.rex itself. `build`: rebuild every plugin, not only those that need it |
 | `dry_run=true` | `clean`: list what would be removed |
@@ -240,7 +259,7 @@ Rex limits how long Lua may run:
 - **Actions** (Command Palette, `rex do <action>`): 30 seconds, whatever `rex --timeout` says. At the deadline Rex stops the commands the action started, and the rest of its Lua never runs.
 - **Scripts** (`rex do <file>.lua`): no limit.
 
-Cloning and updating plugins over the network, and running their `build` steps, can take longer than either limit. So clutch.rex never waits on git while the config loads, and the **Plugins:** actions that fetch, clone, or build start `bin/clutch.lua` as a detached background process (`rex.exec.start` with `detach = true`) and return at once. The script holds the same lock as any other operation, writes its output to a log, and reloads the config when it is done. Read-only actions (Status, Health Check, Verify Integrity, Log, Startup Profile) answer directly.
+Cloning and updating plugins over the network, and running their `build` steps, can take longer than either limit. So clutch.rex never waits on git while the config loads, and the **Plugins:** actions that fetch, clone, or build start `bin/clutch.lua` as a detached background process (`rex.exec.start` with `detach = true`) and return at once. The script holds the same lock as any other operation, writes its output to a log, and reloads the config when it is done. [The floating pane](#the-floating-pane) is a second, separate process that reads that log, so the operation never depends on it. Read-only actions (Status, Health Check, Verify Integrity, Log, Startup Profile) answer directly.
 
 ## Keeping plugins up to date
 

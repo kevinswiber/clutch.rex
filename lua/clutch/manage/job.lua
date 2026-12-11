@@ -482,6 +482,35 @@ function M.script_argv(cli, cmd, args, server)
   return argv
 end
 
+--- The command that runs one of the script's viewers (`cmd=watch`, `cmd=report`) against
+--- this server. An action passes its context, as it does to `M.start` (see `server_address`).
+---@param cmd string
+---@param args table the script's arguments
+---@param ctx? RexContext the context of the action that opens the viewer
+---@return string[]? argv
+---@return string? err
+function M.viewer_argv(cmd, args, ctx)
+  local cli = Process.find_rex_cli()
+  if not cli then
+    return nil, "Could not locate the `rex` CLI"
+  end
+  return M.script_argv(cli, cmd, args, server_address(false, ctx)), nil
+end
+
+--- The command that follows run `id` (`clutch.watch`).
+---@param id string
+---@param args? table more script arguments
+---@param ctx? RexContext the context of the action that opens the viewer
+---@return string[]? argv
+---@return string? err
+function M.watch_argv(id, args, ctx)
+  local script_args = { job = id, job_state = M.state_dir() }
+  for k, v in pairs(args or {}) do
+    script_args[k] = v
+  end
+  return M.viewer_argv("watch", script_args, ctx)
+end
+
 --- Start `bin/clutch.lua cmd=<cmd>` in the background and return without waiting.
 ---
 --- An action passes its context as `opts.ctx`, so the run is given the address of the server

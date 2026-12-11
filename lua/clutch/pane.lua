@@ -1,0 +1,682 @@
+-- What the viewers in the floating pane share (`clutch.watch`, `clutch.report`): the command
+-- that sets the pane's terminal up, cleaning and coloring a line, wrapping it to the pane's
+-- width, keyboard focus, and a screen that shows a list of lines and scrolls when the list is
+-- taller than the pane.
+--
+-- Everything a viewer prints goes through `M.clean` first: the text quotes what plugins
+-- control (commit subjects, git's messages, error text), and none of it may drive the terminal.
+---@class ClutchPane
+local M = {}
+
+--- Seconds between two looks (at a run's files, or for a key).
+M.POLL_SECONDS = 0.1
+
+--- Seconds between asking Rex for the pane's size.
+M.SIZE_SECONDS = 2
+
+--- The look at which a pane asks for keyboard focus a second time (the first is at the start):
+--- about half a second in. See `M.focuser`.
+M.REFOCUS_LOOK = 6
+
+--- The shell command the pane runs a viewer through (`sh -c SH sh rex ... cmd=watch`).
+--- `stty` makes reads return at once, with a key or without (`min 0 time 0`), and stops the
+--- terminal echoing what is typed; then the viewer may poll for keys (`keys=true`). Ctrl-C
+--- still interrupts (`isig` stays on). If `stty` fails, the viewer runs without keys and waits
+--- for Enter at the end.
+M.SH = 'if stty -icanon -echo min 0 time 0 2>/dev/null; then exec "$@" keys=true; else exec "$@"; fi'
+
+local ESC = "\27"
+M.ESC = ESC
+M.RESET, M.BOLD, M.DIM = ESC .. "[0m", ESC .. "[1m", ESC .. "[2m"
+M.RED, M.GREEN, M.YELLOW = ESC .. "[31m", ESC .. "[32m", ESC .. "[33m"
+M.CLEAR_LINE = "\r" .. ESC .. "[2K"
+M.SHOW_CURSOR, M.HIDE_CURSOR = ESC .. "[?25h", ESC .. "[?25l"
+local RESET, BOLD, DIM = M.RESET, M.BOLD, M.DIM
+local RED, GREEN, YELLOW = M.RED, M.GREEN, M.YELLOW
+
+--- Cursor home, erase to the end of the line, erase to the end of the screen.
+local HOME, EOL, BELOW = ESC .. "[H", ESC .. "[K", ESC .. "[J"
+--- The alternate screen, where the wheel scrolls the view (`?1007`) instead of the terminal's
+--- history; and no wrapping at the right edge, so a line this module measured too short (a
+--- character wider than it thought) is clipped instead of pushing the rows below it down.
+local ALT_ON, ALT_OFF = ESC .. "[?1049h" .. ESC .. "[?1007h", ESC .. "[?1007l" .. ESC .. "[?1049l"
+local WRAP_OFF, WRAP_ON = ESC .. "[?7l", ESC .. "[?7h"
+
+--- Names for an item's `style` and `label`.
+local STYLES = { bold = BOLD, dim = DIM, red = RED, green = GREEN, yellow = YELLOW }
+
+--- The color of a summary line's label (see `add` in `clutch.script` and `clutch.report`).
+local LABELS = {
+  installed = GREEN,
+  updated = GREEN,
+  restored = GREEN,
+  built = GREEN,
+  removed = GREEN,
+  ok = GREEN,
+  FAILED = RED,
+  failed = RED,
+  ISSUE = RED,
+  ERROR = RED,
+  BUSY = RED,
+  shell = YELLOW,
+  ["held back"] = YELLOW,
+  outdated = YELLOW,
+  build = YELLOW,
+  touched = YELLOW,
+  changed = YELLOW,
+  warning = YELLOW,
+  WARN = YELLOW,
+  ["would rm"] = YELLOW,
+  current = DIM,
+  unchanged = DIM,
+  pinned = DIM,
+  skipped = DIM,
+  unused = DIM,
+  disabled = DIM,
+  INFO = DIM,
+  OK = GREEN,
+}
+
+--- `line` with nothing in it that could drive a terminal: no control characters (C0 and DEL;
+--- tabs stay), no C1 controls (U+0080 to U+009F, which some terminals take as the start of an
+--- escape sequence, as they take the bare bytes 0x80 to 0x9F), and no byte that isn't part of a
+--- well-formed UTF-8 character. What is left is printable text.
+---@param line string
+---@return string
+function M.clean(line)
+  if not line:find("[^\32-\126]") then
+    -- Printable ASCII only: nothing to drop.
+    return line
+  end
+  local out = {}
+  local i, n = 1, #line
+  while i <= n do
+    local b = line:byte(i)
+    if b < 128 then
+      if b == 9 or (b >= 32 and b ~= 127) then
+        out[#out + 1] = string.char(b)
+      end
+      i = i + 1
+    else
+      -- How long the character is by its first byte; 0 for a byte that can't start one.
+      local len = (b >= 194 and b < 224 and 2) or (b >= 224 and b < 240 and 3) or (b >= 240 and b < 245 and 4) or 0
+      local ok = len > 0 and i + len - 1 <= n
+      if ok then
+        for j = i + 1, i + len - 1 do
+          local c = line:byte(j)
+          if c < 128 or c > 191 then
+            ok = false
+            break
+          end
+        end
+      end
+      if ok then
+        -- Not an overlong form, a surrogate, or past U+10FFFF; and not a C1 control.
+        local b2 = line:byte(i + 1)
+        if
+          (b == 224 and b2 < 160)
+          or (b == 237 and b2 > 159)
+          or (b == 240 and b2 < 144)
+          or (b == 244 and b2 > 143)
+          or (b == 194 and b2 < 160)
+        then
+          ok = false
+        end
+      end
+      if ok then
+        out[#out + 1] = line:sub(i, i + len - 1)
+        i = i + len
+      elseif len == 2 and b == 194 and i < n and line:byte(i + 1) >= 128 and line:byte(i + 1) < 160 then
+        -- A C1 control goes whole, so its second byte isn't looked at again.
+        i = i + 2
+      else
+        i = i + 1
+      end
+    end
+  end
+  return table.concat(out)
+end
+
+--- Whether `line` is laid out as a summary line: two spaces, a label of ten columns, a space.
+---@param line string
+---@return boolean
+local function labeled(line)
+  return line:sub(1, 2) == "  " and line:sub(13, 13) == " " and line:sub(3, 12):find("%S") ~= nil
+end
+
+--- `line` colored for the pane: the label of a summary line (in `color`, else by what the label
+--- says), and the lines a run prints around its summary.
+---@param line string
+---@param color? string an escape sequence
+---@return string
+function M.paint(line, color)
+  if labeled(line) then
+    color = color or LABELS[(line:sub(3, 12):gsub("%s+$", ""))]
+    if color then
+      return "  " .. color .. line:sub(3, 12) .. RESET .. line:sub(13)
+    end
+  end
+  if line:find("^clutch%.rex %S+ %(config ") or line == "  nothing to do" or line == "Reloaded the Rex config." then
+    return DIM .. line .. RESET
+  end
+  if line:find("^Could not reload the Rex config") then
+    return RED .. line .. RESET
+  end
+  if line:find("^Not reloading the Rex config") then
+    return YELLOW .. line .. RESET
+  end
+  return line
+end
+
+--- "42s" or "3m05s".
+---@param seconds number
+---@return string
+function M.duration(seconds)
+  seconds = math.max(0, math.floor(seconds))
+  if seconds < 60 then
+    return ("%ds"):format(seconds)
+  end
+  return ("%dm%02ds"):format(math.floor(seconds / 60), seconds % 60)
+end
+
+--- The character of `text` that starts at byte `i`: how many bytes and how many columns it
+--- takes. Two columns for East Asian wide characters and for everything past the Basic
+--- Multilingual Plane (emoji); one for the rest, which is wrong for a few (combining marks).
+---@param text string
+---@param i integer
+---@return integer bytes
+---@return integer columns
+local function char_at(text, i)
+  local b = text:byte(i)
+  if b < 192 then
+    -- ASCII, or a stray continuation byte.
+    return 1, 1
+  elseif b < 224 then
+    return 2, 1
+  elseif b < 240 then
+    local b2, b3 = text:byte(i + 1) or 128, text:byte(i + 2) or 128
+    local cp = (b - 224) * 4096 + (b2 - 128) * 64 + (b3 - 128)
+    local wide = (cp >= 0x1100 and cp <= 0x115F)
+      or (cp >= 0x2E80 and cp <= 0xA4CF)
+      or (cp >= 0xAC00 and cp <= 0xD7A3)
+      or (cp >= 0xF900 and cp <= 0xFAFF)
+      or (cp >= 0xFE30 and cp <= 0xFE4F)
+      or (cp >= 0xFF00 and cp <= 0xFF60)
+      or (cp >= 0xFFE0 and cp <= 0xFFE6)
+    return 3, wide and 2 or 1
+  end
+  return 4, 2
+end
+
+--- How many columns `text` takes (see `char_at`).
+---@param text string
+---@return integer
+function M.width(text)
+  local i, columns = 1, 0
+  while i <= #text do
+    local bytes, w = char_at(text, i)
+    i, columns = i + bytes, columns + w
+  end
+  return columns
+end
+
+--- How many bytes of `text` fit in `columns` columns.
+---@param text string
+---@param columns integer
+---@return integer
+local function bytes_in(text, columns)
+  local i, used = 1, 0
+  while i <= #text do
+    local bytes, w = char_at(text, i)
+    if used + w > columns then
+      break
+    end
+    i, used = i + bytes, used + w
+  end
+  return i - 1
+end
+
+--- `text` cut to at most `columns` columns (see `char_at`), never inside a character.
+---@param text string
+---@param columns integer
+---@return string
+function M.fit(text, columns)
+  return text:sub(1, bytes_in(text, columns))
+end
+
+--- How far the lines after the first are indented when `text` is wrapped: under the text of a
+--- summary line (past its label), else as far as `text` itself is.
+---@param text string
+---@return integer
+function M.indent_of(text)
+  if labeled(text) then
+    return 13
+  end
+  return #text:match("^ *")
+end
+
+--- `text` in pieces of at most `width` columns, broken at spaces where there are any; the
+--- pieces after the first start with `indent` spaces.
+---@param text string one line, already clean
+---@param width integer
+---@param indent? integer
+---@return string[]
+function M.wrap(text, width, indent)
+  width = math.max(8, width)
+  indent = math.min(indent or 0, math.floor(width / 2))
+  local out = {}
+  local prefix, rest = "", text
+  -- Never break inside the first piece's own indent (its label, on a summary line).
+  local keep = indent
+  while M.width(rest) > width - #prefix do
+    local cut = bytes_in(rest, width - #prefix)
+    if rest:sub(cut + 1, cut + 1) ~= " " then
+      -- The last space before the cut, when there is one worth breaking at.
+      local at = rest:sub(1, cut):match("^.*() ")
+      if at and at > keep + 1 then
+        cut = at - 1
+      end
+    end
+    cut = math.max(cut, 1)
+    out[#out + 1] = prefix .. (rest:sub(1, cut):gsub(" +$", ""))
+    rest = rest:sub(cut + 1):gsub("^ +", "")
+    prefix, keep = string.rep(" ", indent), 0
+  end
+  out[#out + 1] = prefix .. rest
+  return out
+end
+
+---@class ClutchPaneItem
+---@field text string one line
+---@field style? "bold"|"dim"|"red"|"green"|"yellow" for the whole line
+---@field label? "bold"|"dim"|"red"|"green"|"yellow" for the label of a summary line
+---@field indent? integer how far wrapped lines are indented (default: `M.indent_of`)
+
+--- The screen rows that show `items`, cleaned, wrapped to `width` columns, and colored.
+---@param items (string|ClutchPaneItem)[]
+---@param width integer
+---@return string[]
+function M.layout(items, width)
+  local out = {}
+  for _, item in ipairs(items) do
+    local it = type(item) == "table" and item or { text = item }
+    local text = M.clean(tostring(it.text))
+    for i, piece in ipairs(M.wrap(text, width, it.indent or M.indent_of(text))) do
+      if it.style and STYLES[it.style] then
+        piece = piece == "" and piece or (STYLES[it.style] .. piece .. RESET)
+      elseif i == 1 then
+        piece = M.paint(piece, it.label and STYLES[it.label] or nil)
+      end
+      out[#out + 1] = piece
+    end
+  end
+  return out
+end
+
+--- What clears the pane and starts a view: the terminal's title and the title line.
+---@param title string
+---@return string
+function M.start(title)
+  title = M.clean(title)
+  return ESC .. "[2J" .. HOME .. M.HIDE_CURSOR .. ESC .. "]2;" .. title .. ESC .. "\\" .. BOLD .. title .. RESET .. "\n"
+end
+
+--- The size of the pane this runs in, when Rex says.
+---@return integer? columns
+---@return integer? rows
+local function default_size()
+  local block = os.getenv("REX_BLOCK")
+  if type(rex) ~= "table" or not block or block == "" then
+    return nil, nil
+  end
+  local ok, size = pcall(function()
+    return rex.block.call("com.superlogical.terminal", "size", { block_id = block })
+  end)
+  if ok and type(size) == "table" and type(size.columns) == "number" and size.columns > 0 then
+    return size.columns, (type(size.rows) == "number" and size.rows > 0) and size.rows or nil
+  end
+  return nil, nil
+end
+
+--- Give the pane this runs in keyboard focus.
+local function default_focus()
+  local block = os.getenv("REX_BLOCK")
+  if type(rex) ~= "table" or not block or block == "" then
+    return
+  end
+  pcall(function()
+    return rex.session.focus_block({ block_id = block })
+  end)
+end
+
+---@param seconds number
+local function default_sleep(seconds)
+  if type(rex) == "table" and type(rex.sleep) == "function" then
+    rex.sleep(seconds)
+  elseif os.execute then
+    os.execute(("sleep %s"):format(seconds))
+  end
+end
+
+---@param text string
+local function default_write(text)
+  io.stdout:write(text)
+  io.stdout:flush()
+end
+
+local function default_wait()
+  local _ = io.read("*l")
+end
+
+--- The next key typed, or nil when there is none (the terminal is set up by `M.SH`).
+---@return string?
+local function default_key()
+  return io.read(1)
+end
+
+---@class ClutchPaneEnv
+---@field write? fun(text: string) where output goes (default: stdout)
+---@field sleep? fun(seconds: number) wait between looks (default: `rex.sleep`)
+---@field wait? fun() block until the pane may close (default: read a line)
+---@field key? fun(): string? the next key typed, or nil at once when there is none
+---@field focus? fun() give the pane keyboard focus (default: asks Rex)
+---@field now? fun(): number seconds (default: `os.time`)
+---@field size? fun(): integer?, integer? the pane's columns and rows (default: asks Rex)
+
+--- `env` with every function a viewer uses filled in.
+---@param env? ClutchPaneEnv
+---@return {write: fun(text: string), sleep: fun(seconds: number), wait: fun(), key: (fun(): string?), focus: fun(), now: (fun(): number), size: (fun(): integer?, integer?)}
+function M.env(env)
+  env = env or {}
+  return {
+    write = env.write or default_write,
+    sleep = env.sleep or default_sleep,
+    wait = env.wait or default_wait,
+    key = env.key or default_key,
+    focus = env.focus or default_focus,
+    now = env.now or os.time,
+    size = env.size or default_size,
+  }
+end
+
+--- A function a viewer calls once per look: it asks for keyboard focus at the first look and
+--- once more at look `M.REFOCUS_LOOK`. The pane is opened with focus, but when a Command
+--- Palette prompt started it (Plugins: Manage…), the Rex app hands focus back to the pane the
+--- palette was opened from as the prompt closes, just after the pane appears. An action can't
+--- wait that out (it has no timer), so the pane takes focus itself: it starts a moment after the
+--- prompt closed, and asks again in case that was still too early. Never after that: later,
+--- where focus is is the user's choice.
+---@param pane boolean
+---@param focus fun()
+---@return fun()
+function M.focuser(pane, focus)
+  local looks = 0
+  return function()
+    looks = looks + 1
+    if pane and (looks == 1 or looks == M.REFOCUS_LOOK) then
+      focus()
+    end
+  end
+end
+
+--- What the keys after ESC `[` or ESC `O` mean.
+local SEQUENCES = {
+  A = "up",
+  B = "down",
+  H = "home",
+  F = "end",
+  ["1~"] = "home",
+  ["4~"] = "end",
+  ["5~"] = "pgup",
+  ["6~"] = "pgdn",
+}
+
+--- The keys `M.read_key` names that come from an escape sequence: arrows, paging keys, and the
+--- wheel where the terminal sends it as arrows. They scroll; they never close a view.
+local SCROLL_KEYS = { up = true, down = true, home = true, ["end"] = true, pgup = true, pgdn = true, other = true }
+
+--- The next key: a character, or the name of a key that sends an escape sequence ("up",
+--- "pgdn", ..., "other" for one this doesn't know, "esc" for Escape itself). Nil when nothing
+--- was typed.
+---@param key fun(): string?
+---@param sleep fun(seconds: number)
+---@return string?
+function M.read_key(key, sleep)
+  local k = key()
+  if k ~= ESC then
+    return k
+  end
+  local intro = key()
+  if intro == nil then
+    -- The rest of a sequence may be a moment behind its ESC.
+    sleep(0.02)
+    intro = key()
+  end
+  if intro ~= "[" and intro ~= "O" then
+    return "esc"
+  end
+  local seq = ""
+  for _ = 1, 8 do
+    local c = key()
+    if c == nil then
+      break
+    end
+    seq = seq .. c
+    if c:byte() >= 64 and c:byte() <= 126 then
+      break
+    end
+  end
+  return SEQUENCES[seq] or "other"
+end
+
+--- The line that says how to close the pane, then the wait for it. With keys: any key (not one
+--- that sends an escape sequence, such as an arrow or the wheel). Without: Enter.
+---@param e table `M.env`
+---@param keys boolean
+---@param refocus fun()
+function M.close(e, keys, refocus)
+  e.write(M.SHOW_CURSOR .. DIM .. "Press " .. (keys and "any key" or "Enter") .. " to close" .. RESET .. "\n")
+  if not keys then
+    -- Never fails the viewer: stdin may be closed.
+    pcall(e.wait)
+    return
+  end
+  -- Sleeping between looks, so Ctrl-C ends this as it ends a viewer's own loop.
+  while true do
+    local k = M.read_key(e.key, e.sleep)
+    while k ~= nil do
+      if not SCROLL_KEYS[k] then
+        return
+      end
+      k = M.read_key(e.key, e.sleep)
+    end
+    refocus()
+    e.sleep(M.POLL_SECONDS)
+  end
+end
+
+---@class ClutchPaneView
+---@field title string
+---@field items (string|ClutchPaneItem)[] the lines
+---@field mark? "ok"|"warn"|"fail" how `headline` is marked
+---@field headline? string the last line: what the lines above come to
+
+--- How to use a view that scrolls, from the most said to the least.
+local SCROLL_HELP = { "↑↓ scroll · Space page · q close", "↑↓/Space scroll · q close", "q close" }
+
+local MARKS = {
+  ok = GREEN .. "✓ ",
+  warn = YELLOW .. "! ",
+  fail = RED .. "✗ ",
+}
+
+--- How far a key moves a view of `page` rows that starts at row `top`; nil for a key that
+--- doesn't scroll.
+---@param k string
+---@param top integer
+---@param page integer
+---@param last integer the highest row a view may start at
+---@return integer?
+local function scrolled(k, top, page, last)
+  if k == "down" or k == "j" or k == "\r" or k == "\n" then
+    return top + 1
+  elseif k == "up" or k == "k" then
+    return top - 1
+  elseif k == "pgdn" or k == " " or k == "f" or k == "\6" or k == "d" or k == "\4" then
+    return top + math.max(1, page - 1)
+  elseif k == "pgup" or k == "b" or k == "\2" or k == "u" or k == "\21" then
+    return top - math.max(1, page - 1)
+  elseif k == "home" or k == "g" then
+    return 1
+  elseif k == "end" or k == "G" then
+    return last
+  end
+  return nil
+end
+
+--- Show `v` and wait until it is closed.
+---
+--- In the pane with keys: the title, the lines wrapped to the pane's width, the headline, and
+--- how to close it. Lines that fit are all shown, and any key closes. Otherwise the pane shows
+--- as many as fit, and scrolls: arrows or j/k by a line, Space/b or Page Down/Up by a page,
+--- g/G to either end, the wheel where the terminal sends it as arrows; q or Esc closes. It
+--- follows the pane's size.
+--- In the pane without keys: everything at once, then Enter closes.
+--- Run by hand (`o.pane` false): the lines and the headline as they are, with no escape
+--- sequences, and no wait.
+---@param v ClutchPaneView
+---@param o {pane?: boolean, keys?: boolean}
+---@param env? ClutchPaneEnv
+---@param refocus? fun() see `M.focuser` (default: a new one)
+function M.view(v, o, env, refocus)
+  local e = M.env(env)
+  local write = e.write
+  local pane = o.pane == true
+  local keys = pane and o.keys == true
+  refocus = refocus or M.focuser(pane, e.focus)
+
+  if not pane then
+    for _, item in ipairs(v.items) do
+      write(M.clean(tostring(type(item) == "table" and item.text or item)) .. "\n")
+    end
+    if v.headline then
+      write(M.clean(v.headline) .. "\n")
+    end
+    return
+  end
+
+  local headline = v.headline and ((MARKS[v.mark] or "") .. M.clean(v.headline) .. RESET) or nil
+  local columns, rows = e.size()
+  columns, rows = columns or 80, rows or 24
+
+  if not keys then
+    write(M.start(v.title) .. "\n")
+    for _, line in ipairs(M.layout(v.items, columns - 1)) do
+      write(line .. "\n")
+    end
+    if headline then
+      write("\n" .. headline .. "\n")
+    end
+    M.close(e, false, refocus)
+    return
+  end
+
+  -- The title and a blank row above the lines; a blank row, the headline, and the prompt below.
+  local above, below = 2, headline and 3 or 2
+  local lines, page, last, scrolls
+  local top = 1
+  local alt = false
+  local function measure()
+    lines = M.layout(v.items, columns - 1)
+    page = math.max(1, rows - above - below)
+    scrolls = #lines > page
+    last = scrolls and (#lines - page + 1) or 1
+    top = math.max(1, math.min(top, last))
+  end
+
+  local function draw()
+    local out = {}
+    if scrolls ~= alt then
+      -- Only a view that scrolls takes the alternate screen: on it the wheel arrives as arrow
+      -- keys, which would be no use to a view that closes on any key.
+      alt = scrolls
+      out[#out + 1] = alt and (ALT_ON .. WRAP_OFF) or (WRAP_ON .. ALT_OFF)
+    end
+    out[#out + 1] = HOME
+      .. M.HIDE_CURSOR
+      .. BOLD
+      .. M.fit(M.clean(v.title), columns - 1)
+      .. RESET
+      .. EOL
+      .. "\n"
+      .. EOL
+      .. "\n"
+    for i = top, scrolls and (top + page - 1) or #lines do
+      out[#out + 1] = (lines[i] or "") .. EOL .. "\n"
+    end
+    out[#out + 1] = EOL .. "\n"
+    if headline then
+      out[#out + 1] = headline .. EOL .. "\n"
+    end
+    if scrolls then
+      local where = ("%d–%d of %d"):format(top, math.min(#lines, top + page - 1), #lines)
+      -- The longest way of saying it that fits beside where the view is.
+      local how = ""
+      for _, text in ipairs(SCROLL_HELP) do
+        if M.width(text) + 3 + M.width(where) <= columns - 1 then
+          how = text .. "   "
+          break
+        end
+      end
+      out[#out + 1] = DIM .. M.fit(how .. where, columns - 1) .. RESET .. EOL
+    else
+      out[#out + 1] = DIM .. "Press any key to close" .. RESET .. EOL
+    end
+    out[#out + 1] = BELOW
+    write(table.concat(out))
+  end
+
+  write(ESC .. "[2J")
+  measure()
+  draw()
+  local size_at = e.now()
+  while true do
+    local k = M.read_key(e.key, e.sleep)
+    local moved = false
+    while k ~= nil do
+      if k == "q" or k == "Q" or k == "esc" or k == "\3" then
+        write((alt and (WRAP_ON .. ALT_OFF) or "") .. M.SHOW_CURSOR)
+        return
+      end
+      if scrolls then
+        local to = scrolled(k, top, page, last)
+        if to then
+          to = math.max(1, math.min(to, last))
+          moved = moved or to ~= top
+          top = to
+        end
+      elseif not SCROLL_KEYS[k] then
+        write(M.SHOW_CURSOR)
+        return
+      end
+      k = M.read_key(e.key, e.sleep)
+    end
+    if e.now() - size_at >= M.SIZE_SECONDS then
+      size_at = e.now()
+      local c, r = e.size()
+      c, r = c or columns, r or rows
+      if c ~= columns or r ~= rows then
+        columns, rows = c, r
+        measure()
+        moved = true
+      end
+    end
+    if moved then
+      draw()
+    end
+    refocus()
+    e.sleep(M.POLL_SECONDS)
+  end
+end
+
+return M

@@ -99,6 +99,15 @@ function M.build_defaults()
       -- Optional shortcut for the main Plugins picker, e.g. "cmd+shift+p" or false.
       key = false,
     },
+    -- How the Plugins actions show their work.
+    ui = {
+      -- A background run's output opens in a floating pane over the active window, placed at
+      -- `bounds`: { x, y, width, height } as fractions of the window. `pane = false` reports
+      -- in the Command Palette instead.
+      pane = {
+        bounds = { 0.15, 0.15, 0.7, 0.7 },
+      },
+    },
     debug = false,
   }
 end
