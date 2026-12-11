@@ -42,8 +42,9 @@ local HOME, EOL, BELOW = ESC .. "[H", ESC .. "[K", ESC .. "[J"
 local ALT_ON, ALT_OFF = ESC .. "[?1049h" .. ESC .. "[?1007h", ESC .. "[?1007l" .. ESC .. "[?1049l"
 local WRAP_OFF, WRAP_ON = ESC .. "[?7l", ESC .. "[?7h"
 
---- Names for an item's `style` and `label`.
-local STYLES = { bold = BOLD, dim = DIM, red = RED, green = GREEN, yellow = YELLOW }
+--- Names for an item's `style` and `label`. `plain` is no color at all: for a label that would
+--- otherwise get the color `LABELS` has for its text.
+local STYLES = { bold = BOLD, dim = DIM, red = RED, green = GREEN, yellow = YELLOW, plain = "" }
 
 --- The color of a summary line's label (see `add` in `clutch.script` and `clutch.report`).
 local LABELS = {
@@ -289,7 +290,7 @@ end
 ---@class ClutchPaneItem
 ---@field text string one line
 ---@field style? "bold"|"dim"|"red"|"green"|"yellow" for the whole line
----@field label? "bold"|"dim"|"red"|"green"|"yellow" for the label of a summary line
+---@field label? "bold"|"dim"|"red"|"green"|"yellow"|"plain" for the label of a summary line (default: by what it says)
 ---@field indent? integer how far wrapped lines are indented (default: `M.indent_of`)
 
 --- The screen rows that show `items`, cleaned, wrapped to `width` columns, and colored.
@@ -304,7 +305,7 @@ function M.layout(items, width)
     for i, piece in ipairs(M.wrap(text, width, it.indent or M.indent_of(text))) do
       if it.style and STYLES[it.style] then
         piece = piece == "" and piece or (STYLES[it.style] .. piece .. RESET)
-      elseif i == 1 then
+      elseif i == 1 and it.label ~= "plain" then
         piece = M.paint(piece, it.label and STYLES[it.label] or nil)
       end
       out[#out + 1] = piece
@@ -504,11 +505,37 @@ end
 --- How to use a view that scrolls, from the most said to the least.
 local SCROLL_HELP = { "↑↓ scroll · Space page · q close", "↑↓/Space scroll · q close", "q close" }
 
+--- A headline's mark: its color and its sign.
 local MARKS = {
-  ok = GREEN .. "✓ ",
-  warn = YELLOW .. "! ",
-  fail = RED .. "✗ ",
+  ok = { GREEN, "✓ " },
+  warn = { YELLOW, "! " },
+  fail = { RED, "✗ " },
 }
+
+--- The most rows a headline takes: what doesn't fit in them is cut, so a pane too narrow for
+--- it still has rows for the lines.
+local HEADLINE_ROWS = 3
+
+--- The screen rows of a view's headline, marked and wrapped to `width` columns (none without a
+--- headline). The rows after the first start under the first one's text.
+---@param v ClutchPaneView
+---@param width integer
+---@return string[]
+local function headline_rows(v, width)
+  if not v.headline then
+    return {}
+  end
+  local mark = MARKS[v.mark]
+  local color, sign = mark and mark[1] or "", mark and mark[2] or ""
+  local out = {}
+  for i, piece in ipairs(M.wrap(sign .. M.clean(v.headline), width, M.width(sign))) do
+    if i > HEADLINE_ROWS then
+      break
+    end
+    out[i] = color .. piece .. RESET
+  end
+  return out
+end
 
 --- How far a key moves a view of `page` rows that starts at row `top`; nil for a key that
 --- doesn't scroll.
@@ -565,7 +592,6 @@ function M.view(v, o, env, refocus)
     return
   end
 
-  local headline = v.headline and ((MARKS[v.mark] or "") .. M.clean(v.headline) .. RESET) or nil
   local columns, rows = e.size()
   columns, rows = columns or 80, rows or 24
 
@@ -574,21 +600,23 @@ function M.view(v, o, env, refocus)
     for _, line in ipairs(M.layout(v.items, columns - 1)) do
       write(line .. "\n")
     end
-    if headline then
-      write("\n" .. headline .. "\n")
+    local headline = headline_rows(v, columns - 1)
+    if #headline > 0 then
+      write("\n" .. table.concat(headline, "\n") .. "\n")
     end
     M.close(e, false, refocus)
     return
   end
 
   -- The title and a blank row above the lines; a blank row, the headline, and the prompt below.
-  local above, below = 2, headline and 3 or 2
-  local lines, page, last, scrolls
+  local above = 2
+  local lines, headline, page, last, scrolls
   local top = 1
   local alt = false
   local function measure()
     lines = M.layout(v.items, columns - 1)
-    page = math.max(1, rows - above - below)
+    headline = headline_rows(v, columns - 1)
+    page = math.max(1, rows - above - 2 - #headline)
     scrolls = #lines > page
     last = scrolls and (#lines - page + 1) or 1
     top = math.max(1, math.min(top, last))
@@ -615,8 +643,8 @@ function M.view(v, o, env, refocus)
       out[#out + 1] = (lines[i] or "") .. EOL .. "\n"
     end
     out[#out + 1] = EOL .. "\n"
-    if headline then
-      out[#out + 1] = headline .. EOL .. "\n"
+    for _, row in ipairs(headline) do
+      out[#out + 1] = row .. EOL .. "\n"
     end
     if scrolls then
       local where = ("%d–%d of %d"):format(top, math.min(#lines, top + page - 1), #lines)

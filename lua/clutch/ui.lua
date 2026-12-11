@@ -158,12 +158,79 @@ function M.show_plugin_log(name, limit)
   M.show_report("Log: " .. name, lines, false)
 end
 
---- `ctx` is the context of the action showing this, which the background runs started from
---- here need (see `Job.start`).
----@param p table
+--- What is known about one plugin, as picker rows: what Details shows when the pane can't open.
+---@param name string
+function M.show_plugin_info(name)
+  local p
+  for _, candidate in ipairs(Manage.status().plugins) do
+    if candidate.name == name then
+      p = candidate
+    end
+  end
+  if not p then
+    M.show_report(
+      "Plugin: " .. name,
+      { { title = "No plugin named " .. name, icon = "exclamationmark.triangle" } },
+      false
+    )
+    return
+  end
+  local items = {}
+  items[#items + 1] = { title = "Status", subtitle = plugin_subtitle(p), icon = plugin_icon(p) }
+  if p.build and p.build.error then
+    items[#items + 1] = {
+      title = "Last Build Failed",
+      subtitle = p.build.error,
+      icon = "exclamationmark.triangle",
+    }
+  end
+  if p.dir then
+    items[#items + 1] = { title = "Directory", subtitle = p.dir, icon = "folder" }
+  end
+  if p.url then
+    items[#items + 1] = { title = "Repository", subtitle = p.url, icon = "link" }
+  end
+  if #(p.dependencies or {}) > 0 then
+    items[#items + 1] = {
+      title = "Dependencies",
+      subtitle = table.concat(p.dependencies, ", "),
+      icon = "shippingbox",
+    }
+  end
+  if p.broken then
+    items[#items + 1] = {
+      title = "Broken",
+      subtitle = p.broken,
+      icon = "exclamationmark.triangle",
+    }
+  end
+  if p.error then
+    items[#items + 1] = {
+      title = "Error",
+      subtitle = p.error,
+      icon = "exclamationmark.triangle",
+    }
+  end
+
+  if p.me and not p.managed then
+    items[#items + 1] = {
+      title = "Does not update itself",
+      subtitle = p.skip_reason,
+      icon = "exclamationmark.triangle",
+    }
+  end
+  M.show_report("Plugin: " .. name, items, false)
+end
+
+--- What to do with one plugin. Details shows everything known about it (`M.report`); the rest
+--- start background runs, which need `ctx`, the context of the action showing this (see
+--- `Job.start`).
+---@param p table one of `Manage.status().plugins`
 ---@param ctx? RexContext
 function M.show_plugin_detail(p, ctx)
-  local items = {}
+  local items = {
+    { id = "details", title = "Details", subtitle = plugin_subtitle(p), icon = "document" },
+  }
   if p.me then
     if p.managed then
       items[#items + 1] = { id = "self-update", title = "Update clutch.rex", icon = "arrow.triangle.2.circlepath" }
@@ -197,46 +264,6 @@ function M.show_plugin_detail(p, ctx)
     end
     items[#items + 1] = { id = "build", title = "Run Build Step", subtitle = build_sub, icon = "hammer" }
   end
-  items[#items + 1] = { id = "info:state", title = "Status", subtitle = plugin_subtitle(p), icon = plugin_icon(p) }
-  if p.build and p.build.error then
-    items[#items + 1] = {
-      id = "info:build",
-      title = "Last Build Failed",
-      subtitle = p.build.error,
-      icon = "exclamationmark.triangle",
-    }
-  end
-  if p.dir then
-    items[#items + 1] = { id = "info:dir", title = "Directory", subtitle = p.dir, icon = "folder" }
-  end
-  if p.url then
-    items[#items + 1] = { id = "info:url", title = "Repository", subtitle = p.url, icon = "link" }
-  end
-  if #(p.dependencies or {}) > 0 then
-    items[#items + 1] = {
-      id = "info:deps",
-      title = "Dependencies",
-      subtitle = table.concat(p.dependencies, ", "),
-      icon = "shippingbox",
-    }
-  end
-  if p.broken then
-    items[#items + 1] = {
-      id = "info:broken",
-      title = "Broken",
-      subtitle = p.broken,
-      icon = "exclamationmark.triangle",
-    }
-  end
-  if p.error then
-    items[#items + 1] = {
-      id = "info:error",
-      title = "Error",
-      subtitle = p.error,
-      icon = "exclamationmark.triangle",
-    }
-  end
-
   local choice = pick("Plugin: " .. p.name, items)
   local titles = {
     install = "Plugins: Install",
@@ -244,7 +271,9 @@ function M.show_plugin_detail(p, ctx)
     restore = "Plugins: Restore",
     build = "Plugins: Build",
   }
-  if choice == "log" then
+  if choice == "details" then
+    M.report("status", { plugin = p.name }, ctx)
+  elseif choice == "log" then
     M.report("log", { plugin = p.name }, ctx)
   elseif choice == "self-update" then
     M.show_started("Plugins: Update clutch.rex", Job.start("self-update", nil, { ctx = ctx }), ctx)
@@ -317,7 +346,7 @@ end
 
 --- Open the report viewer (`clutch.report`) for report `name` in the floating pane. The viewer
 --- asks this server's actions for the report, so nothing is computed here.
----@param name string `health`, `verify`, `profile`, `log`, or `clean`
+---@param name string `status`, `health`, `verify`, `profile`, `log`, or `clean`
 ---@param args? {plugin?: string, limit?: number}
 ---@param ctx? RexContext the context of the action that opens it (see `open_pane`)
 ---@return boolean opened
@@ -468,8 +497,10 @@ function M.show_job(ctx)
   end
 end
 
+--- Choose a plugin, then what to do with it (`M.show_plugin_detail`). Also what Status is when
+--- the pane can't open: each row says the plugin's state.
 ---@param ctx? RexContext the context of the action showing this (see `M.show_plugin_detail`)
-function M.show_status(ctx)
+function M.show_plugins(ctx)
   local st = Manage.status()
   local by_name = {}
   local items = {}
@@ -708,7 +739,7 @@ end
 
 --- Show a read-only report: in the floating pane (`M.open_report`), where it can be read in
 --- full, scrolled, and copied; in a picker when the pane can't open.
----@param name "health"|"verify"|"profile"|"log"|"clean"
+---@param name "status"|"health"|"verify"|"profile"|"log"|"clean"
 ---@param args? {plugin?: string, limit?: number}
 ---@param ctx? RexContext the context of the action showing this (see `open_pane`)
 function M.report(name, args, ctx)
@@ -716,7 +747,13 @@ function M.report(name, args, ctx)
   if M.open_report(name, args, ctx) then
     return
   end
-  if name == "health" then
+  if name == "status" then
+    if args.plugin then
+      M.show_plugin_info(args.plugin)
+    else
+      M.show_plugins(ctx)
+    end
+  elseif name == "health" then
     M.show_health(Manage.health())
   elseif name == "verify" then
     M.show_verify(Manage.verify({ plugins = args.plugin }))
@@ -751,7 +788,13 @@ function M.show_home(ctx)
   end
 
   local choice = pick("Plugins (clutch)", {
-    { id = "status", title = "Installed & Configured Plugins", subtitle = summary, icon = "shippingbox" },
+    { id = "status", title = "Status", subtitle = summary, icon = "package" },
+    {
+      id = "plugin",
+      title = "Manage a Plugin…",
+      subtitle = "Install, update, restore, build, or inspect one plugin",
+      icon = "gear",
+    },
     { id = "job", title = "Last Background Run", subtitle = M.job_subtitle(Job.last()), icon = "clock" },
     {
       id = "sync",
@@ -819,7 +862,9 @@ function M.show_home(ctx)
     build = "Plugins: Build",
   }
   if choice == "status" then
-    M.show_status(ctx)
+    M.report("status", nil, ctx)
+  elseif choice == "plugin" then
+    M.show_plugins(ctx)
   elseif choice and background[choice] then
     M.show_started(background[choice], Job.start(choice, nil, { ctx = ctx }), ctx)
   elseif choice == "job" then

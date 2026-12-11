@@ -188,8 +188,8 @@ require("clutch").setup({ { import = "plugins" } }, {
 
 | Command Palette | CLI (`rex do ...`) | Description |
 | --- | --- | --- |
-| **Plugins: Manage…** | `rex do clutch --json` | Interactive hub in the Command Palette |
-| **Plugins: Status** | `rex do clutch_status --json` | List plugins, load times, commits, and cleanable dirs |
+| **Plugins: Manage…** | `rex do clutch --json` | Interactive hub in the Command Palette: everything below, and **Manage a Plugin…** to install, update, restore, build, or inspect one plugin |
+| **Plugins: Status** ² | `rex do clutch_status --json` | Every plugin in one table: loaded, lazy, missing, held back, or failed; what it is checked out at; load times; disabled plugins and unused directories |
 | **Plugins: Sync** ¹ | `rex do clutch_sync --json` | Install missing, clean unused, update installed, then run builds that still need to run |
 | **Plugins: Install** ¹ | `rex do clutch_install --json` | Clone missing plugins and run `build` hooks |
 | **Plugins: Update** ¹ | `rex do clutch_update --json` | Fetch and update non-pinned plugins, then clutch.rex itself |
@@ -218,12 +218,15 @@ The pane only follows the run. Closing it, or switching away, never stops the op
 
 A ² report opens in the same pane: every line in full and wrapped to the pane, problems first, then a line that says what it comes to (`✓ No problems`, `✗ 1 plugin has issues`). A report that fits closes on any key. A longer one scrolls: the arrow keys or `j`/`k` move a line, Space and `b` (or Page Down and Page Up) a page, `g` and `G` to either end, and `q` or Esc closes it. Without the pane, a report is a list in the Command Palette, as before.
 
+**Plugins: Status** is one row per plugin: its state, its name, and what it is checked out at, with `pinned`, `dirty`, and its load time where they apply. Plugins that failed to load, are missing, or are held back come first, each with what is wrong under it. **Plugins: Manage… > Manage a Plugin…** is where you choose one plugin and what to do with it; its **Details** opens that plugin's status in the pane: why it loaded and how long that took, its commit and the locked one, where it comes from and where it is, what it requires, its last build, and a load error in full with Lua's traceback.
+
 Both views run in any terminal too, as plain text. `cmd=watch` returns when the run ends (exit status 1 when it failed). `cmd=report` asks the running Rex server for the report, so it shows what Rex has loaded, and exits with status 1 when the report found something wrong:
 
 ```sh
 rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=watch          # the latest run
 rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=watch job=ID   # one run, by the id in its log's path
-rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=report report=health   # or verify, profile, log, clean
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=report report=health   # or status, verify, profile, log, clean
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=report report=status plugin=NAME   # one plugin in detail
 ```
 
 A **Plugins:** action manages the Rex server that loaded your config, whichever session is focused. In Rex for Mac and Rex for Windows that is the app's own server, also while you work in a session on another host. When the session is on another server, the background run finds its server through `$REX_SERVER`, else the CLI's default; a server you started yourself on a custom `--listen`, without `REX_SERVER` set in its environment, isn't found then (the same holds for runs started while the config loads).
