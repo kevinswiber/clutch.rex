@@ -19,6 +19,7 @@ local Util = require("clutch.core.util")
 local TestGit = require("helpers.git")
 local clutch = require("clutch")
 local T = require("helpers.strict").new("strict_load")
+local marks = _G --[[@as table<string, any>]] -- markers set by plugin code that tests load
 
 io.stderr:write("Running clutch.rex strict_lockfile load tests in " .. _VERSION .. "...\n")
 
@@ -29,7 +30,7 @@ T.test("strict_lockfile refuses a drifted lazy plugin loaded through require()",
   local ok, err = pcall(require, main)
   T.assert_true(not ok, "require() must fail for a dirty checkout")
   T.assert_true(tostring(err):find("strict_lockfile", 1, true), tostring(err))
-  T.assert_eq(_G.__drift_ran, nil, "the module must not run")
+  T.assert_eq(marks.__drift_ran, nil, "the module must not run")
   T.assert_true(Config.plugins.drift._.loaded == nil)
   T.assert_true(Config.plugins.drift._.error ~= nil)
 
@@ -63,7 +64,7 @@ T.test("strict_lockfile refuses a plugin with an untracked or ignored Lua file w
     tostring(Config.plugins.planted._.error):find("strict_lockfile", 1, true),
     tostring(Config.plugins.planted._.error)
   )
-  T.assert_eq(_G.__planted_evil, nil, "the planted file must not run")
+  T.assert_eq(marks.__planted_evil, nil, "the planted file must not run")
   os.remove(evil)
 
   -- An ignored module, which require() could still reach through the repo root.

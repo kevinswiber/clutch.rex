@@ -172,7 +172,7 @@ T.test("a detached restore that stopped after writing files is held back, then f
   T.assert_eq(#clutch.install().failed, 0)
   local dir = Config.plugins[name].dir
   local locked = Git.head_commit(dir)
-  local saved = Fs.read_file(opts.lockfile)
+  local saved = assert(Fs.read_file(opts.lockfile))
   repo.commit("lua/" .. name .. "/new.lua", "return 'new'\n")
   T.assert_eq(#clutch.update().failed, 0)
   local later = Git.head_commit(dir)

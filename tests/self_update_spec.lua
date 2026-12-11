@@ -168,7 +168,7 @@ test("check, update, lockfile, status, clean, restore, and verify include clutch
   local lock = fx.read_lock(opts)
   assert_eq(lock["clutch.rex"].commit, up.first, "the lockfile records clutch.rex")
   assert_eq(lock["clutch.rex"].url, up.url)
-  local saved_lock = Fs.read_file(opts.lockfile)
+  local saved_lock = assert(Fs.read_file(opts.lockfile))
 
   local up_second = up.commit("return 2\n", "second")
   plug.commit("return 2\n", "plug second")

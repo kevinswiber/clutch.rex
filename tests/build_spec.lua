@@ -19,6 +19,7 @@ local Script = require("clutch.script")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
 local T = require("helpers.build").new("build")
+local marks = _G --[[@as table<string, any>]] -- markers set by plugin code that tests load
 
 io.stderr:write("Running clutch.rex build tracking tests in " .. _VERSION .. "...\n")
 
@@ -42,7 +43,7 @@ T.test("records builds; a failed build at a new commit holds the plugin back unt
   T.assert_eq(Git.head_commit(Config.plugins.alpha.dir), Git.info(Config.plugins.alpha.dir).commit)
 
   T.load(spec, opts, { "alpha" })
-  T.assert_true(_G.__alpha, "built plugin loads")
+  T.assert_true(marks.__alpha, "built plugin loads")
   T.assert_eq(Config.plugins.alpha._.needs_build, nil)
 
   local bad = repo.commit("broken", "1\n")
@@ -54,7 +55,7 @@ T.test("records builds; a failed build at a new commit holds the plugin back unt
   T.assert_true(rec.error and rec.error ~= "", "record keeps the error")
 
   T.load(spec, opts, { "alpha" })
-  T.assert_eq(_G.__alpha, nil, "held back: setup() never ran")
+  T.assert_eq(marks.__alpha, nil, "held back: setup() never ran")
   T.assert_true(not Config.plugins.alpha._.loaded, "held back: not loaded")
   T.assert_eq(Config.plugins.alpha._.needs_build, "the last build failed")
   T.assert_true(not pcall(require, "alpha"), "held back: its modules don't load on require")
@@ -87,7 +88,7 @@ T.test("records builds; a failed build at a new commit holds the plugin back unt
   T.assert_eq(rec.ok, true)
   T.assert_eq(rec.error, nil)
   T.load(spec, opts, { "alpha" })
-  T.assert_true(_G.__alpha, "loads after a good build")
+  T.assert_true(marks.__alpha, "loads after a good build")
 end)
 
 T.test("cmd=build builds only what needs it; a changed build spec needs a build; force rebuilds all", function()
@@ -124,8 +125,8 @@ T.test("cmd=build builds only what needs it; a changed build spec needs a build;
     { url = repo_g.url, name = "gamma", opts = {}, build = { "/bin/sh", "-c", "true" } },
   }
   T.load(spec2, opts, { "beta", "gamma" })
-  T.assert_true(_G.__beta, "beta loads")
-  T.assert_eq(_G.__gamma, nil, "gamma held back")
+  T.assert_true(marks.__beta, "beta loads")
+  T.assert_eq(marks.__gamma, nil, "gamma held back")
   T.assert_eq(Config.plugins.gamma._.needs_build, "the build step changed since the last build")
 
   res = clutch.build()
@@ -133,7 +134,7 @@ T.test("cmd=build builds only what needs it; a changed build spec needs a build;
   T.assert_eq(counts.beta, 1, "beta not rebuilt")
   T.assert_eq(T.records(opts).gamma.build, 'argv: "/bin/sh" "-c" "true"')
   T.load(spec2, opts, { "beta", "gamma" })
-  T.assert_true(_G.__gamma, "gamma loads after its build")
+  T.assert_true(marks.__gamma, "gamma loads after its build")
 
   res = clutch.build({ force = true })
   T.assert_eq(#res.built, 2, "force rebuilds every plugin with a build")

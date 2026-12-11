@@ -34,7 +34,7 @@ end
 
 -- Child processes run elsewhere, so make root_dir absolute.
 if root_dir:sub(1, 1) ~= "/" then
-  local res = Process.exec({ "pwd" }, { timeout = 5 })
+  local res = assert(Process.exec({ "pwd" }, { timeout = 5 }))
   root_dir = Util.trim(res.stdout) .. "/" .. root_dir:gsub("^%./?", "")
   root_dir = root_dir:gsub("/$", "")
 end
@@ -117,7 +117,7 @@ end
 local rex_bin = getenv("CLUTCH_TEST_NO_SERVER") ~= "1" and (getenv("CLUTCH_TEST_REX") or which("rex")) or nil
 if type(rex) == "table" then
   io.stderr:write("  SKIP  action timeout: runs under LuaJIT only (see the header)\n")
-elseif type(jit) ~= "table" then
+elseif type(rawget(_G, "jit")) ~= "table" then
   io.stderr:write("  SKIP  action timeout: runs under LuaJIT only (see the header)\n")
 elseif not rex_bin then
   io.stderr:write("  SKIP  action timeout: no `rex` binary (or CLUTCH_TEST_NO_SERVER=1)\n")

@@ -51,7 +51,7 @@ T.test("a forced update stopped during its checkout is held back and finished by
       local env = opts and opts.env
       if args[1] == "checkout" and env and env.GIT_DIR then
         -- The files change, but the run stops before git writes the index.
-        local saved = Fs.read_file(env.GIT_INDEX_FILE)
+        local saved = assert(Fs.read_file(env.GIT_INDEX_FILE))
         exec(args, opts)
         Fs.write_file(env.GIT_INDEX_FILE, saved)
         return { ok = false, code = 137, stdout = "", stderr = "killed" }

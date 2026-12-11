@@ -22,6 +22,7 @@ local Util = require("clutch.core.util")
 local clutch = require("clutch")
 local T = require("helpers.build").new("force_gitdir")
 local F = require("helpers.force").new(T)
+local marks = _G --[[@as table<string, any>]] -- markers set by plugin code that tests load
 
 io.stderr:write("Running clutch.rex git dir and tracking tests in " .. _VERSION .. "...\n")
 
@@ -55,7 +56,7 @@ T.test("a checkout whose .git can be searched but not listed loads and updates",
     T.assert_eq(Git.incomplete_reason(Config.plugins.gs), nil, "not held back")
     T.load(spec, opts, { "gs" })
     T.assert_eq(Config.plugins.gs._.held_back, nil, "the config load doesn't hold it back")
-    T.assert_true(_G.__gs, "loaded")
+    T.assert_true(marks.__gs, "loaded")
     local res = clutch.update()
     T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
     T.assert_eq(Git.head_commit(dir), target, "updated")

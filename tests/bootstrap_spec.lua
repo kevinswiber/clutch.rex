@@ -150,7 +150,7 @@ end
 --- Found by content rather than by heading, so README restructuring doesn't break it.
 local function readme_bootstrap_snippet()
   local readme = Fs.read_file(Util.join(root_dir, "README.md"))
-  assert_true(readme, "README.md not found at " .. root_dir)
+  assert(readme, "README.md not found at " .. root_dir)
   local code
   for block in readme:gmatch("```lua\n(.-\n)```") do
     if block:find(README_URL, 1, true) then
@@ -272,7 +272,7 @@ end
 local function read_report(path)
   local report = {}
   local content = Fs.read_file(path)
-  assert_true(content, "config did not write its report: " .. path)
+  assert(content, "config did not write its report: " .. path)
   for line in content:gmatch("[^\n]+") do
     local k, v = line:match("^([%w_]+)=(.*)$")
     if k then
@@ -371,7 +371,7 @@ local function run_config(mode, sb, plugin_name, extra_env)
   end
   os.remove(sb.report)
   local res, err = Process.exec(argv, { cwd = sb.dir, timeout = 600 })
-  assert_true(res, "failed to run config: " .. tostring(err))
+  assert(res, "failed to run config: " .. tostring(err))
   local output = (res.stdout or "") .. (res.stderr or "")
   assert_true(res.ok, mode.name .. " run of init.lua failed (exit " .. tostring(res.code) .. "):\n" .. output)
   return read_report(sb.report), output

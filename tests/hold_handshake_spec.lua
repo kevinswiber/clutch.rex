@@ -133,7 +133,7 @@ test_plain("a reader 250 ms late still gets `busy` for a held lock (review 6)", 
     20
   )
   Oplock.release()
-  assert_true(printed, err)
+  assert(printed, err)
   assert_true(printed:find("Another clutch.rex operation", 1, true), printed)
   local took = tonumber(printed:match("after (%d+)"))
   assert_true(took and took <= 3, "answered at once: " .. printed)
@@ -158,7 +158,7 @@ test_plain("a reader late past the deadline returns the answer, or `timeout`, ne
     15,
     tmpdir
   )
-  assert_true(printed, err)
+  assert(printed, err)
   assert_true(printed:find("busy: busy nil nil", 1, true), "the real answer, however late: " .. printed)
   assert_true(printed:find("silent: nil nil Timed out", 1, true), "a helper that never answers times out: " .. printed)
   local pid = Util.trim(Fs.read_file(pidfile) or "")
@@ -169,7 +169,7 @@ test_plain("a reader late past the deadline returns the answer, or `timeout`, ne
     end),
     "and was stopped"
   )
-  local left = Process.exec({ "/bin/sh", "-c", 'ls -A "$1"', "sh", tmpdir }, { timeout = 5 })
+  local left = assert(Process.exec({ "/bin/sh", "-c", 'ls -A "$1"', "sh", tmpdir }, { timeout = 5 }))
   assert_eq(Util.trim(left.stdout), "", "no FIFO directory left")
 end)
 
@@ -190,7 +190,7 @@ test_plain("an owner that exits before it reads leaves no helper or FIFO directo
     15,
     tmpdir
   )
-  assert_true(printed, err)
+  assert(printed, err)
   assert_true(
     eventually(5, function()
       return Util.trim(Fs.read_file(pidfile) or ""):match("^%d+$") ~= nil
@@ -206,7 +206,7 @@ test_plain("an owner that exits before it reads leaves no helper or FIFO directo
   )
   assert_true(
     eventually(5, function()
-      local left = Process.exec({ "/bin/sh", "-c", 'ls -A "$1"', "sh", tmpdir }, { timeout = 5 })
+      local left = assert(Process.exec({ "/bin/sh", "-c", 'ls -A "$1"', "sh", tmpdir }, { timeout = 5 }))
       return Util.trim(left.stdout) == ""
     end),
     "no FIFO directory left"
@@ -242,7 +242,7 @@ test_plain("the timeout arrives even when the FIFO directory turns read-only (re
   )
   -- Give the directory back its write permission so it can be cleaned up.
   Process.exec({ "/bin/sh", "-c", 'chmod -R u+w "$1"; rm -rf "$1"/clutch-hold.*', "sh", tmpdir }, { timeout = 5 })
-  assert_true(printed, err)
+  assert(printed, err)
   assert_true(printed:find("silent: nil nil Timed out", 1, true), "the hold timed out: " .. printed)
   local took = tonumber(printed:match("after (%d+)"))
   assert_true(took and took <= 3, "within the deadline and a margin: " .. printed)

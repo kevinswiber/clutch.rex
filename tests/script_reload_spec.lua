@@ -34,7 +34,7 @@ end
 
 -- Child processes run elsewhere, so make root_dir absolute.
 if root_dir:sub(1, 1) ~= "/" then
-  local res = Process.exec({ "pwd" }, { timeout = 5 })
+  local res = assert(Process.exec({ "pwd" }, { timeout = 5 }))
   root_dir = Util.trim(res.stdout) .. "/" .. root_dir:gsub("^%./?", "")
   root_dir = root_dir:gsub("/$", "")
 end
@@ -125,8 +125,10 @@ T.test("reload reads the server.config_reload response, not just whether it answ
   local had_rex = type(rex) == "table"
   local saved = had_rex and rex.call or nil
   if not had_rex then
+    ---@diagnostic disable-next-line: missing-fields -- a bare stand-in; only `call` is used
     _G.rex = {}
   end
+  ---@diagnostic disable-next-line: duplicate-set-field -- replaces rex.call on purpose
   rex.call = function(method)
     T.assert_eq(method, "server.config_reload")
     return { generation = 2, diagnostics = { { severity = "error", source = "init.lua:5", message = "bad" } } }
@@ -161,18 +163,18 @@ T.test("a failed reload exits 1, is recorded in the run's status, and shows in L
   T.assert_true(text:find("Could not reload the Rex config: init.lua:7: broken", 1, true), text)
   T.assert_true(text:find("warning    init.lua:1: odd", 1, true), text)
 
-  local last = Job.last()
+  local last = T.last_job()
   T.assert_eq(last.ok, false, "the run failed")
   T.assert_eq(last.changed, true)
   T.assert_eq(last.reload, true)
   T.assert_eq(last.reloaded, false)
   T.assert_eq(last.reload_error, "init.lua:7: broken")
   local lines = UI.job_lines(last)
-  local shown = {}
+  local shown_titles = {}
   for _, l in ipairs(lines) do
-    shown[#shown + 1] = l.title
+    shown_titles[#shown_titles + 1] = l.title
   end
-  shown = table.concat(shown, "\n")
+  local shown = table.concat(shown_titles, "\n")
   T.assert_true(shown:find("FAILED", 1, true), shown)
   T.assert_true(shown:find("Rex config reload FAILED: init.lua:7: broken", 1, true), shown)
   T.assert_true(shown:find("Reload warning: init.lua:1: odd", 1, true), shown)
@@ -186,7 +188,7 @@ T.test("a failed reload exits 1, is recorded in the run's status, and shows in L
     end,
   })
   T.assert_eq(code, 0)
-  last = Job.last()
+  last = T.last_job()
   T.assert_eq(last.ok, true)
   T.assert_eq(last.reloaded, true)
   T.assert_eq(UI.job_lines(last)[#UI.job_lines(last)].title, "Reloaded the Rex config")
@@ -206,7 +208,7 @@ T.test("the reload outcome doesn't overwrite a status file a later run took over
     end,
   })
   T.assert_eq(code, 1)
-  T.assert_eq(Job.last().id, "other", "the newer run's status stays")
+  T.assert_eq(T.last_job().id, "other", "the newer run's status stays")
 end)
 
 T.test("an older run's reload outcome never overwrites a newer run's status", function()
@@ -245,11 +247,12 @@ T.test("an older run's reload outcome never overwrites a newer run's status", fu
   Fs.read_file, Fs.write_file = saved_read, saved_write
   T.assert_true(ok, tostring(code))
   T.assert_eq(code, 1)
-  T.assert_true(newer and newer.started, "the newer run started: " .. Util.inspect(newer))
+  assert(newer and newer.started, "the newer run started: " .. Util.inspect(newer))
+  assert(started, "the fake launcher saw the newer run")
   T.assert_eq(#started, 1)
   local line = table.concat(started[1].argv, " ")
   T.assert_true(newer.id and line:find(" job=" .. newer.id, 1, true), "the run is told its id: " .. line)
-  local last = Job.last()
+  local last = T.last_job()
   T.assert_eq(last.cmd, "build", "the newer run is the latest: " .. Util.inspect(last))
   T.assert_eq(last.state, "started")
   T.assert_eq(last.reload_error, nil, "the older outcome isn't written into it")
@@ -275,7 +278,7 @@ T.test("a reload in flight shows as pending, not as a finished success", functio
   T.assert_true(shown:find("reload pending", 1, true), shown)
   T.assert_true(not shown:find("finished", 1, true), shown)
   T.assert_true(not shown:find("Reloaded", 1, true), shown)
-  local last = Job.last()
+  local last = T.last_job()
   T.assert_eq(last.state, "finished")
   T.assert_eq(last.reloaded, true)
   T.assert_eq(UI.job_lines(last)[#UI.job_lines(last)].title, "Reloaded the Rex config")
@@ -303,7 +306,7 @@ T.test("old finished run records are pruned, and the latest is kept", function()
     end
     Job.prune_runs()
     T.assert_eq(#Fs.list_dir(Job.runs_dir()), Job.KEEP_RUNS, "only the newest runs are kept")
-    T.assert_eq(Job.last().cmd, "check", "the latest run is still there")
+    T.assert_eq(T.last_job().cmd, "check", "the latest run is still there")
   end)
   Config.options.state_dir = saved
   if not ok then
@@ -373,7 +376,7 @@ T.test("an operation whose loaders or lockfile weren't written fails, and still 
     local what = ("case %d (%s, %s fails)"):format(i, c.cmd, c.key)
     T.assert_eq(code, 1, what .. ": the run fails\n" .. text)
     T.assert_true(text:find(c.says, 1, true), what .. ": says why\n" .. text)
-    local last = Job.last()
+    local last = T.last_job()
     T.assert_eq(last.ok, false, what .. ": recorded as failed")
     T.assert_eq(last.changed, true, what .. ": the checkout change is kept")
     T.assert_true(reloaded, what .. ": and the config is still reloaded")
@@ -408,7 +411,7 @@ T.test("a run started by hand records itself in the configured state directory (
   T.assert_eq(code, 0, text)
   T.assert_true(not text:find("not recording", 1, true), text)
   T.assert_eq(Config.options.state_dir, Util.join(paths.state))
-  local last = Job.last()
+  local last = T.last_job()
   T.assert_true(last and last.cmd == "install" and last.state == "finished", Util.inspect(last))
   T.assert_true(Fs.is_dir(Job.run_dir(last.id)), "its reservation is in the configured directory")
 
@@ -424,7 +427,7 @@ T.test("a run started by hand records itself in the configured state directory (
   })
   T.assert_eq(code, 0)
   T.assert_true(not Fs.exists(Util.join(default, "jobs")), "nothing recorded under the default directory")
-  T.assert_eq(Job.last().cmd, "update")
+  T.assert_eq(T.last_job().cmd, "update")
 end)
 
 T.test("a background run whose config fails to load records that where it was reserved (review 4)", function()
@@ -450,7 +453,7 @@ T.test("a background run whose config fails to load records that where it was re
   })
   T.assert_eq(code, 1)
   Config.options.state_dir = launcher
-  local last = Job.last()
+  local last = T.last_job()
   Config.options.state_dir = saved
   T.assert_eq(last and last.id, res.id, Util.inspect(last))
   T.assert_eq(last.state, "finished")
@@ -541,10 +544,16 @@ else
     T.assert_true(up, "scratch server did not come up")
 
     local ok, err = pcall(function()
-      local res = Process.exec(
-        cmd({ "--autostart=false", "do", Util.join(root_dir, "bin", "clutch.lua"), "cmd=install", "config=" .. config }),
+      local res = assert(Process.exec(
+        cmd({
+          "--autostart=false",
+          "do",
+          Util.join(root_dir, "bin", "clutch.lua"),
+          "cmd=install",
+          "config=" .. config,
+        }),
         { timeout = 120 }
-      )
+      ))
       local text = res.stdout .. res.stderr
       T.assert_true(text:find("installed  brk", 1, true), text)
       T.assert_true(text:find("Could not reload the Rex config:", 1, true), text)

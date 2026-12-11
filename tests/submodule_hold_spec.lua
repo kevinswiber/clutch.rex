@@ -19,6 +19,7 @@ local TestGit = require("helpers.git")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
 local T = require("helpers.build").new("submodule_hold")
+local marks = _G --[[@as table<string, any>]] -- markers set by plugin code that tests load
 
 io.stderr:write("Running clutch.rex submodule hold-back tests in " .. _VERSION .. "...\n")
 
@@ -71,7 +72,7 @@ T.test("sync doesn't build a plugin whose submodules failed, and a later setup b
   -- The config load holds it back.
   T.load(spec, opts, { "sb" })
   T.assert_true(Config.plugins.sb._.held_back ~= nil, "held back")
-  T.assert_true(not _G.__sb, "not loaded")
+  T.assert_true(not marks.__sb, "not loaded")
   T.assert_true(T.status_of("sb").held_back, "status says held back")
 
   make_submodule_reachable(dir)
@@ -85,7 +86,7 @@ T.test("sync doesn't build a plugin whose submodules failed, and a later setup b
 
   T.load(spec, opts, { "sb" })
   T.assert_eq(Config.plugins.sb._.held_back, nil)
-  T.assert_true(_G.__sb, "loaded once submodules are set up")
+  T.assert_true(marks.__sb, "loaded once submodules are set up")
 end)
 
 T.test("a plugin without a build whose submodules failed doesn't load", function()
@@ -97,7 +98,7 @@ T.test("a plugin without a build whose submodules failed doesn't load", function
   add_broken_submodule(repo, repo.head())
   T.assert_eq(#clutch.update().failed, 1)
   T.load(spec, opts, { "nb" })
-  T.assert_true(not _G.__nb, "not loaded")
+  T.assert_true(not marks.__nb, "not loaded")
   -- Not even through require().
   local ok = pcall(require, "nb")
   T.assert_true(not ok, "require() doesn't load a held-back plugin")
@@ -162,7 +163,7 @@ T.test("a lazy plugin marked after the config load doesn't load on require()", f
   Fs.write_file(Util.join(Config.plugins.lz.dir, ".git", Git.SUBMODULE_MARK), "x\n")
   local ok = pcall(require, "lz")
   T.assert_true(not ok, "require() checks the mark on disk")
-  T.assert_true(not _G.__lz, "not loaded")
+  T.assert_true(not marks.__lz, "not loaded")
   T.assert_eq(Config.plugins.lz._.held_back, Git.SUBMODULES_INCOMPLETE)
 end)
 
@@ -175,13 +176,13 @@ T.test("a loaded plugin reads no new module once its checkout is marked", functi
   T.assert_eq(#clutch.install().failed, 0)
   package.loaded["ea.later"] = nil
   T.load(spec, opts, { "ea" })
-  T.assert_true(_G.__ea, "loaded eagerly")
+  T.assert_true(marks.__ea, "loaded eagerly")
   Fs.write_file(Util.join(Config.plugins.ea.dir, ".git", Git.SUBMODULE_MARK), "x\n")
   T.assert_eq(Git.incomplete_reason(Config.plugins.ea), Git.SUBMODULES_INCOMPLETE)
   local ok, err = pcall(require, "ea.later")
   T.assert_true(not ok, "require() of a new module checks the mark on disk")
   T.assert_true(tostring(err):find(Git.SUBMODULES_INCOMPLETE, 1, true), tostring(err))
-  T.assert_eq(_G.__ea_later, nil, "the module didn't run")
+  T.assert_eq(marks.__ea_later, nil, "the module didn't run")
   T.assert_eq(Config.plugins.ea._.held_back, Git.SUBMODULES_INCOMPLETE)
   -- A module read before the mark is still cached.
   T.assert_true(require("ea") ~= nil)
@@ -202,7 +203,7 @@ T.test("a mark written while a plugin loads stops the rest of its reads", functi
   T.load(spec, opts, { "ml" })
   T.assert_true(_G.__ml_a, "plugin/a.lua ran and wrote the mark")
   T.assert_eq(_G.__ml_b, nil, "plugin/b.lua isn't read after the mark")
-  T.assert_eq(_G.__ml, nil, "the main module isn't read after the mark")
+  T.assert_eq(marks.__ml, nil, "the main module isn't read after the mark")
   T.assert_eq(Config.plugins.ml._.held_back, Git.SUBMODULES_INCOMPLETE)
   T.assert_true(Config.plugins.ml._.error ~= nil, "reported")
   os.remove(_G.__ml_mark)
@@ -235,12 +236,13 @@ T.test("finishing the submodules records the rebuild before removing the mark", 
   T.assert_true(Fs.fast_file_exists(mark), "mark kept: the rebuild isn't recorded")
   T.load(spec, opts, { "pw" })
   T.assert_true(Config.plugins.pw._.held_back ~= nil, "still held back")
-  T.assert_true(not _G.__pw, "not loaded")
+  T.assert_true(not marks.__pw, "not loaded")
 end)
 
 T.test("a mark that can't be removed fails the run", function()
   local _, _, mark = marked_with_build("rm")
   local remove = os.remove
+  ---@diagnostic disable-next-line: duplicate-set-field -- wraps os.remove on purpose
   os.remove = function(path)
     if path == mark then
       return nil, "injected failure"

@@ -19,6 +19,7 @@ local Util = require("clutch.core.util")
 local TestGit = require("helpers.git")
 local clutch = require("clutch")
 local T = require("helpers.build").new("state")
+local marks = _G --[[@as table<string, any>]] -- markers set by plugin code that tests load
 
 io.stderr:write("Running clutch.rex plugin state tests in " .. _VERSION .. "...\n")
 
@@ -68,7 +69,7 @@ T.test("a symlinked plugin is a local checkout: update, restore, check, and the 
   local p = Config.plugins.linked
   T.assert_eq(p._.installed, true)
   T.assert_eq(p._.is_local, true, "treated as local")
-  T.assert_true(_G.__linked, "still loads")
+  T.assert_true(marks.__linked, "still loads")
 
   local upd = clutch.update()
   T.assert_eq(#upd.updated + #upd.failed, 0, Util.inspect(upd))
@@ -161,15 +162,15 @@ T.test("an install interrupted before its build ran is not adopted as built", fu
   T.assert_true(Fs.is_dir(dir), "checkout was promoted")
 
   T.load(spec, opts, { "intr" })
-  T.assert_eq(_G.__intr, nil, "held back")
+  T.assert_eq(marks.__intr, nil, "held back")
   T.assert_true(Config.plugins.intr._.needs_build ~= nil, "needs a build")
   clutch.status() -- an operation's adopt must not mark it built either
   clutch.clean()
   T.load(spec, opts, { "intr" })
-  T.assert_eq(_G.__intr, nil, "still held back after another operation")
+  T.assert_eq(marks.__intr, nil, "still held back after another operation")
   T.assert_eq(#clutch.build().built, 1)
   T.load(spec, opts, { "intr" })
-  T.assert_true(_G.__intr, "loads once built")
+  T.assert_true(marks.__intr, "loads once built")
 end)
 
 T.finish()

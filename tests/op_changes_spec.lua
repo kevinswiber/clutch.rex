@@ -33,6 +33,7 @@ local function lose_after(tbl, key, op, opts)
     return function(...)
       local r = { orig(...) }
       lost = true
+      ---@diagnostic disable-next-line: deprecated -- Lua 5.1 has only `unpack`
       return (table.unpack or unpack)(r, 1, 4)
     end
   end, function()
@@ -102,7 +103,7 @@ end)
 T.test("a restore that fails to save its results after a checkout reports that plugin", function()
   local repo, dir = F.installed("ra")
   local opts = Config.options
-  local locked = Fs.read_file(opts.lockfile)
+  local locked = assert(Fs.read_file(opts.lockfile))
   local first = Git.head_commit(dir)
   repo.commit("x.txt", "x\n")
   T.assert_eq(#clutch.update().failed, 0)

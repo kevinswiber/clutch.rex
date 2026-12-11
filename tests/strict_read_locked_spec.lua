@@ -19,6 +19,7 @@ local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
 local TestGit = require("helpers.git")
 local T = require("helpers.strict").new("strict_read_locked")
+local marks = _G --[[@as table<string, any>]] -- markers set by plugin code that tests load
 
 io.stderr:write("Running clutch.rex strict_lockfile locked-bytes tests in " .. _VERSION .. "...\n")
 
@@ -30,6 +31,7 @@ T.test("a rex do script that calls setup is not a config load", function()
     -- Outside Rex, stand in for what Rex gives a `rex do` script and not a config load.
     rex = { args = {} }
     local ok, err = pcall(Loader.record_config_chunk)
+    ---@diagnostic disable-next-line: assign-type-mismatch -- clears the stand-in global
     rex = nil
     T.assert_true(ok, tostring(err))
   end
@@ -51,7 +53,7 @@ T.test("after the config load, a module read runs the locked bytes or nothing", 
   local ok, err = T.at_runtime(require, main .. ".extra")
   T.assert_true(not ok, "a staged edit must not load")
   T.assert_true(tostring(err):find("strict_lockfile", 1, true), tostring(err))
-  T.assert_eq(_G.__locked_ran, nil, "the staged edit must not run")
+  T.assert_eq(marks.__locked_ran, nil, "the staged edit must not run")
   TestGit.run(dir, { "reset", "-q", "--hard" })
 
   -- A tracked symlink, unchanged, to a file that isn't Lua (so the load-time check allows it).
@@ -61,7 +63,7 @@ T.test("after the config load, a module read runs the locked bytes or nothing", 
   ok, err = T.at_runtime(require, main .. ".via")
   T.assert_true(not ok, "a module behind a tracked symlink must not load")
   T.assert_true(tostring(err):find("strict_lockfile", 1, true), tostring(err))
-  T.assert_eq(_G.__locked_ran, nil, "the link's target must not run")
+  T.assert_eq(marks.__locked_ran, nil, "the link's target must not run")
   os.remove(Util.join(dir, "payload.txt"))
 
   -- The file changes right after git checked it: what runs is what was checked.
@@ -80,7 +82,7 @@ T.test("after the config load, a module read runs the locked bytes or nothing", 
     return require(main .. ".extra").v
   end)
   Process.exec = orig
-  T.assert_eq(_G.__locked_ran, nil, "a file changed after its check must not run")
+  T.assert_eq(marks.__locked_ran, nil, "a file changed after its check must not run")
   T.assert_true(vok, tostring(v))
   T.assert_eq(v, 1, "the checked bytes run")
   TestGit.run(dir, { "checkout", "-q", "--", "." })
@@ -88,6 +90,7 @@ T.test("after the config load, a module read runs the locked bytes or nothing", 
   -- A checked module that doesn't compile reports the error `loadfile` would.
   load()
   local _, want = loadfile(Util.join(dir, "lua", main, "broken.lua"))
+  assert(want, "broken.lua should not compile")
   ok, err = T.at_runtime(require, main .. ".broken")
   T.assert_true(not ok, "a module that doesn't compile fails")
   T.assert_true(tostring(err):find(want, 1, true), tostring(err) .. "\nwants: " .. tostring(want))
@@ -125,6 +128,7 @@ T.test("after the config load, checked bytes compile the way loadfile compiles t
         T.assert_eq(got.line, want.line, name .. ": line numbers match loadfile's")
       end
     else
+      assert(want_err, name .. ": loadfile refused it without a message")
       T.assert_true(not ok, name .. ": loadfile refuses it, so require must: " .. Util.inspect(got))
       T.assert_true(tostring(got):find(want_err, 1, true), name .. ": " .. tostring(got) .. "\nwants: " .. want_err)
     end

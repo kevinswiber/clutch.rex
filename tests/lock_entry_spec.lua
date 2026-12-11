@@ -107,7 +107,7 @@ T.test("a rejected lockfile entry is written back unchanged and keeps failing", 
       T.assert_true(not Fs.exists(Config.plugins.lb.dir), json .. " run " .. run .. " installed it")
       T.assert_true(error_of(res, "lg") == nil, Util.inspect(res))
       -- The good plugin's pin was written, and the bad entry is as it was.
-      local text = Fs.read_file(opts.lockfile)
+      local text = assert(Fs.read_file(opts.lockfile))
       T.assert_true(text:find('"lg"', 1, true), text)
       T.assert_eq(entry_text(opts, "lb"), json, "rewritten: " .. text)
     end
@@ -145,7 +145,7 @@ T.test("restore fails an installed plugin whose lockfile entry is unusable", fun
   T.load(spec, opts, { "li" })
   T.assert_eq(#clutch.install().failed, 0)
   local dir = Config.plugins.li.dir
-  local first = Git.head_commit(dir)
+  local first = assert(Git.head_commit(dir))
   repo.commit("lua/li/extra.lua", "return 1\n")
   T.assert_eq(#clutch.update().failed, 0)
   local second = Git.head_commit(dir)

@@ -63,6 +63,13 @@ local function fake_start()
   return { pid = 1 }, nil
 end
 
+--- A reserved run id; a failed reservation fails the test, as using nil would.
+---@return string
+local function reserve()
+  local id, err = Job.reserve()
+  return assert(id, err)
+end
+
 T.test("runs started in the same second by unseeded processes get their own ids and files", function()
   setup("ids")
   -- Stock LuaJIT doesn't seed math.random: two processes draw the same numbers.
@@ -132,7 +139,7 @@ T.test("a run whose `rex do` exits before the script reports in is recorded as f
     res = Job.start("sync")
   end)
   assert_true(res.started, Util.inspect(res))
-  local last = Job.last()
+  local last = T.last_job()
   assert_eq(last.id, res.id)
   assert_eq(last.state, "finished", "not left as started: " .. Util.inspect(last))
   assert_eq(last.ok, false)
@@ -146,15 +153,15 @@ end)
 T.test("a run that reported in but exited without finishing says so; a finished run is final", function()
   setup("claimed_exit")
   local UI = require("clutch.ui")
-  local id = Job.reserve()
+  local id = reserve()
   Job.write_run(id, { cmd = "update", state = "running", started_at = os.time() })
   Job.publish(id)
   Fs.write_file(Job.exit_path(id), "137\n")
-  local last = Job.last()
+  local last = T.last_job()
   assert_true(last.exited, Util.inspect(last))
   assert_true(UI.job_subtitle(last):find("without finishing", 1, true), UI.job_subtitle(last))
   Job.write_run(id, { cmd = "update", state = "finished", ok = true, started_at = os.time(), finished_at = os.time() })
-  last = Job.last()
+  last = T.last_job()
   assert_eq(last.exited, nil, "the exit record doesn't change a finished run")
   assert_eq(last.ok, true)
 end)
@@ -162,12 +169,12 @@ end)
 T.test("a run that never reported in or exited shows as unconfirmed after a while", function()
   setup("unconfirmed")
   local UI = require("clutch.ui")
-  local id = Job.reserve()
+  local id = reserve()
   Job.write_run(id, { cmd = "sync", state = "started", started_at = os.time() })
   Job.publish(id)
-  assert_true(not Job.last().unconfirmed, "not right away")
+  assert_true(not T.last_job().unconfirmed, "not right away")
   Job.write_run(id, { cmd = "sync", state = "started", started_at = os.time() - Job.CONFIRM_SECONDS - 5 })
-  local last = Job.last()
+  local last = T.last_job()
   assert_true(last.unconfirmed, Util.inspect(last))
   assert_true(UI.job_subtitle(last):find("not confirmed", 1, true), UI.job_subtitle(last))
 end)
@@ -177,24 +184,27 @@ T.test("a run recorded by an earlier version is still read", function()
   Fs.mkdir_p(Job.runs_dir())
   Fs.write_file(
     Util.join(Job.runs_dir(), "100-1.json"),
-    Util.json_encode({ id = "100-1", cmd = "sync", state = "finished", ok = true })
+    assert(Util.json_encode({ id = "100-1", cmd = "sync", state = "finished", ok = true }))
   )
   Job.publish("100-1")
-  assert_eq(Job.last().cmd, "sync")
+  assert_eq(T.last_job().cmd, "sync")
 end)
 
 --- A run record `age` seconds old in state `state` (nil: a bare reservation), with an exit
 --- record when `exit` is set.
 --- The pid of a process that has exited.
+---@return integer
 local function dead_pid()
-  local res = Process.exec({ "/bin/sh", "-c", 'echo "$$"' }, { timeout = 5 })
-  return Util.trim(res.stdout)
+  local res = assert(Process.exec({ "/bin/sh", "-c", 'echo "$$"' }, { timeout = 5 }))
+  return assert(tonumber(Util.trim(res.stdout)))
 end
 
 --- The pid of a process that sleeps for a minute (the caller kills it).
+---@return integer
 local function live_pid()
-  local res = Process.exec({ "/bin/sh", "-c", 'sleep 60 </dev/null >/dev/null 2>&1 & echo "$!"' }, { timeout = 5 })
-  return Util.trim(res.stdout)
+  local res =
+    assert(Process.exec({ "/bin/sh", "-c", 'sleep 60 </dev/null >/dev/null 2>&1 & echo "$!"' }, { timeout = 5 }))
+  return assert(tonumber(Util.trim(res.stdout)))
 end
 
 local function fake_run(age, state, exit)
@@ -254,7 +264,7 @@ T.test("an unfinished run whose process is alive, or unknown, is never pruned by
   local pid = live_pid()
   local ok, err = pcall(function()
     assert_true(Job.alive(pid), "the sleeping process is alive")
-    assert_true(not Job.alive(tonumber(dead_pid())), "an exited process is not")
+    assert_true(not Job.alive(dead_pid()), "an exited process is not")
     local slept = fake_run(Job.ABANDON_SECONDS * 3, "running")
     Fs.write_file(Job.pid_path(slept), pid .. "\n")
     local started = fake_run(Job.ABANDON_SECONDS * 3, "started")
@@ -271,7 +281,7 @@ T.test("an unfinished run whose process is alive, or unknown, is never pruned by
     assert_true(Fs.is_dir(Job.run_dir(unknown)), "a run with no recorded process is kept")
     assert_true(Fs.is_dir(Job.run_dir(young_dead)), "a run younger than a day is kept whatever its process")
   end)
-  Process.exec({ "kill", pid }, { timeout = 5 })
+  Process.exec({ "kill", tostring(pid) }, { timeout = 5 })
   assert_true(ok, tostring(err))
 end)
 
@@ -309,7 +319,7 @@ end
 
 T.test("a ps that can't answer never proves a run's process gone (review 6)", function()
   setup("prune_busybox")
-  local gone = tonumber(dead_pid())
+  local gone = dead_pid()
   -- BusyBox's ps: no -p, a diagnostic on stderr, exit 1, nothing on stdout.
   local busybox = "echo 'ps: unrecognized option: p' >&2\nexit 1"
   -- A ps that lists nothing for any pid, without a word.
@@ -330,8 +340,8 @@ T.test("a ps that can't answer never proves a run's process gone (review 6)", fu
   -- Without procfs, a ps that does answer (the system's) still tells the live from the gone.
   with_fake_ps("real", 'PATH="${PATH#*:}" exec ps "$@"', function()
     local pid = live_pid()
-    local alive_ok = Job.alive(tonumber(pid))
-    Process.exec({ "kill", pid }, { timeout = 5 })
+    local alive_ok = Job.alive(pid)
+    Process.exec({ "kill", tostring(pid) }, { timeout = 5 })
     assert_true(alive_ok, "a live process is alive")
     -- BusyBox's ps (Alpine) has no -p: there, nothing proves the process gone without procfs.
     local probe = Process.exec({ "/bin/sh", "-c", 'ps -p "$$" -o pid=' }, { timeout = 5 })
@@ -360,11 +370,11 @@ T.test("the launcher records the pid of the run's process (review 5)", function(
   assert_true(raw and tonumber(raw:match("^(%d+)")) ~= nil, "pid recorded: " .. tostring(raw))
   assert_true(Fs.read_file(Job.exit_path(res.id)) == "0\n", "exit still recorded")
   -- A run started by hand records the rex do process it runs in (only inside Rex).
-  local id = Job.reserve()
+  local id = reserve()
   Job.record_own_pid(id)
   if type(rex) == "table" then
     local own = Fs.read_file(Job.pid_path(id))
-    assert_true(own and Job.alive(tonumber(own:match("^(%d+)"))), "the rex do process: " .. tostring(own))
+    assert_true(own and Job.alive(assert(tonumber(own:match("^(%d+)")))), "the rex do process: " .. tostring(own))
   else
     assert_eq(Fs.read_file(Job.pid_path(id)), nil, "not recorded outside Rex")
   end

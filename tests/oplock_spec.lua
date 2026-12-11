@@ -290,7 +290,7 @@ end)
 -- pcall, so under Rex this runs only in tests/action_timeout_spec.lua, with a real action on a
 -- scratch server.
 local test_interrupted = type(rex) == "table"
-    and function(name)
+    and function(name, _fn)
       io.stderr:write(
         "  SKIP  " .. name .. ": GopherLua can't yield across pcall (see tests/action_timeout_spec.lua)\n"
       )
@@ -304,6 +304,7 @@ test_interrupted("a with_lock call that never returned doesn't poison the next o
       coroutine.yield("holding")
       after = "resumed"
       Oplock.ensure()
+      ---@diagnostic disable-next-line: missing-return -- on_busy gives with_lock's result a type; this fn never returns
       after = "changed something"
     end, function(err)
       return "busy: " .. err

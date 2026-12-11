@@ -253,7 +253,7 @@ test_plain("a TMPDIR whose name has spaces works (review 5)", function()
   }, { timeout = 30 })
   assert_true(res and res.ok, "acquire with TMPDIR=" .. tmpdir .. ": " .. tostring(Fs.read_file(out)))
   assert_eq(Oplock.held(), false, "released")
-  local left = Process.exec({ "/bin/sh", "-c", 'ls -A "$1"', "sh", tmpdir }, { timeout = 5 })
+  local left = assert(Process.exec({ "/bin/sh", "-c", 'ls -A "$1"', "sh", tmpdir }, { timeout = 5 }))
   assert_eq(Util.trim(left.stdout), "", "nothing left in TMPDIR")
 end)
 

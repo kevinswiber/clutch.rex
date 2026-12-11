@@ -21,6 +21,7 @@ local Util = require("clutch.core.util")
 local TestGit = require("helpers.git")
 local clutch = require("clutch")
 local T = require("helpers.build").new("build_load")
+local marks = _G --[[@as table<string, any>]] -- markers set by plugin code that tests load
 
 io.stderr:write("Running clutch.rex build tracking (load) tests in " .. _VERSION .. "...\n")
 
@@ -58,10 +59,10 @@ T.test("dev, dir, and symlinked plugins are never held back; untracked installs 
   -- Failed records for the local plugins must not matter.
   Fs.write_file(
     Builds.path(),
-    Util.json_encode({
+    assert(Util.json_encode({
       delta = { commit = local_repo.head(), build = "exit 1", ok = false, error = "boom" },
       eps = { commit = linked_repo.head(), build = "exit 1", ok = false, error = "boom" },
-    })
+    }))
   )
 
   local spec = {
@@ -71,9 +72,9 @@ T.test("dev, dir, and symlinked plugins are never held back; untracked installs 
   }
   T.load(spec, opts, { "delta", "eps", "zeta" })
   T.assert_true(Config.plugins.eps._.is_symlink, "eps is a symlink under the root")
-  T.assert_true(_G.__delta, "dir plugin loads")
-  T.assert_true(_G.__eps, "symlinked plugin loads")
-  T.assert_true(_G.__zeta, "plugin with no record loads")
+  T.assert_true(marks.__delta, "dir plugin loads")
+  T.assert_true(marks.__eps, "symlinked plugin loads")
+  T.assert_true(marks.__zeta, "plugin with no record loads")
 
   local res = clutch.build()
   T.assert_eq(#res.built, 0, "nothing is built: " .. Util.inspect(res))
@@ -84,9 +85,9 @@ T.test("dev, dir, and symlinked plugins are never held back; untracked installs 
   -- Adopted means tracked: a checkout that moves without a build now needs one.
   local recs = T.records(opts)
   recs.zeta.commit = string.rep("0", 40)
-  Fs.write_file(Builds.path(), Util.json_encode(recs))
+  Fs.write_file(Builds.path(), assert(Util.json_encode(recs)))
   T.load(spec, opts, { "delta", "eps", "zeta" })
-  T.assert_eq(_G.__zeta, nil, "held back after the checkout moved")
+  T.assert_eq(marks.__zeta, nil, "held back after the checkout moved")
   T.assert_true(Config.plugins.zeta._.needs_build:find("checkout moved", 1, true), Config.plugins.zeta._.needs_build)
 end)
 
@@ -99,7 +100,7 @@ T.test("install.missing starts one background build for held-back plugins", func
   clutch.install()
   local recs = T.records(opts)
   recs.eta.ok = false
-  Fs.write_file(Builds.path(), Util.json_encode(recs))
+  Fs.write_file(Builds.path(), assert(Util.json_encode(recs)))
 
   local started = {}
   local saved_backend, saved_find = Process._backend, Process.find_rex_cli
