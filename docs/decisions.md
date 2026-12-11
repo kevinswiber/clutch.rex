@@ -1206,12 +1206,29 @@ run's status and open log. Age is now only a precondition. Each run records the 
 process it runs in, `jobs/runs/<id>/pid`: the launcher shell runs `rex do` in the background,
 writes `$!`, and `wait`s for it (so it still records the exit status); a run started by hand
 inside Rex writes its `rex do` process's pid (`$PPID` of a command it starts, one process). An
-unfinished run older than a day is removed only when its pid is recorded and `ps -p` lists no such
-process (`Job.alive`, one process per such run per prune). A run with no pid (an earlier version's,
-a launcher that died before writing it, a hand-started run outside Rex) is never removed while
-unfinished. The 60-second policy for a reservation that never recorded a status is unchanged.
-Trade-offs: a reused pid, or `ps` failing, makes a dead run look alive, which only delays pruning;
-unfinished runs with no pid accumulate until removed by hand (they are a few small files each).
+unfinished run older than a day is removed only when its pid is recorded and there is positive
+evidence that no such process exists (`Job.alive`, one `/bin/sh` per such run per prune). A run
+with no pid (an earlier version's, a launcher that died before writing it, a hand-started run
+outside Rex) is never removed while unfinished. The 60-second policy for a reservation that never
+recorded a status is unchanged.
+
+Review 6 found that the evidence was too weak: `Job.alive` took `ps -p PID` exiting 1 with
+nothing on stdout as proof of death, and BusyBox's `ps` (Alpine) rejects `-p` exactly that way,
+with the complaint on stderr, so every day-old unfinished run there was pruned while it ran.
+Options: require stdout and stderr both empty with exit 1 (still trusts a `ps` that silently
+lists nothing for any pid); probe that the same `ps -p` finds a process known to be alive before
+trusting a negative; check `/proc/PID` on Linux. Decision: both of the last two, in one shell
+script. Where `/proc` lists the shell itself (any Linux with procfs mounted, BusyBox included),
+`/proc/PID` decides and `ps` isn't run. Elsewhere (macOS) `ps -p "$$" -o pid=` must print the
+shell's own pid; only then does `ps -p PID` exiting 1 with no output at all, stderr included,
+count as gone. A `ps` that's missing, rejects the options, warns, times out, or fails the probe
+leaves the run alive. Tested with fake `ps` programs in the suite (procfs pointed away so Linux
+takes the `ps` path) and in an Alpine container with BusyBox `ps`.
+Trade-offs: a reused pid, or a `ps` that can't be trusted (BusyBox without procfs), makes a dead
+run look alive, which only delays pruning; on Linux a thread id also passes `/proc/PID`, and
+`hidepid` hides other users' processes (the recorded pid is the user's own `rex do`, so it stays
+visible). Unfinished runs with no pid accumulate until removed by hand (they are a few small
+files each).
 The launcher's `rex do` now runs as a background job of its shell, so it ignores SIGINT (POSIX
 shells do that for asynchronous commands without job control); nothing sends it one, since the
 run is detached.
