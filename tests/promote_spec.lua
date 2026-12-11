@@ -57,7 +57,10 @@ TestGit.setup(tmp_root)
 
 --- A byte-exact snapshot of `path`: every entry's type, symlink target, and file contents.
 local function snapshot(path)
-  local res = Process.exec({ "/bin/sh", "-c", 'ls -ld "$1"; ls -lAR "$1"; find "$1" -type f -exec cat {} +', "sh", path }, { timeout = 5 })
+  local res = Process.exec(
+    { "/bin/sh", "-c", 'ls -ld "$1"; ls -lAR "$1"; find "$1" -type f -exec cat {} +', "sh", path },
+    { timeout = 5 }
+  )
   assert_true(res and res.ok, "snapshot failed for " .. path)
   -- `ls -l` shows types, sizes, mtimes, names, and link targets (`-A` skips `..`, which changes as
   -- siblings come and go); drop the "total" lines.

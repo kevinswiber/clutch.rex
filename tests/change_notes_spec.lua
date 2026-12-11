@@ -159,7 +159,12 @@ for _, mode in ipairs({ "api", "script" }) do
     local name = "bd" .. mode
     local repo = T.make_repo(name, name)
     local opts = T.options(base)
-    local config = setup(base, { { url = repo.url, name = name, opts = {}, build = "echo built >> built.txt" } }, opts, { name })
+    local config = setup(
+      base,
+      { { url = repo.url, name = name, opts = {}, build = "echo built >> built.txt" } },
+      opts,
+      { name }
+    )
     T.assert_eq(#clutch.install().failed, 0)
     local out = Util.join(Config.plugins[name].dir, "built.txt")
     check(mode, "build", config, { force = true }, function(run)

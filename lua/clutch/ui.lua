@@ -184,7 +184,9 @@ function M.show_plugin_detail(p)
     if p.needs_build then
       build_sub = "Needs build: " .. p.needs_build
     elseif p.build and p.build.commit then
-      build_sub = "Last built at " .. p.build.commit .. (p.build.adopted and " (assumed; not built by clutch.rex)" or "")
+      build_sub = "Last built at "
+        .. p.build.commit
+        .. (p.build.adopted and " (assumed; not built by clutch.rex)" or "")
     end
     items[#items + 1] = { id = "build", title = "Run Build Step", subtitle = build_sub, icon = "hammer" }
   end
@@ -430,8 +432,7 @@ function M.show_shell()
         summary_parts[#summary_parts + 1] = sh .. ":" .. hooks[1].state
       end
     end
-    local icon = (#(p.changed or {}) > 0 or #(p.pending or {}) > 0) and "exclamationmark.triangle"
-      or "checkmark.circle"
+    local icon = (#(p.changed or {}) > 0 or #(p.pending or {}) > 0) and "exclamationmark.triangle" or "checkmark.circle"
     items[#items + 1] = {
       id = "plugin:" .. p.name,
       title = p.name,
@@ -459,8 +460,18 @@ function M.show_shell()
     local p = by_name[name]
     if p then
       local detail_items = {
-        { id = "approve", title = "Approve & Enable All Hooks", subtitle = "SHA-256 pin and regenerate init.*", icon = "checkmark.shield" },
-        { id = "revoke", title = "Revoke Approval", subtitle = "Remove from shell-trust.json and init.*", icon = "xmark.circle" },
+        {
+          id = "approve",
+          title = "Approve & Enable All Hooks",
+          subtitle = "SHA-256 pin and regenerate init.*",
+          icon = "checkmark.shield",
+        },
+        {
+          id = "revoke",
+          title = "Revoke Approval",
+          subtitle = "Remove from shell-trust.json and init.*",
+          icon = "xmark.circle",
+        },
       }
       for _, sh in ipairs({ "zsh", "bash", "fish" }) do
         for _, h in ipairs(p.shells[sh] or {}) do
@@ -589,13 +600,8 @@ function M.show_home()
       lazy_count = lazy_count + 1
     end
   end
-  local summary = string.format(
-    "%d loaded · %d lazy · %d missing · %d cleanable",
-    loaded,
-    lazy_count,
-    missing,
-    #st.to_clean
-  )
+  local summary =
+    string.format("%d loaded · %d lazy · %d missing · %d cleanable", loaded, lazy_count, missing, #st.to_clean)
   if unbuilt > 0 then
     summary = summary .. string.format(" · %d need build", unbuilt)
   end
@@ -603,11 +609,26 @@ function M.show_home()
   local choice = pick("Plugins (clutch)", {
     { id = "status", title = "Installed & Configured Plugins", subtitle = summary, icon = "shippingbox" },
     { id = "job", title = "Last Background Run", subtitle = M.job_subtitle(Job.last()), icon = "clock" },
-    { id = "sync", title = "Sync", subtitle = "Install missing, clean unused, and update plugins", icon = "arrow.triangle.2.circlepath" },
+    {
+      id = "sync",
+      title = "Sync",
+      subtitle = "Install missing, clean unused, and update plugins",
+      icon = "arrow.triangle.2.circlepath",
+    },
     { id = "install", title = "Install", subtitle = "Clone missing plugins", icon = "arrow.down.circle" },
     { id = "update", title = "Update", subtitle = "Fetch and update installed plugins", icon = "arrow.up.circle" },
-    { id = "check", title = "Check for Updates", subtitle = "Fetch remotes without modifying working trees", icon = "magnifyingglass" },
-    { id = "self-update", title = "Update clutch.rex", subtitle = "Update the plugin manager itself", icon = "arrow.up.circle" },
+    {
+      id = "check",
+      title = "Check for Updates",
+      subtitle = "Fetch remotes without modifying working trees",
+      icon = "magnifyingglass",
+    },
+    {
+      id = "self-update",
+      title = "Update clutch.rex",
+      subtitle = "Update the plugin manager itself",
+      icon = "arrow.up.circle",
+    },
     { id = "clean", title = "Clean", subtitle = "Remove unused plugins from " .. st.root, icon = "trash" },
     { id = "restore", title = "Restore", subtitle = "Checkout exact commits from clutch-lock.json", icon = "lock" },
     {
@@ -616,10 +637,30 @@ function M.show_home()
       subtitle = unbuilt > 0 and (tostring(unbuilt) .. " plugin(s) need a build") or "Run build hooks that need to run",
       icon = "hammer",
     },
-    { id = "health", title = "Health Check", subtitle = "Verify git, specs, repos, and lockfile", icon = "stethoscope" },
-    { id = "verify", title = "Verify Integrity", subtitle = "Check lockfile SHAs, origins, dirty trees, and signatures", icon = "checkmark.shield" },
-    { id = "shell", title = "Shell Hooks", subtitle = "Approve, revoke, or view setup snippets for plugin shell hooks", icon = "terminal" },
-    { id = "profile", title = "Startup Profile", subtitle = "Total setup: " .. fmt_ms(st.setup_ms), icon = "stopwatch" },
+    {
+      id = "health",
+      title = "Health Check",
+      subtitle = "Verify git, specs, repos, and lockfile",
+      icon = "stethoscope",
+    },
+    {
+      id = "verify",
+      title = "Verify Integrity",
+      subtitle = "Check lockfile SHAs, origins, dirty trees, and signatures",
+      icon = "checkmark.shield",
+    },
+    {
+      id = "shell",
+      title = "Shell Hooks",
+      subtitle = "Approve, revoke, or view setup snippets for plugin shell hooks",
+      icon = "terminal",
+    },
+    {
+      id = "profile",
+      title = "Startup Profile",
+      subtitle = "Total setup: " .. fmt_ms(st.setup_ms),
+      icon = "stopwatch",
+    },
     { id = "reload", title = "Reload Rex Config", subtitle = "Run `rex config reload`", icon = "arrow.clockwise" },
   }, "Choose a plugin action")
 

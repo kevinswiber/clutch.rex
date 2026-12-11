@@ -151,7 +151,15 @@ else
     end
     local function action(name, timeout)
       local res = Process.exec(
-        cmd({ "--autostart=false", "--timeout", tostring(timeout) .. "s", "api", "call", "client.action", ('{"action":"%s"}'):format(name) }),
+        cmd({
+          "--autostart=false",
+          "--timeout",
+          tostring(timeout) .. "s",
+          "api",
+          "call",
+          "client.action",
+          ('{"action":"%s"}'):format(name),
+        }),
         { timeout = timeout + 10 }
       )
       local text = res and (res.stdout .. res.stderr) or ""
@@ -160,8 +168,15 @@ else
     end
 
     local server = cmd({
-      "server", "run", "--listen", "unix://" .. sock, "--state-dir", Util.join(base, "rexstate"),
-      "--restore=false", "--config", config,
+      "server",
+      "run",
+      "--listen",
+      "unix://" .. sock,
+      "--state-dir",
+      Util.join(base, "rexstate"),
+      "--restore=false",
+      "--config",
+      config,
     })
     assert_true(Process.start(server, { detach = true }), "start scratch server")
     local up = false

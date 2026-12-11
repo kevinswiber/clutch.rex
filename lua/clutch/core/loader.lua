@@ -166,7 +166,13 @@ local function check_strict_lockfile_uncached(plugin)
   end
   if head ~= locked.commit then
     return false,
-      "strict_lockfile: plugin `" .. plugin.name .. "` HEAD (" .. head:sub(1, 7) .. ") does not match lockfile (" .. locked.commit:sub(1, 7) .. ")"
+      "strict_lockfile: plugin `"
+        .. plugin.name
+        .. "` HEAD ("
+        .. head:sub(1, 7)
+        .. ") does not match lockfile ("
+        .. locked.commit:sub(1, 7)
+        .. ")"
   end
   -- `git status` failing says nothing about the working tree: refuse rather than call it clean.
   local tracked = Git.exec({ "status", "--porcelain", "--untracked-files=no" }, { cwd = plugin.dir, timeout = 5 })
@@ -301,7 +307,10 @@ local function check_module_read(plugin, file)
   end
   local entry = tree[rel]
   if not entry then
-    return reject(plugin, "strict_lockfile: " .. rel .. " in plugin `" .. plugin.name .. "` is not in the locked commit")
+    return reject(
+      plugin,
+      "strict_lockfile: " .. rel .. " in plugin `" .. plugin.name .. "` is not in the locked commit"
+    )
   end
   if entry.mode ~= "100644" and entry.mode ~= "100755" then
     return reject(
@@ -317,7 +326,10 @@ local function check_module_read(plugin, file)
     return reject(plugin, "strict_lockfile: could not check " .. rel .. " in plugin `" .. plugin.name .. "`")
   end
   if blob.stdout ~= bytes then
-    return reject(plugin, "strict_lockfile: " .. rel .. " in plugin `" .. plugin.name .. "` differs from the locked commit")
+    return reject(
+      plugin,
+      "strict_lockfile: " .. rel .. " in plugin `" .. plugin.name .. "` differs from the locked commit"
+    )
   end
   return true, nil, bytes
 end
@@ -761,8 +773,7 @@ function M.hold_back_unbuilt()
   local Builds = require("clutch.manage.builds")
   local held = Builds.hold_back()
   for _, plugin in ipairs(held) do
-    local fix = plugin._.needs_build
-        and ("Run Plugins: Sync or Plugins: Build, or `%s`"):format(Builds.build_command())
+    local fix = plugin._.needs_build and ("Run Plugins: Sync or Plugins: Build, or `%s`"):format(Builds.build_command())
       or "Run Plugins: Update or Plugins: Restore to finish setting them up"
     Util.log("warn", ("Not loading `%s`: %s. %s."):format(plugin.name, plugin._.held_back, fix))
   end

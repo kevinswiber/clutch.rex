@@ -249,8 +249,9 @@ local function run_build(plugin, commit)
   end
   if not sok then
     -- The pending record stays, so the plugin is held back: report that, not a success.
-    return false, ok and ("The build succeeded, but " .. serr:sub(1, 1):lower() .. serr:sub(2))
-      or (tostring(err) .. " (and " .. serr:sub(1, 1):lower() .. serr:sub(2) .. ")")
+    return false,
+      ok and ("The build succeeded, but " .. serr:sub(1, 1):lower() .. serr:sub(2))
+        or (tostring(err) .. " (and " .. serr:sub(1, 1):lower() .. serr:sub(2) .. ")")
   end
   return ok, err
 end
@@ -271,10 +272,8 @@ local function stage(plugin)
   for k, v in pairs(plugin) do
     staged[k] = v
   end
-  staged.dir = Util.join(
-    Config.options.root,
-    (".staging-%s-%d-%d"):format(plugin.name, os.time(), math.random(100000, 999999))
-  )
+  staged.dir =
+    Util.join(Config.options.root, (".staging-%s-%d-%d"):format(plugin.name, os.time(), math.random(100000, 999999)))
   return staged
 end
 
@@ -288,10 +287,7 @@ local function sweep_staging()
     if entry.type == "directory" and entry.name:sub(1, 9) == ".staging-" then
       Oplock.ensure()
       Fs.rm_rf(entry.path)
-    elseif
-      entry.type == "directory"
-      and (entry.name == ".lock" or entry.name:sub(1, 6) == ".lock-")
-    then
+    elseif entry.type == "directory" and (entry.name == ".lock" or entry.name:sub(1, 6) == ".lock-") then
       -- The directory lock of earlier versions (`.lock`) and what its takeovers left behind
       -- (`.lock-new-*`, `.lock-dead-*`, `.lock-stale-*`). The lock is `.oplock` now.
       Oplock.ensure()
@@ -371,10 +367,7 @@ local function install_unlocked(opts)
   sweep_staging()
 
   local use_lock = opts.restore == true
-    or (
-      (opts.locked ~= false)
-      and (not Config.options.security or Config.options.security.lockfile_install ~= false)
-    )
+    or ((opts.locked ~= false) and (not Config.options.security or Config.options.security.lockfile_install ~= false))
   local lock = use_lock and Lock.load() or {}
 
   local summary = { installed = {}, skipped = {}, failed = {}, built = {} }
@@ -453,7 +446,8 @@ local function install_unlocked(opts)
         if not sha then
           ok_ref, ref_err = false, "Locked commit not found in repo: " .. locked_entry.commit
           if locked_entry.url and plugin.url and locked_entry.url ~= plugin.url then
-            ref_err = ref_err .. (" (the lockfile has it from %s, the spec says %s)"):format(locked_entry.url, plugin.url)
+            ref_err = ref_err
+              .. (" (the lockfile has it from %s, the spec says %s)"):format(locked_entry.url, plugin.url)
           end
         else
           ok_ref, ref_err = Git.checkout(staged, { kind = "commit", ref = sha, commit = sha }, { fresh = true })
@@ -1199,7 +1193,8 @@ local function restore_plugin(plugin, entry, summary, force)
     end
     return
   end
-  local cok, cerr, moved, changed, mark_only = checkout_in_place(plugin, { kind = "commit", ref = sha, commit = sha }, force)
+  local cok, cerr, moved, changed, mark_only =
+    checkout_in_place(plugin, { kind = "commit", ref = sha, commit = sha }, force)
   if cok or moved then
     note_change(plugin.name, plugin.dir, "restored", not cok)
   end
@@ -1761,16 +1756,20 @@ function M.verify(opts)
         if info.dirty then
           plugin_issues[#plugin_issues + 1] = "working tree has uncommitted modifications"
         end
-        local locked = lock[plugin.name]
-        if not locked or not Git.is_full_sha(locked.commit) then
+        local pin = lock[plugin.name]
+        if not pin or not Git.is_full_sha(pin.commit) then
           plugin_issues[#plugin_issues + 1] = "missing or invalid full commit SHA in clutch-lock.json"
-        elseif locked.url and plugin.url and locked.url ~= plugin.url then
-          plugin_issues[#plugin_issues + 1] = "lockfile URL (" .. locked.url .. ") differs from spec URL (" .. plugin.url .. ")"
-        elseif info.commit ~= locked.commit then
+        elseif pin.url and plugin.url and pin.url ~= plugin.url then
+          plugin_issues[#plugin_issues + 1] = "lockfile URL ("
+            .. pin.url
+            .. ") differs from spec URL ("
+            .. plugin.url
+            .. ")"
+        elseif info.commit ~= pin.commit then
           plugin_issues[#plugin_issues + 1] = "HEAD ("
             .. tostring(info.short_commit or info.commit)
             .. ") does not match lockfile ("
-            .. locked.commit:sub(1, 7)
+            .. pin.commit:sub(1, 7)
             .. ")"
         end
         if should_verify_signature(plugin) then
@@ -1882,18 +1881,18 @@ function M.health()
           "origin (" .. origin .. ") differs from spec url (" .. plugin.url .. "); run clutch_update to sync"
         )
       end
-      local locked = lock[plugin.name]
+      local pin = lock[plugin.name]
       local locked_ok, locked_err = true, nil
-      if locked then
-        locked_ok, locked_err = Lock.check_entry(plugin.name, locked)
+      if pin then
+        locked_ok, locked_err = Lock.check_entry(plugin.name, pin)
       end
       if not locked_ok then
         record("warn", plugin.name, locked_err)
-      elseif locked and info and info.commit and locked.commit ~= info.commit then
+      elseif pin and info and info.commit and pin.commit ~= info.commit then
         record(
           "info",
           plugin.name,
-          "HEAD (" .. info.short_commit .. ") differs from lockfile (" .. locked.commit:sub(1, 7) .. ")"
+          "HEAD (" .. info.short_commit .. ") differs from lockfile (" .. pin.commit:sub(1, 7) .. ")"
         )
       end
       local needs_build, rec = Builds.needs_build(plugin, info and info.commit or nil)
@@ -1922,18 +1921,18 @@ function M.health()
       if me.url and origin and origin ~= me.url then
         record("info", me.name, "origin (" .. origin .. ") differs from " .. me.url .. "; the next update switches it")
       end
-      local locked = lock[me.name]
+      local pin = lock[me.name]
       local locked_ok, locked_err = true, nil
-      if locked then
-        locked_ok, locked_err = Lock.check_entry(me.name, locked)
+      if pin then
+        locked_ok, locked_err = Lock.check_entry(me.name, pin)
       end
       if not locked_ok then
         record("warn", me.name, locked_err)
-      elseif locked and info and info.commit and locked.commit ~= info.commit then
+      elseif pin and info and info.commit and pin.commit ~= info.commit then
         record(
           "info",
           me.name,
-          "HEAD (" .. info.short_commit .. ") differs from lockfile (" .. locked.commit:sub(1, 7) .. ")"
+          "HEAD (" .. info.short_commit .. ") differs from lockfile (" .. pin.commit:sub(1, 7) .. ")"
         )
       end
     end
@@ -2017,9 +2016,7 @@ function M.reload_config(opts)
     if not chk or not chk.ok then
       return {
         reloaded = false,
-        error = cerr
-          or (chk and Util.trim(chk.stderr ~= "" and chk.stderr or chk.stdout))
-          or "rex config check failed",
+        error = cerr or (chk and Util.trim(chk.stderr ~= "" and chk.stderr or chk.stdout)) or "rex config check failed",
       }
     end
   end
@@ -2039,17 +2036,14 @@ function M.reload_config(opts)
   end
 
   local delay = opts.delay or 0.15
-  local handle, err = Process.start(
-    {
-      "/bin/sh",
-      "-c",
-      'sleep "$1"; exec "$2" --autostart=false config reload',
-      "sh",
-      tostring(delay),
-      cli,
-    },
-    { detach = true, stdout = false, stderr = false }
-  )
+  local handle, err = Process.start({
+    "/bin/sh",
+    "-c",
+    'sleep "$1"; exec "$2" --autostart=false config reload',
+    "sh",
+    tostring(delay),
+    cli,
+  }, { detach = true, stdout = false, stderr = false })
   if not handle then
     return { reloaded = false, error = err or "Failed to schedule rex config reload" }
   end

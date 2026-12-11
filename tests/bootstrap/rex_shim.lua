@@ -66,8 +66,16 @@ local function exec(argv, opts)
     cmd[i] = shell_quote(argv[i])
   end
   local err_file, code_file = os.tmpname(), os.tmpname()
-  local full = "{ " .. table.concat(prefix, " ") .. " " .. table.concat(envs, " ") .. " " .. table.concat(cmd, " ")
-    .. "; } </dev/null 2>" .. shell_quote(err_file) .. "; printf '%s' $? >" .. shell_quote(code_file)
+  local full = "{ "
+    .. table.concat(prefix, " ")
+    .. " "
+    .. table.concat(envs, " ")
+    .. " "
+    .. table.concat(cmd, " ")
+    .. "; } </dev/null 2>"
+    .. shell_quote(err_file)
+    .. "; printf '%s' $? >"
+    .. shell_quote(code_file)
   local h = io.popen(full, "r")
   if not h then
     os.remove(err_file)
@@ -95,10 +103,15 @@ local function start(argv, opts)
     end
     return {
       pid = 0,
-      wait = function() return res, nil end,
-      running = function() return false end,
+      wait = function()
+        return res, nil
+      end,
+      running = function()
+        return false
+      end,
       kill = function() end,
-    }, nil
+    },
+      nil
   end
   local bg = { "/bin/sh", "-c", '"$@" </dev/null >/dev/null 2>&1 &', "sh" }
   for i = 1, #argv do
@@ -108,14 +121,22 @@ local function start(argv, opts)
   if not res or not res.ok then
     return nil, err or "rex_shim: failed to start " .. tostring(argv[1])
   end
-  return { pid = 0, running = function() return false end, kill = function() end }, nil
+  return {
+    pid = 0,
+    running = function()
+      return false
+    end,
+    kill = function() end,
+  }, nil
 end
 
-rex = { exec = setmetatable({ start = start }, { -- luacheck: ignore 111
-  __call = function(_, argv, opts)
-    return exec(argv, opts)
-  end,
-}) }
+rex = {
+  exec = setmetatable({ start = start }, { -- luacheck: ignore 111
+    __call = function(_, argv, opts)
+      return exec(argv, opts)
+    end,
+  }),
+}
 
 -- Rex puts the config directory first on package.path.
 local config_dir = init:match("^(.*)/[^/]+$") or "."

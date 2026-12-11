@@ -69,5 +69,6 @@ A new test file goes in the `rex do` group unless it tests config-load behavior;
 ## Conventions
 
 - Commits and PR titles use Conventional Commits without a scope: `feat: ...`, `fix: ...`, `chore: ...`.
+- Lua is formatted with StyLua and linted with Luacheck (`stylua.toml`, `.luacheckrc`). Run `stylua .` and `luacheck .` before committing; CI fails on a formatting difference or a warning. Silence a warning inline (`-- luacheck: ignore NNN`) only where the code is right as written, and say why in a comment.
 - Keep docs in step with code: user-visible behavior goes in the README, plugin-author behavior in `docs/writing-plugins.md`.
 - Record design decisions and the limitations they accept in [docs/decisions.md](docs/decisions.md). A change that makes such a decision adds an entry; one that reverses it or hits its "Revisit if" trigger updates the existing entry.

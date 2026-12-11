@@ -336,9 +336,11 @@ local function json_escape(str)
     ["\r"] = "\\r",
     ["\t"] = "\\t",
   }
-  return '"' .. str:gsub('[%z\1-\31\\"]', function(c)
-    return map[c] or string.format("\\u%04x", c:byte())
-  end) .. '"'
+  return '"'
+    .. str:gsub('[%z\1-\31\\"]', function(c)
+      return map[c] or string.format("\\u%04x", c:byte())
+    end)
+    .. '"'
 end
 
 --- The value JSON `null` stands for while a call with `opts.null` runs (see `M.json_decode`).

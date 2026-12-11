@@ -29,7 +29,11 @@ function M.new(label)
   function T.assert_eq(actual, expected, msg)
     if actual ~= expected then
       error(
-        (msg or "Assertion failed") .. "\n  expected: " .. Util.inspect(expected) .. "\n  actual:   " .. Util.inspect(actual),
+        (msg or "Assertion failed")
+          .. "\n  expected: "
+          .. Util.inspect(expected)
+          .. "\n  actual:   "
+          .. Util.inspect(actual),
         2
       )
     end
@@ -98,7 +102,14 @@ function M.new(label)
     Process.exec = function(argv, opts)
       if type(argv) == "table" then
         for _, a in ipairs(argv) do
-          if a == "status" or a == "ls-files" or a == "log" or a == "rev-parse" or a == "ls-tree" or a == "cat-file" then
+          if
+            a == "status"
+            or a == "ls-files"
+            or a == "log"
+            or a == "rev-parse"
+            or a == "ls-tree"
+            or a == "cat-file"
+          then
             calls[#calls + 1] = a
             break
           end

@@ -91,14 +91,19 @@ T.test("a nested start tells the child the directory its id was reserved in (rev
   local pinned_dir = Util.join(T.tmp, "nested", "pinned-state")
   local argv
   Job.pin(pinned_dir)
-  local ok, err = pcall(with_start, function(a)
-    argv = a
-    return { pid = 1 }, nil
-  end, "/fake/rex", function()
-    local res = Job.start("check")
-    assert_true(res.started, Util.inspect(res))
-    assert_true(Fs.is_dir(Util.join(pinned_dir, "jobs", "runs", res.id)), "reserved in the pinned directory")
-  end)
+  local ok, err = pcall(
+    with_start,
+    function(a)
+      argv = a
+      return { pid = 1 }, nil
+    end,
+    "/fake/rex",
+    function()
+      local res = Job.start("check")
+      assert_true(res.started, Util.inspect(res))
+      assert_true(Fs.is_dir(Util.join(pinned_dir, "jobs", "runs", res.id)), "reserved in the pinned directory")
+    end
+  )
   Job.pin(nil)
   assert_true(ok, tostring(err))
   local seen
@@ -170,7 +175,10 @@ end)
 T.test("a run recorded by an earlier version is still read", function()
   setup("legacy")
   Fs.mkdir_p(Job.runs_dir())
-  Fs.write_file(Util.join(Job.runs_dir(), "100-1.json"), Util.json_encode({ id = "100-1", cmd = "sync", state = "finished", ok = true }))
+  Fs.write_file(
+    Util.join(Job.runs_dir(), "100-1.json"),
+    Util.json_encode({ id = "100-1", cmd = "sync", state = "finished", ok = true })
+  )
   Job.publish("100-1")
   assert_eq(Job.last().cmd, "sync")
 end)

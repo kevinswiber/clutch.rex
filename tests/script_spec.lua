@@ -29,7 +29,11 @@ local passed, failed, skipped = 0, 0, 0
 local function assert_eq(actual, expected, msg)
   if actual ~= expected then
     error(
-      (msg or "Assertion failed") .. "\n  expected: " .. Util.inspect(expected) .. "\n  actual:   " .. Util.inspect(actual),
+      (msg or "Assertion failed")
+        .. "\n  expected: "
+        .. Util.inspect(expected)
+        .. "\n  actual:   "
+        .. Util.inspect(actual),
       2
     )
   end
@@ -160,7 +164,10 @@ test("script: install from the config's spec, reload, status file, then nothing 
   local url = make_plugin(Util.join(base, "src", "alpha.rex"), "alpha")
   local config, paths = make_config(
     base,
-    ("{ { url = %q, name = %q, opts = { v = 1 }, build = function() _G.__alpha_built = true end } }"):format(url, "alpha.rex"),
+    ("{ { url = %q, name = %q, opts = { v = 1 }, build = function() _G.__alpha_built = true end } }"):format(
+      url,
+      "alpha.rex"
+    ),
     -- Handlers and timers must not keep a script alive; the script stubs these out.
     "if type(rex) == 'table' and rex.on then rex.on('x', function() end) end"
   )
@@ -211,7 +218,10 @@ test("script: failures exit 1 and reload=false skips the reload", function()
   local good = make_plugin(Util.join(base, "src", "good.rex"), "good")
   local config = make_config(
     base,
-    ("{ { url = %q, name = 'good.rex' }, { url = %q, name = 'gone.rex' } }"):format(good, "file://" .. base .. "/src/gone.rex")
+    ("{ { url = %q, name = 'good.rex' }, { url = %q, name = 'gone.rex' } }"):format(
+      good,
+      "file://" .. base .. "/src/gone.rex"
+    )
   )
   local reloads = 0
   local out, put = collector()
@@ -228,16 +238,31 @@ test("script: failures exit 1 and reload=false skips the reload", function()
   assert_true(text:find("FAILED     gone.rex", 1, true), text)
   assert_true(text:find("reload=false", 1, true), text)
   -- The failed plugin is remembered so install.missing doesn't retry it on the next reload.
-  assert_eq(Util.trim(Fs.read_file(Util.join(base, "state", "jobs", "install-missing")) or ""):match("\n(.*)$"), "gone.rex")
+  assert_eq(
+    Util.trim(Fs.read_file(Util.join(base, "state", "jobs", "install-missing")) or ""):match("\n(.*)$"),
+    "gone.rex"
+  )
 end)
 
 test("job: argv for background runs", function()
   Config.config_file = "/cfg/init.lua"
   local argv = Job.script_argv("/bin/rex", "sync", { plugin = "a", force = true, reload = false }, "unix:///s.sock")
-  assert_eq(table.concat(argv, " "), table.concat({
-    "/bin/rex", "--autostart=false", "--server", "unix:///s.sock", "do", Job.script_path(),
-    "cmd=sync", "config=/cfg/init.lua", "force=true", "plugin=a", "reload=false",
-  }, " "))
+  assert_eq(
+    table.concat(argv, " "),
+    table.concat({
+      "/bin/rex",
+      "--autostart=false",
+      "--server",
+      "unix:///s.sock",
+      "do",
+      Job.script_path(),
+      "cmd=sync",
+      "config=/cfg/init.lua",
+      "force=true",
+      "plugin=a",
+      "reload=false",
+    }, " ")
+  )
   assert_true(Job.script_path():find("/bin/clutch.lua$"), Job.script_path())
   assert_true(Fs.is_file(Job.script_path()), "bin/clutch.lua exists at " .. Job.script_path())
 end)
@@ -300,7 +325,10 @@ test("install.missing: starts one background install, never waits, guards agains
 
     -- Off by default.
     Fs.write_file(Util.join(opts.state_dir, "jobs", "install-missing"), "0\nold\n")
-    clutch.setup({ { url = url_a, name = "a.rex" } }, { root = opts.root, lockfile = opts.lockfile, state_dir = opts.state_dir })
+    clutch.setup(
+      { { url = url_a, name = "a.rex" } },
+      { root = opts.root, lockfile = opts.lockfile, state_dir = opts.state_dir }
+    )
     assert_eq(#started, 2, "install.missing defaults to false")
   end)
   Process._backend, Process.find_rex_cli = saved_backend, saved_find
@@ -323,7 +351,9 @@ local function which(name)
   return p ~= "" and p or nil
 end
 
-local rex_bin = type(rex) ~= "table" and getenv("CLUTCH_TEST_NO_SERVER") ~= "1" and (getenv("CLUTCH_TEST_REX") or which("rex"))
+local rex_bin = type(rex) ~= "table"
+    and getenv("CLUTCH_TEST_NO_SERVER") ~= "1"
+    and (getenv("CLUTCH_TEST_REX") or which("rex"))
   or nil
 if type(rex) == "table" then
   skip("rex do bin/clutch.lua", "runs only under a standalone interpreter")
@@ -342,7 +372,8 @@ else
     )
     local sock = Util.join(base, "rex.sock")
     local env = {
-      "/usr/bin/env", "-i",
+      "/usr/bin/env",
+      "-i",
       "PATH=" .. (os.getenv("PATH") or "/usr/bin:/bin"),
       "HOME=" .. Util.join(base, "home"),
       "XDG_CONFIG_HOME=" .. Util.join(base, "xdg", "config"),
@@ -366,8 +397,15 @@ else
     end
 
     local server = cmd({
-      "server", "run", "--listen", "unix://" .. sock, "--state-dir", Util.join(base, "rexstate"),
-      "--restore=false", "--config", config,
+      "server",
+      "run",
+      "--listen",
+      "unix://" .. sock,
+      "--state-dir",
+      Util.join(base, "rexstate"),
+      "--restore=false",
+      "--config",
+      config,
     })
     assert_true(Process.start(server, { detach = true }), "start scratch server")
     local up = false
@@ -393,7 +431,10 @@ else
       assert_true(Fs.is_dir(Util.join(paths.root, "srv.rex")), "installed")
 
       -- A failing command exits nonzero through rex.stop.
-      res = Process.exec(cmd({ "--autostart=false", "do", Util.join(root_dir, "bin", "clutch.lua"), "cmd=nope" }), { timeout = 60 })
+      res = Process.exec(
+        cmd({ "--autostart=false", "do", Util.join(root_dir, "bin", "clutch.lua"), "cmd=nope" }),
+        { timeout = 60 }
+      )
       assert_eq(res.code, 2, res.stdout .. res.stderr)
     end)
     Process.exec(cmd({ "--autostart=false", "api", "call", "server.stop" }), { timeout = 10 })

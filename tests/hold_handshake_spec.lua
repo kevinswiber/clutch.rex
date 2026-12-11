@@ -101,7 +101,12 @@ i=0
 while [ ! -e "$3.done" ] && [ "$i" -lt "$4" ]; do sleep 0.1; i=$((i + 1)); done
 if [ -e "$3.done" ]; then wait "$p"; else kill -KILL "$p" 2>/dev/null; echo hung; fi
 ]],
-    "sh", interpreter(), script, out, tostring(bound * 10), tmpdir or "",
+    "sh",
+    interpreter(),
+    script,
+    out,
+    tostring(bound * 10),
+    tmpdir or "",
   }, { timeout = bound + 5 })
   local printed = Fs.read_file(out) or ""
   if res and res.stdout:find("hung", 1, true) then
@@ -114,15 +119,19 @@ test_plain("a reader 250 ms late still gets `busy` for a held lock (review 6)", 
   local lock = lock_setup("late_busy")
   local root = Util.dirname(lock)
   assert_true(Oplock.acquire())
-  local printed, err = run_late_reader("late_busy_child", table.concat({
-    "local Config = require('clutch.core.config')",
-    ("Config.options.root = %q"):format(root),
-    "local Oplock = require('clutch.manage.oplock')",
-    "Process._before_hold_read = function() delay(0.25) end",
-    "local t0 = os.time()",
-    "local ok, err = Oplock.acquire()",
-    "print(tostring(ok) .. ' ' .. tostring(err) .. ' after ' .. (os.time() - t0))",
-  }, "\n"), 20)
+  local printed, err = run_late_reader(
+    "late_busy_child",
+    table.concat({
+      "local Config = require('clutch.core.config')",
+      ("Config.options.root = %q"):format(root),
+      "local Oplock = require('clutch.manage.oplock')",
+      "Process._before_hold_read = function() delay(0.25) end",
+      "local t0 = os.time()",
+      "local ok, err = Oplock.acquire()",
+      "print(tostring(ok) .. ' ' .. tostring(err) .. ' after ' .. (os.time() - t0))",
+    }, "\n"),
+    20
+  )
   Oplock.release()
   assert_true(printed, err)
   assert_true(printed:find("Another clutch.rex operation", 1, true), printed)
@@ -135,23 +144,31 @@ test_plain("a reader late past the deadline returns the answer, or `timeout`, ne
   local tmpdir = Util.join(base, "tmp dir")
   Fs.mkdir_p(tmpdir)
   local pidfile = Util.join(base, "silent.pid")
-  local printed, err = run_late_reader("late_deadline_child", table.concat({
-    "Process._before_hold_read = function() delay(2.5) end",
-    "local line, holder, why = Process.hold({ '/bin/sh', '-c', 'echo busy; exit 75' }, 1)",
-    "print('busy: ' .. tostring(line) .. ' ' .. tostring(holder) .. ' ' .. tostring(why))",
-    "line, holder, why = Process.hold({ '/bin/sh', '-c', 'echo $$ >\"$1\"; exec sleep 30', 'sh', "
-      .. ("%q"):format(pidfile)
-      .. " }, 1)",
-    "print('silent: ' .. tostring(line) .. ' ' .. tostring(holder) .. ' ' .. tostring(why))",
-  }, "\n"), 15, tmpdir)
+  local printed, err = run_late_reader(
+    "late_deadline_child",
+    table.concat({
+      "Process._before_hold_read = function() delay(2.5) end",
+      "local line, holder, why = Process.hold({ '/bin/sh', '-c', 'echo busy; exit 75' }, 1)",
+      "print('busy: ' .. tostring(line) .. ' ' .. tostring(holder) .. ' ' .. tostring(why))",
+      "line, holder, why = Process.hold({ '/bin/sh', '-c', 'echo $$ >\"$1\"; exec sleep 30', 'sh', " .. ("%q"):format(
+        pidfile
+      ) .. " }, 1)",
+      "print('silent: ' .. tostring(line) .. ' ' .. tostring(holder) .. ' ' .. tostring(why))",
+    }, "\n"),
+    15,
+    tmpdir
+  )
   assert_true(printed, err)
   assert_true(printed:find("busy: busy nil nil", 1, true), "the real answer, however late: " .. printed)
   assert_true(printed:find("silent: nil nil Timed out", 1, true), "a helper that never answers times out: " .. printed)
   local pid = Util.trim(Fs.read_file(pidfile) or "")
   assert_true(pid:match("^%d+$"), "the silent helper started")
-  assert_true(eventually(3, function()
-    return not alive(pid)
-  end), "and was stopped")
+  assert_true(
+    eventually(3, function()
+      return not alive(pid)
+    end),
+    "and was stopped"
+  )
   local left = Process.exec({ "/bin/sh", "-c", 'ls -A "$1"', "sh", tmpdir }, { timeout = 5 })
   assert_eq(Util.trim(left.stdout), "", "no FIFO directory left")
 end)
@@ -162,22 +179,38 @@ test_plain("an owner that exits before it reads leaves no helper or FIFO directo
   Fs.mkdir_p(tmpdir)
   local pidfile = Util.join(base, "helper.pid")
   local donefile = Util.join(T.tmp, "exit_child", "child.out.done")
-  local printed, err = run_late_reader("exit_child", table.concat({
-    ("Process._before_hold_read = function() local d = io.open(%q, 'w'); d:close(); os.exit(0) end"):format(donefile),
-    "Process.hold({ '/bin/sh', '-c', 'echo $$ >\"$1\"; echo ok; exec cat', 'sh', " .. ("%q"):format(pidfile) .. " }, 1)",
-  }, "\n"), 15, tmpdir)
+  local printed, err = run_late_reader(
+    "exit_child",
+    table.concat({
+      ("Process._before_hold_read = function() local d = io.open(%q, 'w'); d:close(); os.exit(0) end"):format(donefile),
+      "Process.hold({ '/bin/sh', '-c', 'echo $$ >\"$1\"; echo ok; exec cat', 'sh', "
+        .. ("%q"):format(pidfile)
+        .. " }, 1)",
+    }, "\n"),
+    15,
+    tmpdir
+  )
   assert_true(printed, err)
-  assert_true(eventually(5, function()
-    return Util.trim(Fs.read_file(pidfile) or ""):match("^%d+$") ~= nil
-  end), "the helper started")
+  assert_true(
+    eventually(5, function()
+      return Util.trim(Fs.read_file(pidfile) or ""):match("^%d+$") ~= nil
+    end),
+    "the helper started"
+  )
   local pid = Util.trim(Fs.read_file(pidfile) or "")
-  assert_true(eventually(5, function()
-    return not alive(pid)
-  end), "the helper stopped once its owner was gone")
-  assert_true(eventually(5, function()
-    local left = Process.exec({ "/bin/sh", "-c", 'ls -A "$1"', "sh", tmpdir }, { timeout = 5 })
-    return Util.trim(left.stdout) == ""
-  end), "no FIFO directory left")
+  assert_true(
+    eventually(5, function()
+      return not alive(pid)
+    end),
+    "the helper stopped once its owner was gone"
+  )
+  assert_true(
+    eventually(5, function()
+      local left = Process.exec({ "/bin/sh", "-c", 'ls -A "$1"', "sh", tmpdir }, { timeout = 5 })
+      return Util.trim(left.stdout) == ""
+    end),
+    "no FIFO directory left"
+  )
 end)
 
 test_plain("the timeout arrives even when the FIFO directory turns read-only (review 7)", function()
@@ -185,23 +218,28 @@ test_plain("the timeout arrives even when the FIFO directory turns read-only (re
   local tmpdir = Util.join(base, "tmp dir")
   Fs.mkdir_p(tmpdir)
   local pidfile = Util.join(base, "silent.pid")
-  local printed, err = run_late_reader("readonly_child", table.concat({
-    -- Once the wrapper has made its FIFOs, take write permission away from the directory.
-    "Process._before_hold_read = function()",
-    "  for _ = 1, 50 do",
-    "    local res = Process.exec({ '/bin/sh', '-c',",
-    "      'for d in \"$TMPDIR\"/clutch-hold.*; do [ -p \"$d/out\" ] && chmod a-w \"$d\" && exit 0; done; exit 1' })",
-    "    if res and res.ok then return end",
-    "    delay(0.1)",
-    "  end",
-    "  error('the wrapper never made its FIFOs')",
-    "end",
-    "local t0 = os.time()",
-    "local line, holder, why = Process.hold({ '/bin/sh', '-c', 'echo $$ >\"$1\"; exec sleep 30', 'sh', "
-      .. ("%q"):format(pidfile)
-      .. " }, 1)",
-    "print('silent: ' .. tostring(line) .. ' ' .. tostring(holder) .. ' ' .. tostring(why) .. ' after ' .. (os.time() - t0))",
-  }, "\n"), 10, tmpdir)
+  local printed, err = run_late_reader(
+    "readonly_child",
+    table.concat({
+      -- Once the wrapper has made its FIFOs, take write permission away from the directory.
+      "Process._before_hold_read = function()",
+      "  for _ = 1, 50 do",
+      "    local res = Process.exec({ '/bin/sh', '-c',",
+      '      \'for d in "$TMPDIR"/clutch-hold.*; do [ -p "$d/out" ] && chmod a-w "$d" && exit 0; done; exit 1\' })',
+      "    if res and res.ok then return end",
+      "    delay(0.1)",
+      "  end",
+      "  error('the wrapper never made its FIFOs')",
+      "end",
+      "local t0 = os.time()",
+      "local line, holder, why = Process.hold({ '/bin/sh', '-c', 'echo $$ >\"$1\"; exec sleep 30', 'sh', "
+        .. ("%q"):format(pidfile)
+        .. " }, 1)",
+      "print('silent: ' .. tostring(line) .. ' ' .. tostring(holder) .. ' ' .. tostring(why) .. ' after ' .. (os.time() - t0))",
+    }, "\n"),
+    10,
+    tmpdir
+  )
   -- Give the directory back its write permission so it can be cleaned up.
   Process.exec({ "/bin/sh", "-c", 'chmod -R u+w "$1"; rm -rf "$1"/clutch-hold.*', "sh", tmpdir }, { timeout = 5 })
   assert_true(printed, err)
@@ -210,9 +248,12 @@ test_plain("the timeout arrives even when the FIFO directory turns read-only (re
   assert_true(took and took <= 3, "within the deadline and a margin: " .. printed)
   local pid = Util.trim(Fs.read_file(pidfile) or "")
   assert_true(pid:match("^%d+$"), "the silent helper started")
-  assert_true(eventually(3, function()
-    return not alive(pid)
-  end), "and was stopped")
+  assert_true(
+    eventually(3, function()
+      return not alive(pid)
+    end),
+    "and was stopped"
+  )
 end)
 
 T.finish()

@@ -16,7 +16,8 @@ local F = require("helpers.force").new(T)
 
 T.test("a late filter failure holds back even a startup file ignored at HEAD", function()
   local name = "ignored"
-  local repo, dir = F.installed(name, { [".gitignore"] = "plugin/*.lua\n", [".gitattributes"] = "zz.bin filter=late\n" })
+  local repo, dir =
+    F.installed(name, { [".gitignore"] = "plugin/*.lua\n", [".gitattributes"] = "zz.bin filter=late\n" })
   local before = Git.head_commit(dir)
   local startup = "plugin/early.lua"
   Fs.write_file(Util.join(repo.work, startup), "_G.early_checkout_module = true\n")
@@ -45,7 +46,7 @@ T.test("a late filter failure holds back even a startup file ignored at HEAD", f
 end)
 
 T.test("the target must be recorded before checkout can write files", function()
-  local repo, dir, file = F.installed("record")
+  local repo, _, file = F.installed("record")
   local before = Fs.read_file(file)
   repo.commit("lua/record/init.lua", "return {}\n")
   local result
@@ -86,10 +87,14 @@ T.test("unwinding a failed checkout cannot put back a successor's cleared mark",
   end, function()
     F.patched(Oplock, "ensure", function(ensure)
       return function()
-        if lost then error(Oplock.LOST, 0) end
+        if lost then
+          error(Oplock.LOST, 0)
+        end
         return ensure()
       end
-    end, function() pcall(clutch.update) end)
+    end, function()
+      pcall(clutch.update)
+    end)
   end)
   T.assert_true(lost)
   T.assert_true(not Fs.present(mark), "the successor's checkout stays usable")

@@ -33,7 +33,10 @@
 --   CLUTCH_TEST_REX / CLUTCH_TEST_LUA override the rex binary / Lua interpreter used.
 
 if type(rex) == "table" then
-  error("tests/bootstrap_spec.lua runs under a standalone Lua interpreter, not inside Rex: luajit tests/bootstrap_spec.lua", 0)
+  error(
+    "tests/bootstrap_spec.lua runs under a standalone Lua interpreter, not inside Rex: luajit tests/bootstrap_spec.lua",
+    0
+  )
 end
 
 local script_path = debug.getinfo(1, "S").source:gsub("^@", "")
@@ -54,7 +57,7 @@ if root_dir:sub(1, 1) ~= "/" then
   root_dir = root_dir:gsub("/$", "")
 end
 
-local README_URL ="https://github.com/kevinswiber/clutch.rex.git"
+local README_URL = "https://github.com/kevinswiber/clutch.rex.git"
 local PLUGIN_NAME = "hello-fixture.rex"
 
 local passed, failed, skipped = 0, 0, 0
@@ -62,7 +65,11 @@ local passed, failed, skipped = 0, 0, 0
 local function assert_eq(actual, expected, msg)
   if actual ~= expected then
     error(
-      (msg or "Assertion failed") .. "\n  expected: " .. Util.inspect(expected) .. "\n  actual:   " .. Util.inspect(actual),
+      (msg or "Assertion failed")
+        .. "\n  expected: "
+        .. Util.inspect(expected)
+        .. "\n  actual:   "
+        .. Util.inspect(actual),
       2
     )
   end
@@ -161,8 +168,10 @@ local function readme_bootstrap_snippet()
     count, pos = count + 1, j + 1
   end
   assert_eq(count, 1, "README drift: bootstrap block should clone " .. README_URL .. " exactly once")
-  assert_true(code:find("git", 1, true) and code:find('require("clutch").setup', 1, true),
-    "README drift: bootstrap block no longer clones with git and calls require(\"clutch\").setup")
+  assert_true(
+    code:find("git", 1, true) and code:find('require("clutch").setup', 1, true),
+    'README drift: bootstrap block no longer clones with git and calls require("clutch").setup'
+  )
   return code
 end
 
@@ -407,7 +416,10 @@ local function scenario_local(mode)
   local r1 = run_config(mode, sb, PLUGIN_NAME)
   assert_eq(r1.bootstrapped, "true")
 
-  assert_true(Fs.is_file(Util.join(sb.clutchpath, "lua", "clutch", "init.lua")), "clutch.rex not cloned to " .. sb.clutchpath)
+  assert_true(
+    Fs.is_file(Util.join(sb.clutchpath, "lua", "clutch", "init.lua")),
+    "clutch.rex not cloned to " .. sb.clutchpath
+  )
   assert_eq(git_in(sb.clutchpath, { "rev-parse", "HEAD" }), clutch_sha, "cloned clutch.rex HEAD")
   assert_eq(git_in(sb.clutchpath, { "remote", "get-url", "origin" }), clutch_url, "cloned clutch.rex origin")
   assert_eq(
@@ -466,7 +478,15 @@ local function scenario_network(mode)
     "https://github.com/kevinswiber/session-names.rex.git"
   )
   -- Under the shim the plugin's setup() can fail on Rex APIs the shim doesn't provide.
-  note(mode.name .. ": " .. name .. " loaded=" .. tostring(r.loaded) .. " load_error=" .. tostring(r.load_error):sub(1, 160))
+  note(
+    mode.name
+      .. ": "
+      .. name
+      .. " loaded="
+      .. tostring(r.loaded)
+      .. " load_error="
+      .. tostring(r.load_error):sub(1, 160)
+  )
 end
 
 ---------------------------------------------------------------------------

@@ -80,7 +80,7 @@ local function find(changes, name, list)
 end
 
 --- Assert a Script.main run reloaded exactly once and says it changed something.
-local function assert_reloaded(code, reloads, last, label)
+local function assert_reloaded(_, reloads, last, label)
   T.assert_eq(last.changed, true, label .. ": changed: " .. tostring(last.summary))
   T.assert_eq(reloads, 1, label .. ": reloaded once")
 end
@@ -146,7 +146,7 @@ for _, mode in ipairs({ "api", "script" }) do
     T.load(spec, opts, { name })
     -- The first attempt can't write the lockfile.
     local write_file = Fs.write_file
-    local first, code1, reloads1, last1
+    local first, reloads1, last1
     F.patched(Fs, "write_file", function()
       return function(path, ...)
         if path == opts.lockfile then
@@ -158,7 +158,7 @@ for _, mode in ipairs({ "api", "script" }) do
       if mode == "api" then
         first = Manage.update()
       else
-        code1, reloads1, last1 = script("update", config)
+        reloads1, last1 = select(2, script("update", config))
       end
     end)
     T.assert_eq(Fs.read_file(opts.lockfile), stale, "nothing written")
@@ -191,7 +191,8 @@ for _, mode in ipairs({ "api", "script" }) do
     local dir = Util.join(base, "src", name)
     Fs.write_file(Util.join(dir, "lua", name, "init.lua"), "return { setup = function() end }\n")
     local opts = T.options(base)
-    local spec = { { dir = dir, name = name, opts = {}, build = "echo 'return 2' > lua/" .. name .. "/gen.lua; exit 3" } }
+    local spec =
+      { { dir = dir, name = name, opts = {}, build = "echo 'return 2' > lua/" .. name .. "/gen.lua; exit 3" } }
     local config = setup(base, spec, opts, { name })
     local res, code, reloads, last
     if mode == "api" then
@@ -279,7 +280,9 @@ T.test("an unreadable build record survives Clean and a fresh config load", func
   local before = assert(Fs.read_file(path))
   F.patched(Fs, "read_all", function(read)
     return function(file)
-      if file == path then return nil, "injected read failure", false end
+      if file == path then
+        return nil, "injected read failure", false
+      end
       return read(file)
     end
   end, function()

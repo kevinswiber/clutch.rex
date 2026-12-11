@@ -397,6 +397,15 @@ CLUTCH_BOOTSTRAP_REQUIRE_REX=1 luajit tests/bootstrap_spec.lua
 
 `tests/bootstrap_spec.lua` runs the Quick start bootstrap from this README against a local copy of your working tree, under a temporary `HOME`, both with `rex config check` and with plain Lua. It runs only under a standalone interpreter (as CI runs it), so only the config loads it starts count against Rex's 5-second limit, and `tests/run.sh` leaves it out. The top of that file lists its options. `tests/script_spec.lua` tests `bin/clutch.lua`; under plain Lua it also starts a scratch Rex server (temporary socket and directories) and runs the script with `rex do` against it; `tests/script_reload_spec.lua` does the same with a config that breaks on reload. `tests/self_update_spec.lua` and the other `tests/self_update_*_spec.lua` files cover clutch.rex updating itself, using a fake clutch.rex checkout in a temporary plugin root. `tests/trust_spec.lua` covers what plugin metadata may change, the shell hook loaders (running them in whichever of zsh, bash, and fish are installed), and the operation lock; `tests/strict_load_spec.lua` and the `tests/strict_read*_spec.lua` files cover `strict_lockfile` when a plugin loads and when it reads modules afterwards.
 
+### Formatting and linting
+
+Lua is formatted with [StyLua](https://github.com/JohnnyMorganz/StyLua) and linted with [Luacheck](https://github.com/lunarmodules/luacheck). CI runs both checks.
+
+```sh
+stylua .     # format; `stylua --check .` only reports
+luacheck .
+```
+
 ## Example plugins
 
 - [kevinswiber/session-names.rex](https://github.com/kevinswiber/session-names.rex): named sessions, automatic directory naming on first `cd`, and a session picker at launch.

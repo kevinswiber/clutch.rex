@@ -94,7 +94,8 @@ function M.new(T, F)
 
   --- The blob at `rev:path` in `dir`, byte for byte (no conversion), or nil.
   function E.blob_at(dir, rev, path)
-    local res = Process.exec(TestGit.argv({ "cat-file", "blob", rev .. ":" .. path }), { cwd = dir, env = TestGit.env() })
+    local res =
+      Process.exec(TestGit.argv({ "cat-file", "blob", rev .. ":" .. path }), { cwd = dir, env = TestGit.env() })
     return res and res.ok and res.stdout or nil
   end
 

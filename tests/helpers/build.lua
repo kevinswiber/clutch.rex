@@ -22,7 +22,11 @@ function M.new(label)
   function T.assert_eq(actual, expected, msg)
     if actual ~= expected then
       error(
-        (msg or "Assertion failed") .. "\n  expected: " .. Util.inspect(expected) .. "\n  actual:   " .. Util.inspect(actual),
+        (msg or "Assertion failed")
+          .. "\n  expected: "
+          .. Util.inspect(expected)
+          .. "\n  actual:   "
+          .. Util.inspect(actual),
         2
       )
     end

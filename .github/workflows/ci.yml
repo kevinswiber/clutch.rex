@@ -9,6 +9,32 @@ permissions:
   contents: read
 
 jobs:
+  lint:
+    name: lint (StyLua, Luacheck)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Luacheck
+        run: sudo apt-get update && sudo apt-get install -y lua-check
+
+      - name: Install StyLua
+        env:
+          STYLUA_VERSION: 2.6.0
+        run: |
+          mkdir -p "$RUNNER_TEMP/stylua"
+          curl -fsSL -o "$RUNNER_TEMP/stylua/stylua.zip" "https://github.com/JohnnyMorganz/StyLua/releases/download/v${STYLUA_VERSION}/stylua-linux-x86_64.zip"
+          unzip -q "$RUNNER_TEMP/stylua/stylua.zip" -d "$RUNNER_TEMP/stylua"
+          chmod +x "$RUNNER_TEMP/stylua/stylua"
+          echo "$RUNNER_TEMP/stylua" >> "$GITHUB_PATH"
+
+      - name: Check Lua formatting with StyLua
+        run: stylua --check .
+
+      - name: Lint Lua with Luacheck
+        run: luacheck .
+
   test:
     name: test (${{ matrix.os }}, ${{ matrix.runtime }})
     runs-on: ${{ matrix.os }}

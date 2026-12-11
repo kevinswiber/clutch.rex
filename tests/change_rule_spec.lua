@@ -24,7 +24,6 @@ local Manage = require("clutch.manage")
 local Oplock = require("clutch.manage.oplock")
 local Process = require("clutch.core.process")
 local Script = require("clutch.script")
-local TestGit = require("helpers.git")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
 local T = require("helpers.build").new("change_rule")
@@ -125,7 +124,10 @@ T.test("an operation abandoned while it held the lock doesn't make later ones lo
     stopped = ok and what == "stopped"
     -- GopherLua (Rex) can't yield across a pcall; there tests/action_timeout_spec.lua covers
     -- this with a real action timeout.
-    T.assert_true(stopped or tostring(what):find("yield across", 1, true), "stopped inside the lock: " .. tostring(what))
+    T.assert_true(
+      stopped or tostring(what):find("yield across", 1, true),
+      "stopped inside the lock: " .. tostring(what)
+    )
   end)
   if not stopped then
     io.stderr:write("  SKIP  (this runtime can't yield across pcall)\n")

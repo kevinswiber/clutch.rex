@@ -97,7 +97,10 @@ T.test("after the config load, plugin/*.lua files are checked when a plugin load
   ok, err = T.at_runtime(clutch.load, "plugdir")
   T.assert_true(ok, tostring(err))
   T.assert_eq(_G.__plugdir_evil, nil, "an edited plugin/*.lua file must not be sourced")
-  T.assert_true(tostring(Config.plugins.plugdir._.error):find("strict_lockfile", 1, true), tostring(Config.plugins.plugdir._.error))
+  T.assert_true(
+    tostring(Config.plugins.plugdir._.error):find("strict_lockfile", 1, true),
+    tostring(Config.plugins.plugdir._.error)
+  )
   _G.__plugdir_auto = nil
 end)
 

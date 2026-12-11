@@ -91,10 +91,11 @@ function M.in_place(me)
     return false, "its directory is unknown"
   end
   if Util.dirname(dir) ~= Config.options.root then
-    return false, ("%s is not in the plugin root %s (a development checkout, e.g. REX_CLUTCH_PATH); update it with git yourself"):format(
-      dir,
-      Config.options.root
-    )
+    return false,
+      ("%s is not in the plugin root %s (a development checkout, e.g. REX_CLUTCH_PATH); update it with git yourself"):format(
+        dir,
+        Config.options.root
+      )
   end
   if not Git.is_repo(dir) then
     return false, dir .. " is not a git checkout"
@@ -135,10 +136,7 @@ M.OLD_PREFIX = ".old-" .. M.NAME .. "-"
 --- Where the old checkout goes during a swap: a fresh sibling path under the plugin root.
 ---@return string
 function M.aside_path()
-  return Util.join(
-    Config.options.root,
-    ("%s%d-%d"):format(M.OLD_PREFIX, os.time(), math.random(100000, 999999))
-  )
+  return Util.join(Config.options.root, ("%s%d-%d"):format(M.OLD_PREFIX, os.time(), math.random(100000, 999999)))
 end
 
 --- The checkout an `.old-clutch.rex-*` directory belongs back to: `Config.me` when it is in the

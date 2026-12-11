@@ -21,7 +21,6 @@ local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Util = require("clutch.core.util")
 local TestGit = require("helpers.git")
-local clutch = require("clutch")
 local T = require("helpers.strict").new("strict_read")
 
 io.stderr:write("Running clutch.rex strict_lockfile module read tests in " .. _VERSION .. "...\n")

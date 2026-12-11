@@ -85,7 +85,7 @@ T.test("a checkout that stopped after writing its own index", function()
     change = function(repo)
       return repo.commit("added.txt", "upstream\n")
     end,
-    interrupt = function(dir)
+    interrupt = function(_)
       local res
       F.patched(Git, "exec", function(exec)
         return function(args, opts)

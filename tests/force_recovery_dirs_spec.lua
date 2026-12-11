@@ -27,20 +27,23 @@ io.stderr:write("Running clutch.rex force recovery directory tests in " .. _VERS
 for _, ic in ipairs({ false, true }) do
   local sfx = ic and "i" or "s"
 
-  T.test("a forced update with no crash turns a directory into a file (core.ignorecase=" .. tostring(ic) .. ")", function()
-    local repo, dir, file = F.installed("ok" .. sfx, { ["thing/inside.txt"] = "in a dir\n" })
-    TestGit.run(dir, { "config", "core.ignorecase", tostring(ic) })
-    Fs.rm_rf(Util.join(repo.work, "thing"))
-    local target = repo.commit("thing", "a file\n")
-    Fs.write_file(file, "return 'edit'\n")
-    local res = clutch.update({ force = true })
-    T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
-    T.assert_eq(Git.head_commit(dir), target)
-    T.assert_eq(TestGit.run(dir, { "symbolic-ref", "--short", "HEAD" }), "main", "on the branch")
-    T.assert_eq(Fs.read_file(Util.join(dir, "thing")), "a file\n")
-    T.assert_eq(Util.trim(TestGit.run(dir, { "status", "--porcelain", "--untracked-files=all" })), "")
-    F.assert_cleaned_up(dir)
-  end)
+  T.test(
+    "a forced update with no crash turns a directory into a file (core.ignorecase=" .. tostring(ic) .. ")",
+    function()
+      local repo, dir, file = F.installed("ok" .. sfx, { ["thing/inside.txt"] = "in a dir\n" })
+      TestGit.run(dir, { "config", "core.ignorecase", tostring(ic) })
+      Fs.rm_rf(Util.join(repo.work, "thing"))
+      local target = repo.commit("thing", "a file\n")
+      Fs.write_file(file, "return 'edit'\n")
+      local res = clutch.update({ force = true })
+      T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
+      T.assert_eq(Git.head_commit(dir), target)
+      T.assert_eq(TestGit.run(dir, { "symbolic-ref", "--short", "HEAD" }), "main", "on the branch")
+      T.assert_eq(Fs.read_file(Util.join(dir, "thing")), "a file\n")
+      T.assert_eq(Util.trim(TestGit.run(dir, { "status", "--porcelain", "--untracked-files=all" })), "")
+      F.assert_cleaned_up(dir)
+    end
+  )
 
   T.test("a file that becomes a directory (core.ignorecase=" .. tostring(ic) .. ")", function()
     local dir = F.crash_case("fd" .. sfx, {
@@ -57,23 +60,26 @@ for _, ic in ipairs({ false, true }) do
     T.assert_eq(Fs.read_file(Util.join(dir, "thing", "inside.txt")), "in a dir\n")
   end)
 
-  T.test("a directory that becomes a file, after upstream changed it again (core.ignorecase=" .. tostring(ic) .. ")", function()
-    local dir = F.crash_case("dm" .. sfx, {
-      ignorecase = ic,
-      extra = { ["thing/inside.txt"] = "in a dir\n" },
-      change = function(repo)
-        Fs.rm_rf(Util.join(repo.work, "thing"))
-        return repo.commit("thing", "a file\n")
-      end,
-      written = function(dir)
-        T.assert_eq(Fs.read_file(Util.join(dir, "thing")), "a file\n")
-      end,
-      move_on = function(repo)
-        return repo.commit("thing", "a newer file\n")
-      end,
-    })
-    T.assert_eq(Fs.read_file(Util.join(dir, "thing")), "a newer file\n")
-  end)
+  T.test(
+    "a directory that becomes a file, after upstream changed it again (core.ignorecase=" .. tostring(ic) .. ")",
+    function()
+      local dir = F.crash_case("dm" .. sfx, {
+        ignorecase = ic,
+        extra = { ["thing/inside.txt"] = "in a dir\n" },
+        change = function(repo)
+          Fs.rm_rf(Util.join(repo.work, "thing"))
+          return repo.commit("thing", "a file\n")
+        end,
+        written = function(dir)
+          T.assert_eq(Fs.read_file(Util.join(dir, "thing")), "a file\n")
+        end,
+        move_on = function(repo)
+          return repo.commit("thing", "a newer file\n")
+        end,
+      })
+      T.assert_eq(Fs.read_file(Util.join(dir, "thing")), "a newer file\n")
+    end
+  )
 end
 
 T.finish()
