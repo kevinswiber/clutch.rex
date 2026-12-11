@@ -134,11 +134,41 @@ function M.new(T)
     T.assert_true(kept, "edit kept in " .. Git.DISCARDED_REF)
   end
 
+  --- A forced update after a run killed during its checkout: it fails with nothing changed and
+  --- names `rels` (a path or a list: files written then, with no raw hash recorded), which stay
+  --- as they are; the plugin stays held back. Then the user moves them out of the plugin.
+  function F.assert_left(dir, name, rels)
+    rels = type(rels) == "table" and rels or { rels }
+    local content = {}
+    for _, rel in ipairs(rels) do
+      content[rel] = Fs.read_file(Util.join(dir, rel))
+    end
+    local record = Fs.read_file(Util.join(dir, ".git", Git.DISCARD_RECORD))
+    local head = Git.head_commit(dir)
+    local res = clutch.update({ force = true })
+    T.assert_eq(#res.failed, 1, Util.inspect(res))
+    local err = res.failed[1].error
+    T.assert_true(err:find("nothing changed", 1, true), err)
+    for _, rel in ipairs(rels) do
+      T.assert_true(err:find(rel, 1, true), err)
+      T.assert_eq(Fs.read_file(Util.join(dir, rel)), content[rel], "left as it is")
+    end
+    T.assert_eq(Git.head_commit(dir), head)
+    T.assert_eq(Fs.read_file(Util.join(dir, ".git", Git.DISCARD_RECORD)), record, "record kept")
+    T.assert_eq(Git.incomplete_reason(Config.plugins[name]), Git.DISCARD_INCOMPLETE, "held back")
+    F.assert_cleaned_up(dir)
+    for _, rel in ipairs(rels) do
+      assert(os.remove(Util.join(dir, rel)))
+    end
+  end
+
   --- Install `name` (tracking `extra` too), let `change(repo)` commit upstream, edit the main
   --- file, and interrupt a forced update to that commit after its checkout (`interrupt(dir)`,
   --- `F.interrupted_update` by default). The failed run must report a change, so the background
   --- run reloads. `written(dir)` checks the files the checkout wrote. With `move_on(repo)`,
-  --- upstream then commits again. Then the plugin must recover to upstream's latest commit.
+  --- upstream then commits again. With `left` (paths, see `F.assert_left`), the run wrote that file without a raw
+  --- hash (killed during its checkout), so the user moves it first (`F.assert_left`). Then the
+  --- plugin must recover to upstream's latest commit.
   --- `ignorecase` sets the checkout's `core.ignorecase` (git's checks differ with it).
   function F.crash_case(name, opts)
     local repo, dir, file = F.installed(name, opts.extra)
@@ -154,6 +184,10 @@ function M.new(T)
     opts.written(dir)
     if opts.move_on then
       target = opts.move_on(repo)
+    end
+    if opts.left then
+      -- Files the run wrote without recording their raw hashes are left to the user.
+      F.assert_left(dir, name, opts.left)
     end
     F.assert_recovers(dir, before, target, name)
     return dir

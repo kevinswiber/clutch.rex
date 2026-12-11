@@ -167,7 +167,7 @@ T.test("a forced update that loses the operation lock before publishing its inde
   assert_recovers(dir, before, target, "io")
 end)
 
-T.test("a forced update stopped during its checkout is held back and finished by the next one", function()
+T.test("a forced update stopped during its checkout is held back, and finished once its new file is moved", function()
   local dir, _, before, target = edited_behind("ic")
   patched(Git, "exec", function(exec)
     return function(args, opts)
@@ -186,6 +186,8 @@ T.test("a forced update stopped during its checkout is held back and finished by
     T.assert_eq(#res.failed, 1, Util.inspect(res))
   end)
   T.assert_eq(Fs.read_file(Util.join(dir, "lua", "ic", "new.lua")), "return 'new'\n", "files were at the target")
+  -- Stopped before it recorded what it wrote: the new files are the user's to move.
+  F.assert_left(dir, "ic", { "lua/ic/new.lua", "lua/ic/other.lua" })
   assert_recovers(dir, before, target, "ic")
 end)
 

@@ -167,13 +167,13 @@ function M.changed(cmd, res)
       or M.changed("update", res.update or {})
       or M.changed("build", res.build or {})
   elseif cmd == "install" then
-    return n(res.installed) > 0
+    return n(res.installed) > 0 or n(res.built) > 0
   elseif cmd == "update" or cmd == "self-update" then
-    return n(res.updated) > 0
+    return n(res.updated) > 0 or n(res.built) > 0
   elseif cmd == "clean" then
     return not res.dry_run and n(res.removed) > 0
   elseif cmd == "restore" then
-    return n(res.restored) > 0 or n(res.installed) > 0
+    return n(res.restored) > 0 or n(res.installed) > 0 or n(res.built) > 0
   elseif cmd == "build" then
     return n(res.built) > 0
   end
@@ -500,9 +500,12 @@ local main
 ---@param err any
 ---@return table
 local function raised_result(cmd, err)
-  local res = { failed = { { name = "clutch.rex", error = tostring(err) } } }
+  local failed = { { name = "clutch.rex", error = tostring(err) } }
   local changes = require("clutch.manage.git").partially_changed(err) or {}
-  local install, update = { failed = res.failed }, {}
+  -- For Sync, each list goes in the step that makes it.
+  local steps = { installed = "install", removed = "clean", built = "build" }
+  local res = cmd == "sync" and { install = { failed = failed }, clean = {}, update = {}, build = {} }
+    or { failed = failed }
   for _, c in ipairs(changes) do
     local name = c.name
     for pname, plugin in pairs(Config.plugins) do
@@ -512,20 +515,23 @@ local function raised_result(cmd, err)
     end
     name = name or Util.basename(c.dir)
     local list = c.list or (cmd == "restore" and "restored" or "updated")
-    local entry = list == "installed" and { name = name, commit = "?" }
-      or { name = name, from = "?", to = "?", discard_incomplete = c.partial or nil }
+    local entry
+    if list == "removed" or list == "built" then
+      entry = name
+    elseif list == "installed" then
+      entry = { name = name, commit = "?" }
+    else
+      entry = { name = name, from = "?", to = "?", discard_incomplete = c.partial or nil }
+    end
     local into = res
     if cmd == "sync" then
-      into = list == "installed" and install or update
-      list = list == "installed" and "installed" or "updated"
-    elseif cmd ~= "restore" and list ~= "installed" then
-      list = "updated"
+      into = res[steps[list] or "update"]
+      if not steps[list] then
+        list = "updated"
+      end
     end
     into[list] = into[list] or {}
     into[list][#into[list] + 1] = entry
-  end
-  if cmd == "sync" then
-    return { install = install, update = update }
   end
   return res
 end

@@ -44,6 +44,28 @@ T.test("an update moves a checkout whose .git is a gitdir file", function()
   T.assert_true(not Fs.exists(Util.join(sep, Git.SUBMODULE_MARK)), "no mark left in the git dir")
 end)
 
+T.test("a checkout whose .git can be searched but not listed loads and updates", function()
+  local repo, dir = F.installed("gs")
+  local spec, opts = { { url = repo.url, name = "gs", opts = {} } }, Config.options
+  local target = repo.commit("x.txt", "x\n")
+  local git = Util.join(dir, ".git")
+  assert(Process.exec({ "/bin/chmod", "300", git }).ok)
+  local ok, err = pcall(function()
+    T.assert_eq(Git.git_kind(dir), "dir")
+    T.assert_eq(Git.incomplete_reason(Config.plugins.gs), nil, "not held back")
+    T.load(spec, opts, { "gs" })
+    T.assert_eq(Config.plugins.gs._.held_back, nil, "the config load doesn't hold it back")
+    T.assert_true(_G.__gs, "loaded")
+    local res = clutch.update()
+    T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
+    T.assert_eq(Git.head_commit(dir), target, "updated")
+  end)
+  assert(Process.exec({ "/bin/chmod", "755", git }).ok)
+  if not ok then
+    error(err, 0)
+  end
+end)
+
 T.test("a managed checkout whose .git can't be searched is held back", function()
   local repo, dir, file = F.installed("gx")
   local plugin = Config.plugins.gx
@@ -124,6 +146,19 @@ T.test("an update stopped before setting up tracking sets it up on an equal-comm
   local res = clutch.update()
   T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
   T.assert_eq(upstream(dir), "origin/release", "tracking set up")
+end)
+
+T.test("an up-to-date update keeps an upstream the user chose", function()
+  local dir, _, target = on_release("tk")
+  T.assert_eq(#clutch.update().failed, 0)
+  T.assert_eq(Git.head_commit(dir), target)
+  T.assert_eq(upstream(dir), "origin/release")
+  TestGit.run(dir, { "branch", "-q", "mine", target })
+  TestGit.run(dir, { "branch", "--quiet", "--set-upstream-to=mine", "release" })
+  local res = clutch.update()
+  T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
+  T.assert_eq(#res.up_to_date, 1, Util.inspect(res))
+  T.assert_eq(upstream(dir), "mine", "tracking kept")
 end)
 
 T.finish()
