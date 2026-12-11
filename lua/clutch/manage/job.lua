@@ -482,23 +482,31 @@ function M.script_argv(cli, cmd, args, server)
   return argv
 end
 
---- argv for following run `id` in a terminal (`cmd=watch`, see `clutch.watch`), or nil when the
---- `rex` CLI can't be found. It names the server running this Lua and the state directory the
---- run is recorded in, so the viewer needs no config.
----@param id string
----@param args? table<string, any> more script arguments (`pane = true`)
+--- The command that runs one of the script's viewers (`cmd=watch`, `cmd=report`) against
+--- this server.
+---@param cmd string
+---@param args table the script's arguments
 ---@return string[]? argv
 ---@return string? err
-function M.watch_argv(id, args)
+function M.viewer_argv(cmd, args)
   local cli = Process.find_rex_cli()
   if not cli then
     return nil, "Could not locate the `rex` CLI"
   end
+  return M.script_argv(cli, cmd, args, server_address()), nil
+end
+
+--- The command that follows run `id` (`clutch.watch`).
+---@param id string
+---@param args? table more script arguments
+---@return string[]? argv
+---@return string? err
+function M.watch_argv(id, args)
   local script_args = { job = id, job_state = M.state_dir() }
   for k, v in pairs(args or {}) do
     script_args[k] = v
   end
-  return M.script_argv(cli, "watch", script_args, server_address()), nil
+  return M.viewer_argv("watch", script_args)
 end
 
 --- Start `bin/clutch.lua cmd=<cmd>` in the background and return without waiting.

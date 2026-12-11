@@ -1983,7 +1983,7 @@ users have.
 **Revisit if:** a plugin needs its files in the platform's line endings and its own
 `.gitattributes` can't say so.
 
-## 27. Background runs show in a floating pane; the palette only chooses
+## 27. Runs and reports show in a floating pane; the palette only chooses
 
 **Status:** Active (2026-12-11)
 
@@ -2033,6 +2033,30 @@ the status line: `q` or Ctrl-C closes the view while the run works, any key once
 returns when the run ends. When the pane can't open (`ui.pane = false`, no session, an older
 Rex), the pickers answer as before.
 
+The read-only reports follow (Health Check, Verify Integrity, Startup Profile, Log, and the
+Clean Unused dry run): from the palette or a key, each opens the pane running
+`bin/clutch.lua cmd=report report=NAME pane=true` (`clutch.report`). The report has to be made
+where the loaded plugins, their load errors, and their timings are, in the server; so the
+viewer asks the report's own action for it with `rex.invoke`, which a script may use for the
+config's actions. On a scratch server such a call arrived with `ctx.origin = "api"` and
+returned the action's table, so the action tells the viewer's question (answer with data) from
+the palette's (open the pane) the way it already told scripts from people. The pane is up at
+once and says what it is doing while the action works; nothing is computed in the action that
+opened it. The lines are wrapped to the pane under their own text, problems first, with one
+line at the end that says what they come to.
+
+A report can be longer than the pane, and a reader starts at the top, so the viewer draws the
+screen itself (`clutch.pane`): when the lines don't fit it shows a page and scrolls with the
+arrow keys, `j`/`k`, Space/`b`, Page Down/Up, `g`/`G`; `q` or Esc closes. It asks Rex for the
+pane's size every two seconds and lays the lines out again when it changes. A view that scrolls
+uses the alternate screen with `?1007` (so a terminal that supports it sends the wheel as arrow
+keys) and turns wrapping at the right edge off, so a line measured too short (a character
+wider than the width table says) is clipped instead of pushing rows down. A view that fits
+stays on the main screen and closes on any key except those that send an escape sequence, so
+a stray scroll can't close it. Piping the report through `less` was the alternative: no code
+for scrolling and a search for free, but another program to depend on, a different way to
+close than the run view, and nothing to build on when a view needs to act on a row.
+
 **Trade-offs:**
 - A step is reported when it starts, and parallel clones and fetches only count how many are
   done: the pane doesn't show which plugin is slow.
@@ -2047,13 +2071,23 @@ Rex), the pickers answer as before.
   in the app (checked there on 2026-12-11, and on a scratch server by handing focus back right
   after the pane opened). If an app closes its prompt later than half a second after the pane
   starts, the pane stays unfocused until it is clicked.
-- The read-only reports (Status, Health Check, Verify Integrity, Log, Startup Profile, Shell
-  Hooks) are still pickers, with the limits above. Most of the icon names they use are not among
-  the 16 Rex documents; by its documentation such a row gets no icon and a warning (not observed:
-  no app was attached to the scratch server).
-- `cmd=watch` needs a Rex server to run under (`rex do`), though it only reads files.
+- Status and Shell Hooks are still pickers, with the limits above, and so is every report when
+  the pane is off. Most of the icon names the pickers use are not among the 16 Rex documents; by
+  its documentation such a row gets no icon and a warning (not observed: no app was attached to
+  the scratch server).
+- A report is made inside an action, so it has the action's 30 seconds, as it had in the
+  picker; the pane shows no progress meanwhile, only what it is waiting for.
+- A report needs clutch.rex's actions (`actions.enabled`); with them off there is no palette
+  entry to open it either, and `cmd=report` by hand says the action is missing.
+- Widths are counted per character from a short table (East Asian wide characters and
+  everything past the Basic Multilingual Plane take two columns); combining marks and some
+  symbols are counted wrong, which costs a clipped or short line, never a broken screen.
+- Whether the Rex app sends the wheel as arrow keys on the alternate screen was not checked (no
+  app on the scratch server); the keys work either way.
+- `cmd=watch` and `cmd=report` need a Rex server to run under (`rex do`); `cmd=watch` only
+  reads files.
 
 **Revisit if:** Rex adds a notification call or richer prompts (updating rows, long text, keys);
-the reports move to the pane and want keys to act on a row (then the key polling above is the
-way in); or people want per-plugin progress, which needs the runner to report each job as it
+a view in the pane wants to act on a row, as Status and Shell Hooks would (`clutch.pane` reads
+keys and draws the screen already; it has no selection yet); or people want per-plugin progress, which needs the runner to report each job as it
 ends rather than in batch order.

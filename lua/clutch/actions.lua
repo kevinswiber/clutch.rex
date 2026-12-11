@@ -46,6 +46,11 @@ function M.register()
     end,
   })
 
+  -- The read-only reports (health, verify, profile, log, a clean dry run) answer with their data.
+  -- Started from the palette or a key they open the report viewer instead (`UI.report`), which
+  -- asks the same action for that data from its pane: there `ctx.origin` is "api", so the action
+  -- answers. Keep it that way: an action that opened a pane for every caller would loop.
+
   -- Long operations run as a background `bin/clutch.lua` script: an action has 30 seconds, and
   -- Rex stops whatever it started when it returns. They return { started = true, log = ... }.
   local function long_action(spec)
@@ -59,11 +64,11 @@ function M.register()
       run = function(ctx, args)
         args = args or {}
         if spec.sync and spec.sync(args) then
-          local res = spec.sync_run(args)
           if UI.is_interactive(ctx) then
-            spec.show(res)
+            UI.report(spec.report)
+            return
           end
-          return res
+          return spec.sync_run(args)
         end
         local res = Job.start(spec.cmd, spec.script_args(args), { ctx = ctx })
         if UI.is_interactive(ctx) then
@@ -134,7 +139,7 @@ function M.register()
     sync_run = function()
       return Manage.clean({ dry_run = true })
     end,
-    show = UI.show_clean_result,
+    report = "clean",
     script_args = function(args)
       return { reload = args.reload }
     end,
@@ -199,29 +204,11 @@ function M.register()
     run = function(ctx, args)
       local plugin = args and args.plugin or nil
       local limit = args and args.limit or nil
-      if UI.is_interactive(ctx) and plugin then
-        UI.show_plugin_log(plugin, limit)
+      if UI.is_interactive(ctx) then
+        UI.report("log", { plugin = plugin, limit = limit })
         return
       end
-      local logs = Manage.log({ plugins = plugin, limit = limit })
-      if UI.is_interactive(ctx) then
-        local lines = {}
-        for name, commits in pairs(logs) do
-          local head = commits[1]
-          if head then
-            lines[#lines + 1] = {
-              title = name .. " · " .. head.short .. " " .. head.subject,
-              subtitle = head.author .. " · " .. head.date,
-              icon = "clock",
-            }
-          end
-        end
-        table.sort(lines, function(a, b)
-          return a.title < b.title
-        end)
-        UI.show_report("Plugins: Recent Commits", lines, false)
-      end
-      return logs
+      return Manage.log({ plugins = plugin, limit = limit })
     end,
   })
 
@@ -265,11 +252,12 @@ function M.register()
     keywords = "plugins clutch verify security integrity sha lockfile",
     args = { plugin = "string?" },
     run = function(ctx, args)
-      local res = Manage.verify({ plugins = args and args.plugin or nil })
+      local plugin = args and args.plugin or nil
       if UI.is_interactive(ctx) then
-        UI.show_verify(res)
+        UI.report("verify", { plugin = plugin })
+        return
       end
-      return res
+      return Manage.verify({ plugins = plugin })
     end,
   })
 
@@ -280,11 +268,11 @@ function M.register()
     category = category,
     keywords = "plugins clutch health doctor check",
     run = function(ctx)
-      local res = Manage.health()
       if UI.is_interactive(ctx) then
-        UI.show_health(res)
+        UI.report("health")
+        return
       end
-      return res
+      return Manage.health()
     end,
   })
 
@@ -295,11 +283,11 @@ function M.register()
     category = category,
     keywords = "plugins clutch profile timing benchmark",
     run = function(ctx)
-      local res = Manage.profile()
       if UI.is_interactive(ctx) then
-        UI.show_profile(res)
+        UI.report("profile")
+        return
       end
-      return res
+      return Manage.profile()
     end,
   })
 
