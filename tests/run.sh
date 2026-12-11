@@ -113,7 +113,7 @@ stop_workers() {
 
 cleanup() {
   # A second signal must not cut the cleanup short.
-  trap '' INT TERM HUP
+  trap '' INT TERM HUP PIPE
   stop_workers
   stop_server
   if [ -n "$work" ]; then
@@ -129,6 +129,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
+trap 'exit 141' PIPE
 trap 'exit 143' TERM
 
 # Starts the scratch server and points REX_SERVER at it. The server gets its own HOME and XDG
