@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   lint:
-    name: lint (StyLua, Luacheck)
+    name: lint (StyLua, Luacheck, LuaLS)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -29,11 +29,23 @@ jobs:
           chmod +x "$RUNNER_TEMP/stylua/stylua"
           echo "$RUNNER_TEMP/stylua" >> "$GITHUB_PATH"
 
+      - name: Install LuaLS
+        env:
+          LUALS_VERSION: 3.19.2
+        run: |
+          mkdir -p "$RUNNER_TEMP/luals"
+          curl -fsSL "https://github.com/LuaLS/lua-language-server/releases/download/${LUALS_VERSION}/lua-language-server-${LUALS_VERSION}-linux-x64.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP/luals"
+          echo "$RUNNER_TEMP/luals/bin" >> "$GITHUB_PATH"
+
       - name: Check Lua formatting with StyLua
         run: stylua --check .
 
       - name: Lint Lua with Luacheck
         run: luacheck .
+
+      - name: Type-check Lua with LuaLS
+        run: lua-language-server --check . --checklevel=Warning --check_format=pretty
 
   test:
     name: test (${{ matrix.os }}, ${{ matrix.runtime }})

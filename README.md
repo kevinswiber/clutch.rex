@@ -397,14 +397,23 @@ CLUTCH_BOOTSTRAP_REQUIRE_REX=1 luajit tests/bootstrap_spec.lua
 
 `tests/bootstrap_spec.lua` runs the Quick start bootstrap from this README against a local copy of your working tree, under a temporary `HOME`, both with `rex config check` and with plain Lua. It runs only under a standalone interpreter (as CI runs it), so only the config loads it starts count against Rex's 5-second limit, and `tests/run.sh` leaves it out. The top of that file lists its options. `tests/script_spec.lua` tests `bin/clutch.lua`; under plain Lua it also starts a scratch Rex server (temporary socket and directories) and runs the script with `rex do` against it; `tests/script_reload_spec.lua` does the same with a config that breaks on reload. `tests/self_update_spec.lua` and the other `tests/self_update_*_spec.lua` files cover clutch.rex updating itself, using a fake clutch.rex checkout in a temporary plugin root. `tests/trust_spec.lua` covers what plugin metadata may change, the shell hook loaders (running them in whichever of zsh, bash, and fish are installed), and the operation lock; `tests/strict_load_spec.lua` and the `tests/strict_read*_spec.lua` files cover `strict_lockfile` when a plugin loads and when it reads modules afterwards.
 
-### Formatting and linting
+### Formatting, linting, and types
 
-Lua is formatted with [StyLua](https://github.com/JohnnyMorganz/StyLua) and linted with [Luacheck](https://github.com/lunarmodules/luacheck). CI runs both checks.
+Lua is formatted with [StyLua](https://github.com/JohnnyMorganz/StyLua), linted with [Luacheck](https://github.com/lunarmodules/luacheck), and type-checked with [lua-language-server](https://github.com/LuaLS/lua-language-server). CI runs all three checks.
 
 ```sh
 stylua .     # format; `stylua --check .` only reports
 luacheck .
+lua-language-server --check . --checklevel=Warning
 ```
+
+The type check reads Rex's Lua API from the stubs in `meta/`, which are never loaded at runtime. `meta/rex_api.lua` is written by hand from the [Lua reference](https://www.superlogical.com/rex/docs/reference/lua). `meta/rex_methods.lua` holds the arguments and result of each `rex.session.<method>` and `rex.client.<method>`, generated from the API description of the `rex` on your `PATH`. After a Rex update, regenerate it:
+
+```sh
+tools/update-rex-meta.sh
+```
+
+The script starts a scratch Rex server, reads `rex api list --json` from it, and stops it; it never talks to your own server.
 
 ## Example plugins
 
