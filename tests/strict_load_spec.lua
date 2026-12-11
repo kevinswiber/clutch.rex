@@ -59,7 +59,10 @@ T.test("strict_lockfile refuses a plugin with an untracked or ignored Lua file w
   Fs.write_file(evil, "_G.__planted_evil = true\n")
   load()
   T.assert_true(Config.plugins.planted._.loaded == nil, "a plugin with an untracked Lua file must not load")
-  T.assert_true(tostring(Config.plugins.planted._.error):find("strict_lockfile", 1, true), tostring(Config.plugins.planted._.error))
+  T.assert_true(
+    tostring(Config.plugins.planted._.error):find("strict_lockfile", 1, true),
+    tostring(Config.plugins.planted._.error)
+  )
   T.assert_eq(_G.__planted_evil, nil, "the planted file must not run")
   os.remove(evil)
 

@@ -271,7 +271,11 @@ local formatters = {}
 
 function formatters.install(lines, res)
   for _, item in ipairs(res.installed or {}) do
-    add(lines, "installed", item.name .. " " .. tostring(item.tag or item.branch or "") .. " @" .. tostring(item.commit))
+    add(
+      lines,
+      "installed",
+      item.name .. " " .. tostring(item.tag or item.branch or "") .. " @" .. tostring(item.commit)
+    )
   end
   add_names(lines, "built", res.built)
   add_failed(lines, res)
@@ -291,9 +295,11 @@ local function notes(item)
     if item.checkout_retry == "plain" then
       list[#list + 1] = "checkout stopped partway. Retry Update or Restore"
     elseif item.checkout_retry == "force" then
-      list[#list + 1] = "checkout stopped partway. Save local edits, move any files Git reports in the way, then retry with force=true"
+      list[#list + 1] =
+        "checkout stopped partway. Save local edits, move any files Git reports in the way, then retry with force=true"
     else
-      list[#list + 1] = "checkout stopped partway. A plain retry requires tracked files and index at the target. Otherwise save local edits and retry with force=true"
+      list[#list + 1] =
+        "checkout stopped partway. A plain retry requires tracked files and index at the target. Otherwise save local edits and retry with force=true"
     end
   elseif item.discard_incomplete then
     list[#list + 1] = "files partly changed, held back until a run with force=true finishes"
@@ -312,8 +318,11 @@ end
 
 function formatters.update(lines, res)
   for _, item in ipairs(res.updated or {}) do
-    add(lines, "updated", ("%s %s -> %s %s%s"):format(
-      item.name, tostring(item.from), tostring(item.to), item.subject or "", notes(item)))
+    add(
+      lines,
+      "updated",
+      ("%s %s -> %s %s%s"):format(item.name, tostring(item.from), tostring(item.to), item.subject or "", notes(item))
+    )
   end
   add_names(lines, "built", res.built)
   add_names(lines, "pinned", res.pinned)
@@ -346,7 +355,11 @@ end
 
 function formatters.restore(lines, res)
   for _, item in ipairs(res.installed or {}) do
-    add(lines, "installed", item.name .. " " .. tostring(item.tag or item.branch or "") .. " @" .. tostring(item.commit))
+    add(
+      lines,
+      "installed",
+      item.name .. " " .. tostring(item.tag or item.branch or "") .. " @" .. tostring(item.commit)
+    )
   end
   for _, item in ipairs(res.restored or {}) do
     add(lines, "restored", ("%s %s -> %s%s"):format(item.name, tostring(item.from), tostring(item.to), notes(item)))
@@ -370,8 +383,17 @@ end
 
 function formatters.check(lines, res)
   for _, item in ipairs(res.updates or {}) do
-    add(lines, "outdated", ("%s %s -> %s (%s, %s behind)"):format(
-      item.name, tostring(item.current), tostring(item.target), tostring(item.ref), tostring(item.behind)))
+    add(
+      lines,
+      "outdated",
+      ("%s %s -> %s (%s, %s behind)"):format(
+        item.name,
+        tostring(item.current),
+        tostring(item.target),
+        tostring(item.ref),
+        tostring(item.behind)
+      )
+    )
   end
   if n(res.up_to_date) > 0 then
     add(lines, "current", tostring(#res.up_to_date) .. " up to date")
@@ -379,7 +401,11 @@ function formatters.check(lines, res)
   add_names(lines, "pinned", res.pinned)
   add_self_skipped(lines, res)
   for _, item in ipairs(res.needs_build or {}) do
-    add(lines, "build", item.name .. ": needs build, " .. item.reason .. (item.error and (" (" .. item.error .. ")") or ""))
+    add(
+      lines,
+      "build",
+      item.name .. ": needs build, " .. item.reason .. (item.error and (" (" .. item.error .. ")") or "")
+    )
   end
   add_failed(lines, res)
 end
@@ -391,9 +417,13 @@ function formatters.status(lines, res)
       or (p.virtual and "virtual")
       or (p.lazy and "lazy" or "installed")
     if p.discard_incomplete then
-      state = state .. (p.held_back and ", not loaded" or "") .. ", forced update unfinished (run it again with force=true)"
+      state = state
+        .. (p.held_back and ", not loaded" or "")
+        .. ", forced update unfinished (run it again with force=true)"
     elseif p.submodules_incomplete then
-      state = state .. (p.held_back and ", not loaded" or "") .. ", submodules not set up (run cmd=update or cmd=restore)"
+      state = state
+        .. (p.held_back and ", not loaded" or "")
+        .. ", submodules not set up (run cmd=update or cmd=restore)"
     elseif p.checkout_incomplete then
       state = state
         .. (p.held_back and ", not loaded" or "")
@@ -746,7 +776,9 @@ main = function(args, opts)
       reload = reload,
     }, { indent = true }))
   elseif reload then
-    out(reload.reloaded and "Reloaded the Rex config." or ("Could not reload the Rex config: " .. tostring(reload.error)))
+    out(
+      reload.reloaded and "Reloaded the Rex config." or ("Could not reload the Rex config: " .. tostring(reload.error))
+    )
     for _, w in ipairs(reload.warnings or {}) do
       out("  warning    " .. w)
     end

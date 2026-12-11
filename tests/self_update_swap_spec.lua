@@ -25,7 +25,11 @@ local passed, failed = 0, 0
 local function assert_eq(actual, expected, msg)
   if actual ~= expected then
     error(
-      (msg or "Assertion failed") .. "\n  expected: " .. Util.inspect(expected) .. "\n  actual:   " .. Util.inspect(actual),
+      (msg or "Assertion failed")
+        .. "\n  expected: "
+        .. Util.inspect(expected)
+        .. "\n  actual:   "
+        .. Util.inspect(actual),
       2
     )
   end
@@ -149,7 +153,10 @@ test("an update swaps in a staged checkout and keeps the repo's settings", funct
   assert_eq(upd.updated[1] and upd.updated[1].name, "clutch.rex", Util.inspect(upd))
   assert_eq(fx.head(me_dir), tip)
   assert_eq(Fs.read_file(Util.join(me_dir, "lua", "marker.lua")), "return 'swapped'\n")
-  assert_true(not Fs.exists(Util.join(me_dir, ".git", "swap-marker")), "the directory was replaced, not checked out in place")
+  assert_true(
+    not Fs.exists(Util.join(me_dir, ".git", "swap-marker")),
+    "the directory was replaced, not checked out in place"
+  )
   assert_eq(Fs.read_file(Util.join(me_dir, ".git", "HEAD")), old_git, "still on main")
   assert_eq(#leftovers(opts.root), 0, Util.inspect(leftovers(opts.root)))
 

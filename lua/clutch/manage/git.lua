@@ -53,7 +53,8 @@ function M.validate_url(url)
     if Config.options.security and Config.options.security.allow_insecure_urls then
       return true, nil
     end
-    return false, "Insecure git URL rejected (use https:// or ssh://, or set security.allow_insecure_urls = true): " .. url
+    return false,
+      "Insecure git URL rejected (use https:// or ssh://, or set security.allow_insecure_urls = true): " .. url
   end
   return false, "Unsupported git URL scheme: " .. url
 end
@@ -160,8 +161,7 @@ function M.sync_origin(plugin)
   if current == plugin.url then
     return false, nil
   end
-  local args = current and { "remote", "set-url", "origin", plugin.url }
-    or { "remote", "add", "origin", plugin.url }
+  local args = current and { "remote", "set-url", "origin", plugin.url } or { "remote", "add", "origin", plugin.url }
   local res, err = M.exec(args, { cwd = plugin.dir, timeout = 5 })
   if not res or not res.ok then
     return false, err or (res and Util.trim(res.stderr)) or ("Failed to update git origin for " .. plugin.name)
@@ -714,10 +714,17 @@ function M.partial_error(err, dir, name, opts)
         e.message = e.message .. (" (%s: %s)"):format(name or dir, opts.what)
       end
     else
-      e.message = e.message .. (" (%s changed before the error"):format(name or dir)
+      e.message = e.message
+        .. (" (%s changed before the error"):format(name or dir)
         .. (partial and ", its files may be half changed and it is " .. recovery_hint() .. ")" or ")")
     end
-  elseif partial and not entry.partial and opts.list ~= "removed" and opts.list ~= "marked" and opts.list ~= "attempted" then
+  elseif
+    partial
+    and not entry.partial
+    and opts.list ~= "removed"
+    and opts.list ~= "marked"
+    and opts.list ~= "attempted"
+  then
     e.message = e.message .. (" (%s may be half changed and is %s)"):format(name or dir, recovery_hint())
   end
   entry.partial = entry.partial or partial
@@ -887,7 +894,8 @@ local function still_owner()
 end
 
 --- What a failed run says when the discard record it should have removed is still there.
-M.RECORD_LEFT = "the record of the unfinished forced update could not be removed, so the plugin stays held back until a forced update or restore finishes"
+M.RECORD_LEFT =
+  "the record of the unfinished forced update could not be removed, so the plugin stays held back until a forced update or restore finishes"
 
 --- Forget the unfinished forced discard in `dir` (see `M.DISCARD_RECORD`), once HEAD, the index,
 --- and the files agree. Raises (`Oplock.ensure`) when the operation lock is lost: the record is
@@ -1446,7 +1454,8 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
     if same == nil and same_index ~= nil and not any then
       -- Files this run took back hold the recorded blobs' bytes, but a clean filter maps those
       -- bytes to something else, so git sees them as changed and refuses (nothing changed).
-      local differ = list_z(dir, { "diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--ignore-submodules" }, env)
+      local differ =
+        list_z(dir, { "diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--ignore-submodules" }, env)
       local only_taken = differ ~= nil and #differ > 0
       for _, p in ipairs(differ or {}) do
         only_taken = only_taken and taken_back[p] == true
@@ -1484,11 +1493,9 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
       -- The user's files are untouched, but the record is still there and holds the plugin back.
       local left = Fs.present(discard_record(dir))
       return false,
-        "Local files are in the way (nothing changed; move them and retry): "
-          .. tostring(err)
-          .. "; "
-          .. tostring(rerr2)
-          .. ((left and not tostring(rerr2):find(M.RECORD_LEFT, 1, true)) and ("; " .. M.RECORD_LEFT) or "")
+        "Local files are in the way (nothing changed; move them and retry): " .. tostring(err) .. "; " .. tostring(
+          rerr2
+        ) .. ((left and not tostring(rerr2):find(M.RECORD_LEFT, 1, true)) and ("; " .. M.RECORD_LEFT) or "")
     end
     return false, "Local files are in the way (nothing changed; move them and retry): " .. tostring(err)
   end
@@ -1502,7 +1509,11 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
   Oplock.ensure()
   if Fs.read_file(lock) ~= lock_claim(st.token) then
     return false,
-      "Can't update " .. Util.join(gitdir, "index") .. ": " .. lock .. " is no longer this run's (another git process took it)",
+      "Can't update "
+        .. Util.join(gitdir, "index")
+        .. ": "
+        .. lock
+        .. " is no longer this run's (another git process took it)",
       true
   end
   local rok, rename_err = os.rename(private_index, Util.join(gitdir, "index"))
@@ -1662,7 +1673,8 @@ function M.submodules_incomplete(plugin)
 end
 
 --- What a refused checkout says when the submodule mark it wrote couldn't be removed.
-M.MARK_LEFT = "the submodule mark could not be removed, so the plugin stays held back until an update or restore finishes its submodules"
+M.MARK_LEFT =
+  "the submodule mark could not be removed, so the plugin stays held back until an update or restore finishes its submodules"
 
 --- Remove the mark a refused checkout wrote. Returns false when it is still there afterwards
 --- (the removal failed), which holds the plugin back at the next config load. Never removes it
@@ -1772,8 +1784,8 @@ end
 -- the current index (which can already be at the target on a retry). Look under
 -- the affected roots so an ignored file in a leading directory is visible too.
 local function ignored_obstruction(dir, sha)
-  local raw, err = list_z(dir, { "diff-index", "--cached", "-R", "--raw", "--no-renames",
-    "--diff-filter=AT", "-z", sha, "--" })
+  local raw, err =
+    list_z(dir, { "diff-index", "--cached", "-R", "--raw", "--no-renames", "--diff-filter=AT", "-z", sha, "--" })
   if not raw or #raw == 0 then
     return nil, err
   end
@@ -1866,7 +1878,8 @@ local function check_abandoned_files(dir, mark, content, head)
       return false, why
     end
     if others[1] then
-      return false, ("Held back: move %s out of %s and retry; it may be left by the unfinished checkout"):format(others[1], dir)
+      return false,
+        ("Held back: move %s out of %s and retry; it may be left by the unfinished checkout"):format(others[1], dir)
     end
     return true
   end
@@ -1885,11 +1898,16 @@ local function check_abandoned_files(dir, mark, content, head)
     elseif not M.is_full_sha(target) then
       return false, "Invalid checkout target in " .. mark
     elseif target ~= head then
-      local paths, why = list_z(dir, { "diff-tree", "--no-commit-id", "--no-renames", "--diff-filter=DT",
-        "--name-only", "-r", "-z", target, head })
+      local paths, why = list_z(
+        dir,
+        { "diff-tree", "--no-commit-id", "--no-renames", "--diff-filter=DT", "--name-only", "-r", "-z", target, head }
+      )
       if not paths then
-        return false, ("Could not compare unfinished checkout %s with HEAD in %s. Restore access to that commit "
-          .. "or move the checkout aside and reinstall. Git reported %s"):format(target, dir, tostring(why))
+        return false,
+          (
+            "Could not compare unfinished checkout %s with HEAD in %s. Restore access to that commit "
+            .. "or move the checkout aside and reinstall. Git reported %s"
+          ):format(target, dir, tostring(why))
       end
       for _, range in ipairs(arg_ranges(paths)) do
         local batch = {}

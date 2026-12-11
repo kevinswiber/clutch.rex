@@ -531,7 +531,8 @@ local function sync_unlocked()
     return st
   end
 
-  local header = "# Managed by clutch.rex. Do not edit by hand; manage via `Plugins: Shell Hooks` or `rex do clutch_shell`.\n"
+  local header =
+    "# Managed by clutch.rex. Do not edit by hand; manage via `Plugins: Shell Hooks` or `rex do clutch_shell`.\n"
 
   local function comment(item)
     return "# plugin: " .. M.label(item.plugin) .. " (" .. M.label(item.rel) .. ")"

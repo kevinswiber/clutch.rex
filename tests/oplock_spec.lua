@@ -289,9 +289,13 @@ end)
 -- killed, as Rex kills what a stopped action started. GopherLua can't yield across with_lock's
 -- pcall, so under Rex this runs only in tests/action_timeout_spec.lua, with a real action on a
 -- scratch server.
-local test_interrupted = type(rex) == "table" and function(name)
-  io.stderr:write("  SKIP  " .. name .. ": GopherLua can't yield across pcall (see tests/action_timeout_spec.lua)\n")
-end or T.test
+local test_interrupted = type(rex) == "table"
+    and function(name)
+      io.stderr:write(
+        "  SKIP  " .. name .. ": GopherLua can't yield across pcall (see tests/action_timeout_spec.lua)\n"
+      )
+    end
+  or T.test
 test_interrupted("a with_lock call that never returned doesn't poison the next one (review 4)", function()
   local _, lock = lock_setup("interrupted")
   local after
@@ -340,11 +344,14 @@ test_interrupted("a with_lock call that never returned doesn't poison the next o
   end)
   assert_true(coroutine.resume(co2))
   kill_holder(lock)
-  assert_eq(Oplock.with_lock(function()
-    return "again"
-  end, function(err)
-    return err
-  end), "again")
+  assert_eq(
+    Oplock.with_lock(function()
+      return "again"
+    end, function(err)
+      return err
+    end),
+    "again"
+  )
   rok, rerr = coroutine.resume(co2)
   assert_true(not rok and tostring(rerr):find(Oplock.LOST, 1, true), tostring(rerr))
 end)

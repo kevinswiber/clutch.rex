@@ -180,7 +180,13 @@ test_plain("the lock goes when its owner exits, even if a child inherited the he
   -- process that outlives the owner holding its standard output can't stall this run.
   local out = Util.join(base, "owner.out")
   local res = Process.exec({
-    "/bin/sh", "-c", '"$1" "$2" >"$3" 2>&1 </dev/null', "sh", interpreter(), owner, out,
+    "/bin/sh",
+    "-c",
+    '"$1" "$2" >"$3" 2>&1 </dev/null',
+    "sh",
+    interpreter(),
+    owner,
+    out,
   }, { timeout = 30 })
   assert_true(res and res.ok, Util.inspect(res) .. (Fs.read_file(out) or ""))
   local child = Util.trim(Fs.read_file(pidfile) or "")
@@ -236,7 +242,14 @@ test_plain("a TMPDIR whose name has spaces works (review 5)", function()
   )
   local out = Util.join(base, "spaced.out")
   local res = Process.exec({
-    "/bin/sh", "-c", 'TMPDIR="$1" "$2" "$3" >"$4" 2>&1 </dev/null', "sh", tmpdir, interpreter(), script, out,
+    "/bin/sh",
+    "-c",
+    'TMPDIR="$1" "$2" "$3" >"$4" 2>&1 </dev/null',
+    "sh",
+    tmpdir,
+    interpreter(),
+    script,
+    out,
   }, { timeout = 30 })
   assert_true(res and res.ok, "acquire with TMPDIR=" .. tmpdir .. ": " .. tostring(Fs.read_file(out)))
   assert_eq(Oplock.held(), false, "released")

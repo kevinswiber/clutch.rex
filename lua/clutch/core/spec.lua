@@ -325,18 +325,22 @@ function Spec:check_fields(raw, name)
     local v = raw[k]
     if type(k) == "number" then
       if k ~= 1 then
-        self:warn(("Plugin `%s`: ignoring extra positional value %s; only the first entry names the plugin."):format(
-          name,
-          Util.inspect(v)
-        ))
+        self:warn(
+          ("Plugin `%s`: ignoring extra positional value %s; only the first entry names the plugin."):format(
+            name,
+            Util.inspect(v)
+          )
+        )
       end
     elseif type(k) ~= "string" or not known[k] then
       local hint = type(k) == "string" and suggest_field(k) or nil
-      self:warn(("Plugin `%s`: unknown field `%s`%s"):format(
-        name,
-        tostring(k),
-        hint and (" (did you mean `" .. hint .. "`?)") or " (ignored)"
-      ))
+      self:warn(
+        ("Plugin `%s`: unknown field `%s`%s"):format(
+          name,
+          tostring(k),
+          hint and (" (did you mean `" .. hint .. "`?)") or " (ignored)"
+        )
+      )
     else
       local allowed = FIELD_TYPES[k]
       if allowed and not allowed[type(v)] then
@@ -345,12 +349,9 @@ function Spec:check_fields(raw, name)
           expected[#expected + 1] = t
         end
         table.sort(expected)
-        self:error(("Plugin `%s`: field `%s` should be %s, got %s"):format(
-          name,
-          k,
-          table.concat(expected, " or "),
-          type(v)
-        ))
+        self:error(
+          ("Plugin `%s`: field `%s` should be %s, got %s"):format(name, k, table.concat(expected, " or "), type(v))
+        )
       end
     end
   end
@@ -391,10 +392,9 @@ function Spec:add_fragment(raw, opts)
   for _, candidate in ipairs({ name, raw.name }) do
     local ok, reason = M.validate_name(candidate)
     if candidate ~= nil and not ok then
-      self:error(("Invalid plugin name %s: %s. Set `name` to a plain directory name."):format(
-        Util.inspect(candidate),
-        reason
-      ))
+      self:error(
+        ("Invalid plugin name %s: %s. Set `name` to a plain directory name."):format(Util.inspect(candidate), reason)
+      )
       return nil
     end
   end
@@ -403,19 +403,19 @@ function Spec:add_fragment(raw, opts)
   end
 
   -- Find existing plugin by name, url, or dir
-  local plugin = self.plugins[name]
-    or (url and self.url_index[url])
-    or (dir and self.dir_index[dir])
+  local plugin = self.plugins[name] or (url and self.url_index[url]) or (dir and self.dir_index[dir])
 
   local is_pkg = opts and opts.is_pkg == true or false
   if is_pkg and plugin and declared_by_user(plugin) then
     -- The user's spec owns this plugin's identity: metadata merges into it but can't rename it
     -- (which would leave its checkout eligible for Clean) or point it at another repo or path.
     if raw.name and raw.name ~= plugin.name then
-      self:warn(("Ignoring `name = %s` in plugin metadata: your spec names this plugin `%s`."):format(
-        Util.inspect(raw.name),
-        plugin.name
-      ))
+      self:warn(
+        ("Ignoring `name = %s` in plugin metadata: your spec names this plugin `%s`."):format(
+          Util.inspect(raw.name),
+          plugin.name
+        )
+      )
     end
     url, dir = nil, nil
   elseif not plugin then
@@ -825,8 +825,7 @@ function Spec:rebuild()
           local has_keys = M.has_field(plugin, "keys")
           local has_actions = M.has_field(plugin, "actions")
           local has_event = plugin.event ~= nil
-          plugin.lazy = (plugin._.dep or Config.options.defaults.lazy or has_keys or has_actions or has_event)
-              and true
+          plugin.lazy = (plugin._.dep or Config.options.defaults.lazy or has_keys or has_actions or has_event) and true
             or false
         end
       end

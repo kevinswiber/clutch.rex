@@ -54,8 +54,13 @@ local function fallback_exec(argv, opts)
   if full ~= "" then
     full = full .. " "
   end
-  full = "{ " .. full .. table.concat(cmd_parts, " ") .. "; } 2>" .. shell_quote(err_file)
-    .. "; printf '%s' $? >" .. shell_quote(code_file)
+  full = "{ "
+    .. full
+    .. table.concat(cmd_parts, " ")
+    .. "; } 2>"
+    .. shell_quote(err_file)
+    .. "; printf '%s' $? >"
+    .. shell_quote(code_file)
 
   local handle = io.popen(full, "r")
   if not handle then
@@ -85,7 +90,8 @@ local function fallback_exec(argv, opts)
     stdout = stdout,
     stderr = stderr,
     timed_out = false,
-  }, nil
+  },
+    nil
 end
 
 --- Run a command synchronously using argv (never through a shell inside Rex).
@@ -138,7 +144,8 @@ function M.start(argv, opts)
         return false
       end,
       kill = function() end,
-    }, nil
+    },
+      nil
   end
   -- Fallback synchronous wrapper for non-Rex environments (e.g. unit tests under luajit/lua)
   local result, err = fallback_exec(argv, opts)
@@ -154,7 +161,8 @@ function M.start(argv, opts)
       return false
     end,
     kill = function() end,
-  }, nil
+  },
+    nil
 end
 
 local popen_state = nil
@@ -241,7 +249,8 @@ echo "$!"
 -- helper whose watchdog couldn't start is never handed out. The wrapper and everything under it
 -- also inherit the reader's descriptor on `f`; they never use it, and nothing waits for `f`'s end
 -- of file.
-local HOLD_WRAPPER = CHILD_OF .. [[
+local HOLD_WRAPPER = CHILD_OF
+  .. [[
 d=$1; shift
 owner=$PPID
 exec 3<&0 </dev/null
@@ -324,19 +333,21 @@ function M.hold(argv, timeout)
           h:wait(1)
           return line, nil, nil
         end
-        return line, {
-          line = line,
-          running = function()
-            return h:running()
-          end,
-          close = function()
-            h:close_stdin()
-            if not h:wait(5) then
-              h:kill("SIGKILL")
-              h:wait(1)
-            end
-          end,
-        }, nil
+        return line,
+          {
+            line = line,
+            running = function()
+              return h:running()
+            end,
+            close = function()
+              h:close_stdin()
+              if not h:wait(5) then
+                h:kill("SIGKILL")
+                h:wait(1)
+              end
+            end,
+          },
+          nil
       end
       local res = h:wait(0.01)
       if res then
@@ -442,7 +453,15 @@ function M.hold(argv, timeout)
     remove_dir()
   end
   if line and group and line:match("^ok") then
-    return line, { line = line, running = function() return nil end, close = close }, nil
+    return line,
+      {
+        line = line,
+        running = function()
+          return nil
+        end,
+        close = close,
+      },
+      nil
   end
   -- No acquisition to acknowledge: end the hold now (the helper may hold what it was started for,
   -- or hang; one that ignores end of file on its input is killed).

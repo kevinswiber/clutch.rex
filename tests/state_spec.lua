@@ -134,8 +134,10 @@ T.test("check resolves against the spec URL without changing origin", function()
   T.assert_eq(res.updates[1].target, fork_head:sub(1, 7))
   T.assert_eq(res.updates[1].behind, 1)
   T.assert_eq(Git.get_origin(dir), repo.url, "origin unchanged")
-  T.assert_true(not Git.rev_parse(dir, "refs/remotes/origin/main") or Git.rev_parse(dir, "refs/remotes/origin/main") ~= fork_head,
-    "origin's refs untouched")
+  T.assert_true(
+    not Git.rev_parse(dir, "refs/remotes/origin/main") or Git.rev_parse(dir, "refs/remotes/origin/main") ~= fork_head,
+    "origin's refs untouched"
+  )
 end)
 
 T.test("an install interrupted before its build ran is not adopted as built", function()

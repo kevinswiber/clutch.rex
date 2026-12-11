@@ -235,10 +235,7 @@ test("loader: priority order, dependencies, lazy require, register() fallback, a
 
   -- Plugin with `plugin/*.lua` auto-entry script
   Fs.mkdir_p(Util.join(plug_dir, "auto_entry", "plugin"))
-  Fs.write_file(
-    Util.join(plug_dir, "auto_entry", "plugin", "01_boot.lua"),
-    "_G.__clutch_test_auto_entry = true\n"
-  )
+  Fs.write_file(Util.join(plug_dir, "auto_entry", "plugin", "01_boot.lua"), "_G.__clutch_test_auto_entry = true\n")
 
   -- Write an imported spec file in lua/plugins/extra.lua
   Fs.write_file(
@@ -587,10 +584,7 @@ test("hardening: owner/repo shorthand, dev.patterns fallback, and self-clean gua
   -- Config lua/ path auto-registration + lua/plugins/<group>/init.lua + helper require + clutch.load({ plugins = ... })
   local mod_cfg = Util.join(tmp_root, "cfg_modular")
   Fs.mkdir_p(Util.join(mod_cfg, "lua", "plugins", "group"))
-  Fs.write_file(
-    Util.join(mod_cfg, "lua", "plugins", "group", "helper.lua"),
-    "return { answer = 99 }\n"
-  )
+  Fs.write_file(Util.join(mod_cfg, "lua", "plugins", "group", "helper.lua"), "return { answer = 99 }\n")
   Fs.write_file(
     Util.join(mod_cfg, "lua", "plugins", "group", "init.lua"),
     [[

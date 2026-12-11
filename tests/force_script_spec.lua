@@ -47,12 +47,15 @@ T.test("a forced update that loses the operation lock after files changed reload
   local repo = T.make_repo("sp", "sp")
   local config = make_config(Util.join(T.tmp, "sp"), repo.url)
   local quiet = function() end
-  T.assert_eq(Script.main({ cmd = "install", config = config }, {
-    print = quiet,
-    reload = function()
-      return { reloaded = true }
-    end,
-  }), 0)
+  T.assert_eq(
+    Script.main({ cmd = "install", config = config }, {
+      print = quiet,
+      reload = function()
+        return { reloaded = true }
+      end,
+    }),
+    0
+  )
   local dir = Config.plugins.sp.dir
   local before = Git.head_commit(dir)
   local target = repo.commit("lua/sp/new.lua", "return 'new'\n")
@@ -102,12 +105,15 @@ local function script_installed(name)
   local repo = T.make_repo(name, name)
   local config = make_config(Util.join(T.tmp, name), repo.url)
   Fs.write_file(config, (Fs.read_file(config):gsub("name = 'sp'", "name = '" .. name .. "'")))
-  T.assert_eq(Script.main({ cmd = "install", config = config }, {
-    print = function() end,
-    reload = function()
-      return { reloaded = true }
-    end,
-  }), 0)
+  T.assert_eq(
+    Script.main({ cmd = "install", config = config }, {
+      print = function() end,
+      reload = function()
+        return { reloaded = true }
+      end,
+    }),
+    0
+  )
   return Config.plugins[name].dir, repo, config
 end
 

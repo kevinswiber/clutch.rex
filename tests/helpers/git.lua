@@ -95,7 +95,12 @@ function M.run(dir, args)
   local res, err = Process.exec(M.argv(args), { cwd = dir, timeout = 60, env = M.env() })
   if not (res and res.ok) then
     error(
-      "git " .. table.concat(args, " ") .. " failed in " .. tostring(dir) .. ": " .. tostring(err or (res and res.stderr)),
+      "git "
+        .. table.concat(args, " ")
+        .. " failed in "
+        .. tostring(dir)
+        .. ": "
+        .. tostring(err or (res and res.stderr)),
       2
     )
   end

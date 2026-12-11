@@ -29,7 +29,11 @@ local passed, failed = 0, 0
 local function assert_eq(actual, expected, msg)
   if actual ~= expected then
     error(
-      (msg or "Assertion failed") .. "\n  expected: " .. Util.inspect(expected) .. "\n  actual:   " .. Util.inspect(actual),
+      (msg or "Assertion failed")
+        .. "\n  expected: "
+        .. Util.inspect(expected)
+        .. "\n  actual:   "
+        .. Util.inspect(actual),
       2
     )
   end
@@ -72,7 +76,10 @@ local function names(list)
 end
 
 math.randomseed(os.time() + math.floor((os.clock() * 1000000) % 1000000))
-local tmp_root = "/tmp/clutch_rex_self_update_test_" .. tostring(os.time()) .. "_" .. tostring(math.random(10000, 99999))
+local tmp_root = "/tmp/clutch_rex_self_update_test_"
+  .. tostring(os.time())
+  .. "_"
+  .. tostring(math.random(10000, 99999))
 Fs.mkdir_p(tmp_root)
 local fx = Fixture.new(tmp_root)
 local real_me = Config.me

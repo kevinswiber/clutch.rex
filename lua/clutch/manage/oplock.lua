@@ -357,7 +357,8 @@ local function acquire_hold(frame)
   if helper.name == "perl" then
     argv = { helper.bin, "-e", HOLD_SCRIPT, M.path(), id }
   else
-    argv = { "/bin/sh", "-c", WRAP_SCRIPT, "sh", M.path(), id, helper.name, helper.bin, tostring(helper.busy), HOLD_CMD }
+    argv =
+      { "/bin/sh", "-c", WRAP_SCRIPT, "sh", M.path(), id, helper.name, helper.bin, tostring(helper.busy), HOLD_CMD }
   end
   local line, h, err = Process.hold(argv, 10)
   if line and h and line:match("^ok %d+$") then

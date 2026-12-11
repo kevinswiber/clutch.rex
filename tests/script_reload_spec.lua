@@ -472,7 +472,9 @@ local function which(name)
   return p ~= "" and p or nil
 end
 
-local rex_bin = type(rex) ~= "table" and getenv("CLUTCH_TEST_NO_SERVER") ~= "1" and (getenv("CLUTCH_TEST_REX") or which("rex"))
+local rex_bin = type(rex) ~= "table"
+    and getenv("CLUTCH_TEST_NO_SERVER") ~= "1"
+    and (getenv("CLUTCH_TEST_REX") or which("rex"))
   or nil
 if type(rex) == "table" then
   io.stderr:write("  SKIP  scratch server: runs only under a standalone interpreter\n")
@@ -492,7 +494,8 @@ else
     local sock = Util.join(base, "rex.sock")
     Fs.mkdir_p(Util.join(base, "home"))
     local env = {
-      "/usr/bin/env", "-i",
+      "/usr/bin/env",
+      "-i",
       "PATH=" .. (os.getenv("PATH") or "/usr/bin:/bin"),
       "HOME=" .. Util.join(base, "home"),
       "XDG_CONFIG_HOME=" .. Util.join(base, "xdg", "config"),
@@ -515,8 +518,15 @@ else
       return argv
     end
     local server = cmd({
-      "server", "run", "--listen", "unix://" .. sock, "--state-dir", Util.join(base, "rexstate"),
-      "--restore=false", "--config", config,
+      "server",
+      "run",
+      "--listen",
+      "unix://" .. sock,
+      "--state-dir",
+      Util.join(base, "rexstate"),
+      "--restore=false",
+      "--config",
+      config,
     })
     T.assert_true(Process.start(server, { detach = true }), "start scratch server")
     local up = false
@@ -541,7 +551,9 @@ else
       T.assert_true(text:find("broken after install", 1, true), text)
       T.assert_true(res.code ~= 0, "exits nonzero: " .. text)
       local pointer = Util.json_decode(Fs.read_file(Util.join(paths.state, "jobs", "last.json")) or "{}")
-      local last = Util.json_decode(Fs.read_file(Util.join(paths.state, "jobs", "runs", tostring(pointer.id), "status.json")) or "{}")
+      local last = Util.json_decode(
+        Fs.read_file(Util.join(paths.state, "jobs", "runs", tostring(pointer.id), "status.json")) or "{}"
+      )
       T.assert_eq(last.ok, false, Util.inspect(last))
       T.assert_eq(last.reloaded, false, Util.inspect(last))
       T.assert_true(tostring(last.reload_error):find("broken after install", 1, true), Util.inspect(last))

@@ -356,7 +356,10 @@ function M.list_dir(dir)
   local entries = {}
   local seen = {}
   local function scan(flag, kind)
-    local res = Process.exec({ "/usr/bin/find", dir, "-mindepth", "1", "-maxdepth", "1", "-type", flag }, { timeout = 5 })
+    local res = Process.exec(
+      { "/usr/bin/find", dir, "-mindepth", "1", "-maxdepth", "1", "-type", flag },
+      { timeout = 5 }
+    )
     if not res or not res.ok then
       return
     end
@@ -374,7 +377,10 @@ function M.list_dir(dir)
   if #entries > 0 then
     -- With -L, find follows links, so `-type l` only matches links whose target is missing
     -- (or that loop). A second process, but only when the directory has links at all.
-    local broken = Process.exec({ "/usr/bin/find", "-L", dir, "-mindepth", "1", "-maxdepth", "1", "-type", "l" }, { timeout = 5 })
+    local broken = Process.exec(
+      { "/usr/bin/find", "-L", dir, "-mindepth", "1", "-maxdepth", "1", "-type", "l" },
+      { timeout = 5 }
+    )
     local names = {}
     for line in ((broken and broken.stdout) or ""):gmatch("[^\n]+") do
       names[Util.basename(Util.norm(line))] = true

@@ -39,7 +39,6 @@ T.test("head_commit reads HEAD, loose refs, packed refs, and detached HEADs with
   T.assert_eq(Git.head_commit(Util.join(T.tmp, "nowhere")), nil)
 end)
 
-
 T.test("dev, dir, and symlinked plugins are never held back; untracked installs are adopted", function()
   local base = Util.join(T.tmp, "exempt")
   local opts = T.options(base)
@@ -126,6 +125,5 @@ T.test("install.missing starts one background build for held-back plugins", func
     error(err, 0)
   end
 end)
-
 
 T.finish()

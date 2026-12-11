@@ -73,7 +73,12 @@ function M.read_disk()
   if reason:sub(1, #prefix) == prefix then
     reason = reason:sub(#prefix + 1)
   end
-  return nil, "Could not read build records from " .. path .. " (" .. reason .. "). Restore read access or a valid backup, then retry."
+  return nil,
+    "Could not read build records from "
+      .. path
+      .. " ("
+      .. reason
+      .. "). Restore read access or a valid backup, then retry."
 end
 
 ---@return table<string, ClutchBuildRecord>
