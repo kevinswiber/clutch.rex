@@ -309,19 +309,34 @@ M.ABANDON_SECONDS = 24 * 3600
 
 --- Whether run `id`'s record is final: it finished, its launcher recorded an exit, or it is an
 --- earlier version's status file. Only final runs count against `KEEP_RUNS`.
+---
+--- `recorded` says whether the run has a status at all: false when there is no status file (or
+--- what is there, read in full, is no status), and nil when that can't be told, because the file
+--- is there and couldn't be read. A read that failed says nothing about the run: it is not a
+--- reservation that never recorded a status.
 ---@param id string
 ---@param legacy boolean
 ---@return boolean final
----@return boolean recorded whether the run has a status file at all
+---@return boolean? recorded
 local function run_final(id, legacy)
   if legacy then
     return true, true
   end
-  local data = read_json(M.run_path(id))
+  local content, _, missing = Fs.read_all(M.run_path(id))
+  local data
+  if content and content ~= "" then
+    local ok, decoded = pcall(Util.json_decode, content)
+    data = ok and type(decoded) == "table" and decoded or nil
+  end
   if data and data.state == "finished" then
     return true, true
   end
-  return Fs.fast_file_exists(M.exit_path(id)), data ~= nil
+  ---@type boolean?
+  local recorded = data ~= nil
+  if content == nil and not missing then
+    recorded = nil
+  end
+  return Fs.fast_file_exists(M.exit_path(id)), recorded
 end
 
 --- Whether the process that owns unfinished run `id` is known to be gone: it recorded a pid
@@ -334,13 +349,122 @@ local function owner_gone(id)
   return pid ~= nil and pid > 1 and not M.alive(pid)
 end
 
+--- Whether run `id` is still working as far as anyone can tell: recorded as running, with no
+--- exit status, and its process not known to be gone.
+---@param id string
+---@return boolean
+local function working(id)
+  local run = M.run(id)
+  return run ~= nil and run.state == "running" and not run.exited and not owner_gone(id)
+end
+
+--- Whether run `id`'s own record says that its operation is over: its status is `finished` or
+--- `reloading` (the reload comes after the operation), or its launcher recorded an exit status.
+--- False whenever the record doesn't say so, so also when the status can't be read right now.
+--- Reads files only.
+---@param id string
+---@return boolean
+local function over(id)
+  local run = M.run(id)
+  return run ~= nil and (run.state == "finished" or run.state == "reloading" or run.exited == true)
+end
+
+--- Where the background runs that hold the operation lock say so, one file per hold.
+---@return string
+function M.claims_dir()
+  return Util.join(M.dir(), "locks")
+end
+
+--- The file in which a background run claims the hold `identity` (the hold's line in the lock
+--- file, `<time>-<rand>-<clock> <pid>`); its content is the run's id. Nil for anything that
+--- isn't such a line: the file's name is made from it.
+---
+--- A hold's line is its own, so each file is written and removed by one run for one hold
+--- (`M.note_lock`, `M.clear_lock`): no run can change what another claims, and whoever asks
+--- reads one file, the one named after the line the lock file has now (`M.lock_holder`).
+---@param identity any
+---@return string?
+function M.lock_path(identity)
+  if type(identity) ~= "string" then
+    return nil
+  end
+  local time, rand, clock, pid = identity:match("^(%d+)%-(%d+)%-(%d+) (%d+)$")
+  if not time or #identity > 100 then
+    return nil
+  end
+  return Util.join(M.claims_dir(), ("%s-%s-%s-%s"):format(time, rand, clock, pid))
+end
+
+--- Claim the operation lock for run `id`, which took it as `identity` (see `Oplock.on_acquire`).
+---@param id string
+---@param identity string the hold's line in the lock file
+---@return boolean ok
+function M.note_lock(id, identity)
+  local path = M.lock_path(identity)
+  if not path or not M.valid_id(id) then
+    return false
+  end
+  Fs.mkdir_p(M.claims_dir())
+  return (Fs.write_file(path, id .. "\n"))
+end
+
+--- Take the claim to the hold `identity` back: its run is about to release it
+--- (`Oplock.on_release`, while it still has the lock). Without this the lock file keeps the
+--- hold's line until the next holder writes its own, which it does a moment after it has the
+--- lock; a start refused in that moment would name this run, which is still `running` while it
+--- writes its result.
+---
+--- Not held back by `Oplock.ensure()`: the claim is this hold's own file, and a run that lost
+--- the lock should claim nothing either. A file that can't be removed is emptied instead.
+---@param identity string
+---@return boolean ok false when the claim is still there
+function M.clear_lock(identity)
+  local path = M.lock_path(identity)
+  if not path or os.remove(path) then
+    return true
+  end
+  -- Not removed: because nothing is there, or because it can't be. Only the first is done.
+  local _, _, missing = Fs.read_all(path)
+  if missing then
+    return true
+  end
+  local f = io.open(path, "w")
+  if f then
+    f:close()
+    return true
+  end
+  return false
+end
+
+--- The background run that holds the operation lock, given the holder's line in the lock file
+--- (`Oplock.held`): the run that claims that very line (`M.lock_path`), while it is still
+--- working.
+---
+--- Nil whenever that can't be told: the holder is no background run of this state directory (an
+--- operation called from Lua, a run recorded elsewhere), the run has ended or left an exit
+--- status, or its process is known to be gone. The latest run says nothing about the lock: a
+--- Check for Updates runs without it, and a run is published before it asks for it.
+---@param line? string
+---@return string? id
+function M.lock_holder(line)
+  local path = M.lock_path(line)
+  local claim = path and Fs.read_file(path)
+  local id = claim and claim:gsub("%s+$", "")
+  if not id or not M.valid_id(id) or not working(id) then
+    return nil
+  end
+  return id
+end
+
 --- Prune run records. The newest `KEEP_RUNS` finished runs are kept (the latest run's and
 --- `keep`'s always), older finished runs are removed. A run that hasn't finished (it may still
 --- be running, e.g. a long `check`, or its machine slept) is never counted, and is removed only
 --- once abandoned: a reservation that never recorded a status after `CONFIRM_SECONDS`, or a run
 --- that hasn't finished after `ABANDON_SECONDS` and whose process is gone (`owner_gone`; one
---- `ps` per such run). Age alone never removes a run that recorded a status. Ids start with the
---- time the run was reserved, so they sort by age.
+--- `ps` per such run). Age alone never removes a run that recorded a status, and a status that
+--- couldn't be read this time is not a missing one: that run is left as it is. Ids start with the
+--- time the run was reserved, so they sort by age. A claim to the operation lock that wasn't
+--- taken back goes once its run is known to be over or is removed here.
 ---@param keep? string
 function M.prune_runs(keep)
   local now = os.time()
@@ -348,6 +472,8 @@ function M.prune_runs(keep)
   local protect = { [tostring(keep)] = true, [tostring(pointer and pointer.id)] = true }
   local final = {}
   local kept = 0
+  ---@type table<string, boolean> the runs this call removed (a removal that failed isn't one)
+  local removed = {}
   for _, entry in ipairs(Fs.list_dir(M.runs_dir())) do
     local id, legacy
     if entry.type == "directory" then
@@ -363,10 +489,10 @@ function M.prune_runs(keep)
         kept = kept + (done and 1 or 0)
       elseif done then
         final[#final + 1] = { path = entry.path, id = id, time = time }
-      elseif not recorded and now - time > M.CONFIRM_SECONDS then
-        Fs.rm_rf(entry.path)
+      elseif recorded == false and now - time > M.CONFIRM_SECONDS then
+        removed[id] = Fs.rm_rf(entry.path) == true
       elseif recorded and now - time > M.ABANDON_SECONDS and owner_gone(id) then
-        Fs.rm_rf(entry.path)
+        removed[id] = Fs.rm_rf(entry.path) == true
       end
     end
   end
@@ -380,7 +506,22 @@ function M.prune_runs(keep)
     if kept < M.KEEP_RUNS then
       kept = kept + 1
     else
-      Fs.rm_rf(r.path)
+      removed[r.id] = Fs.rm_rf(r.path) == true
+    end
+  end
+  -- Claims to the operation lock (`M.lock_path`) that weren't taken back: a run killed while it
+  -- held the lock leaves one. A claim goes only on what is known: the claim itself could be
+  -- read, and it is empty (`M.clear_lock` emptied it), or names a run that was removed just
+  -- now or whose own record says that it is over (`over`). Everything else stays: a file whose
+  -- name isn't a claim's (`Fs.write_file` keeps a temporary file beside the claim it is about
+  -- to publish), a claim that can't be read right now, one whose run's status can't be, and
+  -- one of a run that may still work. A claim that stays costs nothing: it counts only while
+  -- the lock file has its line (`M.lock_holder`).
+  for _, entry in ipairs(Fs.list_dir(M.claims_dir())) do
+    local content = entry.type == "file" and entry.name:match("^%d+%-%d+%-%d+%-%d+$") and Fs.read_file(entry.path)
+    local id = content and content:gsub("%s+$", "")
+    if id and (id == "" or (M.valid_id(id) and (removed[id] or over(id)))) then
+      os.remove(entry.path)
     end
   end
 end
@@ -525,19 +666,19 @@ end
 ---@param cmd string
 ---@param args? table<string, any> script arguments (plugin, force, dry_run, reload, ...)
 ---@param opts? {at_load?: boolean, ctx?: RexContext}
----@return {started: boolean, cmd: string, id?: string, log?: string, error?: string, busy?: string}
+---@return {started: boolean, cmd: string, id?: string, log?: string, error?: string, busy?: string, blocker?: string} `blocker`: with `busy`, the id of the background run that holds the lock, when the lock names one (`M.lock_holder`)
 function M.start(cmd, args, opts)
   opts = opts or {}
   if not M.COMMANDS[cmd] then
     return { started = false, cmd = cmd, error = "Unknown clutch.rex command: " .. tostring(cmd) }
   end
-  local held, age = Oplock.held()
+  local held, age, holder = Oplock.held()
   if held then
     local msg = ("Another clutch.rex operation is running (lock %s%s)"):format(
       Oplock.path(),
       age and (", held for " .. age .. "s") or ""
     )
-    return { started = false, cmd = cmd, busy = msg, error = msg }
+    return { started = false, cmd = cmd, busy = msg, error = msg, blocker = M.lock_holder(holder) }
   end
   local cli = Process.find_rex_cli()
   if not cli then

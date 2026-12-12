@@ -11,6 +11,8 @@
 -- The pane's command sets the terminal up so keys arrive one at a time without waiting
 -- (`keys=true`, see `M.PANE_SH`): `q` or Ctrl-C closes the view while the run works, any key
 -- once it has ended. Without that it waits for Enter.
+-- Opened in place of an operation that didn't start because this run was going (`blocked=CMD`,
+-- see `UI.show_started`), it says so above the run's output.
 -- Run by hand it prints the output as it is, with no escape sequences, and returns when the run
 -- ends.
 local Fs = require("clutch.core.fs")
@@ -57,7 +59,7 @@ M.PANE_SH = Pane.SH
 
 local ESC = Pane.ESC
 local RESET, DIM = Pane.RESET, Pane.DIM
-local RED, GREEN = Pane.RED, Pane.GREEN
+local RED, GREEN, YELLOW = Pane.RED, Pane.GREEN, Pane.YELLOW
 local CLEAR_LINE = Pane.CLEAR_LINE
 local SPINNER = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
 
@@ -121,7 +123,7 @@ end
 ---@field alive? fun(pid: number): boolean (default: `Job.alive`)
 
 --- Follow a run until it ends. Returns 0 when it succeeded, 1 otherwise.
----@param o? {id?: string, pane?: boolean, keys?: boolean} the run (default: the latest), whether this is the pane, and whether it may poll for keys
+---@param o? {id?: string, pane?: boolean, keys?: boolean, blocked?: string} the run (default: the latest), whether this is the pane, whether it may poll for keys, and the command that didn't start because this run was going
 ---@param env? ClutchWatchEnv
 ---@return integer
 function M.main(o, env)
@@ -209,10 +211,19 @@ function M.main(o, env)
     end
   end
 
+  -- Opened in place of an operation that didn't start because this run holds the lock (see
+  -- `UI.show_started`). Said first, and so that it stays true once this run has ended.
+  local blocked = (st and o.blocked and M.TITLES[o.blocked])
+      and (M.TITLES[o.blocked] .. " didn't start: this was running. Start it again once it is done.")
+    or nil
+
   refocus()
   if pane then
     local title = "Plugins: " .. (M.TITLES[st and st.cmd] or "Background Run")
     write(Pane.start(title))
+    if blocked then
+      write(YELLOW .. blocked .. RESET .. "\n")
+    end
     local notes = {}
     -- An earlier run, opened again: say so before its output, which may read like news.
     if st and type(st.started_at) == "number" and now() - st.started_at > 60 then
@@ -225,6 +236,8 @@ function M.main(o, env)
       write(DIM .. table.concat(notes, " · ") .. RESET .. "\n")
     end
     write("\n")
+  elseif blocked then
+    write(blocked .. "\n")
   end
 
   if not id or not st then

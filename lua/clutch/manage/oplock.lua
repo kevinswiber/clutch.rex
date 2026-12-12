@@ -36,6 +36,22 @@ local Win = require("clutch.core.win")
 ---@class ClutchManageOplock
 local M = {}
 
+--- Called with a hold's identity (its line in the lock file) each time this Lua state takes the
+--- lock anew, never on re-entry. A background run sets it to record that it is the holder
+--- (`Job.note_lock`), so a start refused meanwhile can show that run. A listener that raises
+--- doesn't fail the acquisition.
+---@type fun(identity: string)?
+M.on_acquire = nil
+
+--- Called with a hold's identity when its last level is released, before the helper is closed
+--- (so while this state still has the lock, unless it lost it): the place to take back what
+--- `on_acquire` recorded (`Job.clear_lock`), so that nothing names this hold once the lock is
+--- free. Not called for a hold that was retired or whose process died. A listener must change
+--- nothing but what is its own: it also runs for a hold that lost the lock. One that raises
+--- doesn't keep the lock held.
+---@type fun(identity: string)?
+M.on_release = nil
+
 --- Prefix of the error `ensure()` raises when the lock was lost.
 M.LOST = "clutch.rex lost the operation lock"
 
@@ -306,15 +322,16 @@ end
 --- Whether another process holds the lock, without taking it.
 ---@return boolean held
 ---@return integer? age seconds the holder has held it, when known
+---@return string? holder the holder's line in the lock file, when it could be read
 function M.held()
   local a = active()
   if a and a ~= RETIRED then
-    return false, nil
+    return false, nil, nil
   end
   if locked() then
-    return true, held_for()
+    return true, held_for(), recorded()
   end
-  return false, nil
+  return false, nil, nil
 end
 
 ---@param age? integer
@@ -402,6 +419,9 @@ local function acquire_hold(frame)
   if line and h and line:match("^ok %d+$") then
     local pid = line:match("^ok (%d+)$")
     current = { holder = h, identity = id .. " " .. pid, depth = 1, frame = frame, changes = {} }
+    if M.on_acquire then
+      pcall(M.on_acquire, current.identity)
+    end
     return current, nil
   end
   if h then
@@ -459,6 +479,9 @@ local function release_hold(hold)
   hold.depth = hold.depth - 1
   if hold.depth > 0 then
     return
+  end
+  if M.on_release then
+    pcall(M.on_release, hold.identity)
   end
   current = nil
   close(hold)

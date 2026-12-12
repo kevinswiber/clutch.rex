@@ -2117,6 +2117,88 @@ text on screen without the record above, but it makes the report viewer the firs
 changes something, from a `rex do` script that then needs a second way to say who is asking.
 Not built; see "Revisit if".
 
+The pickers that are left were tidied (2026-12-11). Rex documents 16 icon names; the pickers
+used 21 others (SF Symbols names such as `exclamationmark.triangle`), on two rows in three; by
+Rex's documentation such a row gets no icon and a warning (not observed: no app was attached to
+the scratch server). None of the 16 says "warning" or "done", so an icon now says
+what kind of thing a row is about (`package` a plugin, `document` something to read, `branch`
+work with git, `tag` the locked commit, `gear` a build or the config, `clock` history and
+timings, `terminal` shells, `folder` a directory, `plus` an install), and what needs attention
+is a word or two in the row's `detail`, at its far end: `not installed`, `needs build`,
+`held back`, `error` on a plugin, `needs approval` on a plugin's hooks. Rows that only said
+something went where they can be read: why clutch.rex doesn't update itself is in Details (its
+row is marked `doesn't update itself`); disabled plugins and unused directories are in Status
+and no longer in **Manage a Plugin…**, where nothing could be done with them; and when no
+plugin ships shell hooks, **Plugins: Shell Hooks** opens its overview at once instead of a
+picker with one row saying so. A test reads every icon name in `ui.lua` and `actions.lua`.
+
+A start refused because another operation holds the lock shows that operation (2026-12-11).
+It answered with a picker row holding the lock file's path, which says neither what is running
+nor when it ends. `UI.show_started` now opens the pane of the background run that holds the
+lock (`cmd=watch job=ID blocked=CMD`), whose first line says which operation didn't start and
+to start it again once this one is done; on a scratch server a Sync refused during an Install
+opened the Install's pane and followed it to its end. The refused operation isn't queued to run
+afterwards: it would act on a state the user hasn't seen yet, and the first run's result often
+changes what they want next.
+
+Which run that is has to be known, not guessed. The first version took the latest run while it
+was `started` or `running` (external review, 2026-12-11): a Check for Updates started by hand
+is the latest run and works without the lock, a run is published before it asks for the lock,
+and a run that died without an exit record stays `running` for good, so the pane could show an
+operation that wasn't in the way and tell the user to wait for it. Now the holder says so. A
+run that takes the lock claims that hold: it writes its id into a file named after the hold's
+line in the lock file (`jobs/locks/<time>-<rand>-<clock>-<pid>`; `Oplock.on_acquire`, which
+the script sets for a recorded run, and `Job.note_lock`), and removes the file just before it
+lets the lock go (`Oplock.on_release`, `Job.clear_lock`). `Job.start` reads the holder's line
+with the same look that found the lock busy, reads the one file named after it, and names a
+`blocker` only when that file names a run that is `running`, has no exit status, and whose
+process isn't known to be gone (`Job.lock_holder`). A lock held by anything else (an operation
+called from Lua, which claims nothing; a run of another state directory) has a line with no
+claim, and a claim that can't be read names nobody: then the picker answers as before, with
+the lock's path. A line that isn't a holder's makes no file name.
+
+One file per hold, because every hold's line is its own: a run writes and removes only the
+claim to its own hold, so nothing a run does can change what another claims, and finding the
+holder is one read however many runs there are. The first design was one record that every
+holder rewrote (`jobs/lock-holder.json`), and each review found another way for two holders to
+meet in it (2026-12-11): a run that had released the lock was still named, because its record
+was still there in the moment in which the next holder had the lock but the lock file still
+had the old line (a helper takes the lock, then writes its line); removing the record on
+release fixed that and let a run that had lost its lock (its helper was killed) read its own
+record, and then delete the one its successor wrote in between. Guarding the shared file would
+have narrowed that window; a file per hold has none. So the claim is removed before the
+release, and that isn't held back by `Oplock.ensure()`: it is the hold's own file, and a run
+that lost the lock should claim nothing either. Looking through the run directories for a
+claim was the other way to keep claims apart; it costs more the more unfinished runs there are.
+
+What is left is all in that one moment, after a holder whose claim is still there, and it
+costs a pane on the wrong run, never the lock: a run killed while it held the lock whose
+process is alive for all anyone can tell (no pid recorded, or the pid in use again); a run
+that lost its lock and hasn't reached its next `ensure()` or its release; and a claim that
+could neither be removed nor emptied (a state directory that turned read-only).
+
+Claims that weren't taken back (a run killed while it held the lock) go with a later pruning
+of runs, and only on what is known. The first pruning removed every file in `jobs/locks/` that
+didn't name a working run, and took a read that failed for an empty claim (external review,
+2026-12-11): it deleted the temporary file a run was about to rename into its claim, and a
+live claim it couldn't read for a moment. Now a claim goes when its name is a claim's, it
+could be read, and it is empty (emptied on release) or names a run that is removed in the same
+pruning or whose own record says `finished`, `reloading`, or an exit status. A claim that
+can't be read, one whose run's status can't be, one of a run that may still work, and
+everything under another name stay. That can leave a few bytes behind (a claim that names a
+run nobody has a record of); a claim that stays is harmless, since it counts only while the
+lock file has its line, and a claim that goes too early costs the pane.
+
+The same review of the pruning found the rule broken one step earlier, in code older than the
+claims (external review, 2026-12-11): the pruning of run directories took a status it couldn't
+read for a reservation that never recorded one, and removes those after a minute. One read
+that failed at the wrong moment deleted the status and the log of an operation that had been
+running for longer than that, and its claim with them. Now the pruning reads the status with
+`Fs.read_all`, which tells a file that isn't there from one that couldn't be read, and leaves a
+run alone when it couldn't; and a run counts as removed (which takes its claim along) only
+when the removal succeeded. `Job.clear_lock` asks the same way before it decides that there is
+no claim to take back.
+
 A report can be longer than the pane, and a reader starts at the top, so the viewer draws the
 screen itself (`clutch.pane`): when the lines don't fit it shows a page and scrolls with the
 arrow keys, `j`/`k`, Space/`b`, Page Down/Up, `g`/`G`; `q` or Esc closes. It asks Rex for the
@@ -2154,9 +2236,7 @@ close than the run view, and nothing to build on when a view needs to act on a r
   list of facts, the shell overview the three loader lines, and Review Hooks a list of hook
   files without their text: with `ui.pane = false`, or from a session on another Rex server,
   `cmd=report report=shell plugin=NAME` in a terminal is the way to read a hook). Reading a hook
-  and approving it are two trips through the palette. Most of the icon
-  names the pickers use are not among the 16 Rex documents; by its documentation such a row
-  gets no icon and a warning (not observed: no app was attached to the scratch server).
+  and approving it are two trips through the palette.
 - A report is made inside an action, so it has the action's 30 seconds, as it had in the
   picker; the pane shows no progress meanwhile, only what it is waiting for.
 - A report needs clutch.rex's actions (`actions.enabled`); with them off there is no palette

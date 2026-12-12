@@ -260,6 +260,52 @@ T.test("abandoned reservations and runs are pruned separately (review 4)", funct
   assert_true(Fs.is_dir(Job.run_dir(exited)), "a run with an exit record is final and within the limit")
 end)
 
+T.test("a run whose status can't be read right now is not taken for a reservation", function()
+  setup("prune_unreadable")
+  -- An Install that has been running for 80 seconds, and a newer Check that is the latest run.
+  local install = fake_run(Job.CONFIRM_SECONDS + 20, "running")
+  Fs.write_file(Job.log_path(install), "clutch.rex install\n")
+  local status = assert(Fs.read_file(Job.run_path(install)))
+  local check = fake_run(5, "running")
+  Job.publish(check)
+  local saved = { read_all = Fs.read_all, read_file = Fs.read_file, rm_rf = Fs.rm_rf }
+  local failed, removals = 0, 0
+  local ok, err = pcall(function()
+    -- One pruning in which the status is there and can't be read.
+    for _, name in ipairs({ "read_all", "read_file" }) do
+      Fs[name] = function(path)
+        if path == Job.run_path(install) then
+          failed = failed + 1
+          return nil, "Input/output error", false
+        end
+        return saved[name](path)
+      end
+    end
+    ---@diagnostic disable-next-line: duplicate-set-field -- counts what the pruning removes
+    Fs.rm_rf = function(path)
+      removals = removals + 1
+      return saved.rm_rf(path)
+    end
+    Job.prune_runs()
+    Fs.read_all, Fs.read_file, Fs.rm_rf = saved.read_all, saved.read_file, saved.rm_rf
+    assert_true(failed > 0, "the pruning looked at the status")
+    assert_eq(removals, 0, "nothing is removed")
+    assert_eq(Fs.read_file(Job.run_path(install)), status, "the status is kept")
+    assert_eq(Fs.read_file(Job.log_path(install)), "clutch.rex install\n", "and the log")
+
+    -- Read again, it is a run that recorded a status: age alone doesn't remove it.
+    Job.prune_runs()
+    assert_eq(Job.run(install).state, "running")
+    -- A status file that isn't there is another matter: that reservation goes.
+    os.remove(Job.run_path(install))
+    Job.prune_runs()
+    assert_true(not Fs.is_dir(Job.run_dir(install)), "a reservation that never recorded a status goes")
+    assert_true(Fs.is_dir(Job.run_dir(check)))
+  end)
+  Fs.read_all, Fs.read_file, Fs.rm_rf = saved.read_all, saved.read_file, saved.rm_rf
+  assert_true(ok, err)
+end)
+
 T.test("an unfinished run whose process is alive, or unknown, is never pruned by age (review 5)", function()
   setup("prune_alive")
   local pid = live_pid()

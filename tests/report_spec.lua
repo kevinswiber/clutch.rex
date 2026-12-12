@@ -11,6 +11,7 @@ package.path = root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;" .. pa
 package.path = root_dir .. "/tests/?.lua;" .. package.path
 
 local Actions = require("clutch.actions")
+local Fs = require("clutch.core.fs")
 local Config = require("clutch.core.config")
 local Git = require("clutch.manage.git")
 local Job = require("clutch.manage.job")
@@ -1724,10 +1725,9 @@ T.test("ui: the hub and a plugin's picker choose; what there is to read opens in
     local detail = picks[4].items[1]
     assert_eq(detail.id .. " " .. detail.title, "details Details")
     assert_true(detail.subtitle:find("^loaded"), "Details says the plugin's state: " .. tostring(detail.subtitle))
-    -- Nothing to read is left in the picker: every row but the reason clutch.rex has no
-    -- Update is something to choose.
+    -- Nothing to read is left in the picker: every row is something to choose.
     for _, item in ipairs(picks[4].items) do
-      assert_true(item.id == "info:managed" or not item.id:find("^info:"), item.id)
+      assert_true(not item.id:find("^info:"), item.id)
     end
     assert_eq(#calls, 2)
     has(calls[2], " pane=true plugin=clutch.rex report=status")
@@ -1781,6 +1781,16 @@ T.test("ui: the hub and a plugin's picker choose; what there is to read opens in
       assert_eq(picks[14].items[1].subtitle, "another clutch.rex operation is running")
       assert_eq(#calls, 4, "neither opens a pane")
 
+      -- No plugin ships hooks: there is nothing to choose, so the overview opens at once.
+      Manage.shell_status = function()
+        return { loader_dir = "/data/shell", snippets = {}, plugins = {} }
+      end
+      UI.show_shell(ctx)
+      assert_eq(#picks, 14, "no picker")
+      assert_eq(#calls, 5)
+      has(calls[5], " pane=true report=shell")
+      lacks(calls[5], "plugin=")
+
       -- Every icon in these pickers is one Rex has.
       local known = {}
       for _, icon in ipairs({ "document", "folder", "branch", "terminal", "code", "server", "database", "package" }) do
@@ -1789,9 +1799,9 @@ T.test("ui: the hub and a plugin's picker choose; what there is to read opens in
       for _, icon in ipairs({ "globe", "link", "person", "tag", "clock", "star", "gear", "plus" }) do
         known[icon] = true
       end
-      for i = 6, #picks do
+      for i = 1, #picks do
         for _, item in ipairs(picks[i].items) do
-          assert_true(item.icon == nil or known[item.icon], "icon " .. tostring(item.icon) .. " of " .. item.title)
+          assert_true(known[item.icon], "icon " .. tostring(item.icon) .. " of " .. item.title)
         end
       end
     end)
@@ -1857,11 +1867,25 @@ T.test("actions: from the palette a report opens the pane; asked by anything els
     -- Shell Hooks is something to choose in: a picker for the palette, here and for a session
     -- elsewhere. Any other caller gets the states, or with action=review one plugin's hooks
     -- to read (what the report viewer asks from its pane).
+    local shell_status = Manage.shell_status
+    Manage.shell_status = hooks_status
+    local chose, why_not = pcall(function()
+      assert_eq(actions.clutch_shell.run(palette, {}), nil)
+      assert_eq(#picks, 8)
+      assert_eq(picks[8].title, "Plugins: Shell Hooks")
+      actions.clutch_shell.run(remote, {})
+      assert_eq(#picks, 9)
+      assert_eq(picks[9].title, "Plugins: Shell Hooks")
+    end)
+    Manage.shell_status = shell_status
+    assert_true(chose, why_not)
+    assert_eq(#calls, before)
+    -- No plugin here ships hooks, so there is nothing to choose: the palette gets the overview.
     assert_eq(actions.clutch_shell.run(palette, {}), nil)
-    assert_eq(#picks, 8)
-    assert_eq(picks[8].title, "Plugins: Shell Hooks")
-    actions.clutch_shell.run(remote, {})
     assert_eq(#picks, 9)
+    assert_eq(#calls, before + 1)
+    has(calls[#calls], " pane=true report=shell")
+    before = #calls
     assert_eq(type(actions.clutch_shell.run(api, {}).plugins), "table")
     local review = actions.clutch_shell.run(api, { action = "review", plugin = "nope" })
     assert_eq(review.name, "nope")
@@ -1872,6 +1896,181 @@ T.test("actions: from the palette a report opens the pane; asked by anything els
     assert_eq(err, "action=review needs plugin=NAME")
     assert_eq(#picks, 9)
     assert_eq(#calls, before)
+
+    -- Reload Rex Config: the palette hears of a failure in a picker; every caller gets the result.
+    local saved = Manage.reload_config
+    local reloaded = true
+    Manage.reload_config = function()
+      return reloaded and { reloaded = true } or { reloaded = false, error = "the server said no" }
+    end
+    local done, why = pcall(function()
+      assert_eq(actions.clutch_reload.run(palette, {}).reloaded, true)
+      assert_eq(#picks, 9, "nothing to say about a reload that worked")
+      reloaded = false
+      assert_eq(actions.clutch_reload.run(api, {}).error, "the server said no")
+      assert_eq(#picks, 9, "no picker for a caller that isn't the palette or a key")
+      assert_eq(actions.clutch_reload.run(palette, {}).reloaded, false)
+      assert_eq(picks[10].title, "Reload Rex Config")
+      assert_eq(picks[10].items[1].title, "Reload failed")
+      assert_eq(picks[10].items[1].subtitle, "the server said no")
+    end)
+    Manage.reload_config = saved
+    assert_true(done, why)
+  end)
+end)
+
+T.test("ui: pickers use Rex's own icons, flag what needs attention, and hold nothing only to read", function()
+  setup("ui_tidy")
+  -- The 16 icon names Rex documents. Any other name gets no icon and a warning.
+  local known = {}
+  for _, icon in ipairs({ "document", "folder", "branch", "terminal", "code", "server", "database", "package" }) do
+    known[icon] = true
+  end
+  for _, icon in ipairs({ "globe", "link", "person", "tag", "clock", "star", "gear", "plus" }) do
+    known[icon] = true
+  end
+  -- Every icon name written in the code that builds pickers.
+  for _, file in ipairs({ "ui.lua", "actions.lua" }) do
+    local src = assert(Fs.read_file(Util.join(root_dir, "lua", "clutch", file)))
+    for icon in src:gmatch('icon = "([^"]*)"') do
+      assert_true(known[icon], file .. " uses the icon `" .. icon .. "`, which Rex doesn't have")
+    end
+  end
+
+  local plugins = {
+    plugin("fine", { loaded = true }),
+    plugin("lazy", { lazy = true }),
+    plugin("missing", { installed = false }),
+    plugin("unbuilt", { needs_build = "the build has not run yet", build = { error = "exit 2" } }),
+    plugin("partial", { incomplete = "x", checkout_incomplete = true, held_back = true }),
+    plugin("held", { held_back = true, dependencies = { "fine" } }),
+    plugin("bad", { error = "boom" }),
+    plugin("dangling", { installed = false, broken = "points nowhere" }),
+    plugin("here", { local_plugin = true, loaded = true }),
+    plugin("clutch.rex", { me = true, managed = false, skip_reason = "its checkout is a symlink", loaded = true }),
+  }
+  local saved = { Manage.status, Manage.log, Job.last }
+  Manage.status = function()
+    return {
+      root = "/p",
+      setup_ms = 1.5,
+      plugins = plugins,
+      disabled = { "off" },
+      to_clean = { { name = "stale", dir = "/p/stale" } },
+    }
+  end
+  Manage.log = function()
+    return { fine = { { short = "abc1234", subject = "fix", author = "A", date = "2026-01-01" } } }
+  end
+  with_rex(function()
+    return nil, "no window"
+  end, function(picks)
+    local function ids(p)
+      local out = {}
+      for _, item in ipairs(p.items) do
+        out[#out + 1] = item.id
+      end
+      return table.concat(out, " ")
+    end
+    local ok, err = pcall(function()
+      -- Manage a Plugin…: the plugins there are to choose, and nothing else. One that needs
+      -- attention says so at the far end of its row.
+      UI.show_plugins()
+      assert_eq(#picks[1].items, #plugins, "no rows for disabled plugins or unused directories")
+      local flags = {}
+      for _, row in ipairs(picks[1].items) do
+        assert_eq(row.icon, "package")
+        flags[#flags + 1] = row.title .. "=" .. tostring(row.detail)
+      end
+      assert_eq(
+        table.concat(flags, " "),
+        "fine=nil lazy=nil missing=not installed unbuilt=needs build partial=incomplete held=held back"
+          .. " bad=error dangling=broken here=nil clutch.rex=nil"
+      )
+      -- Status without the pane is the same list with what Status also reports.
+      UI.report("status")
+      assert_eq(#picks[2].items, #plugins + 2)
+      assert_eq(ids(picks[2]):match("disabled:off clean:stale$"), "disabled:off clean:stale")
+
+      -- A plugin's picker: only what can be done with it. That clutch.rex doesn't update
+      -- itself is said on Details, which has the reason.
+      UI.show_plugin_detail(plugins[10])
+      assert_eq(ids(picks[3]), "details log")
+      assert_eq(picks[3].items[1].detail, "doesn't update itself")
+      UI.show_plugin_detail(plugins[1])
+      assert_eq(ids(picks[4]), "details update log restore build")
+      assert_eq(picks[4].items[1].detail, nil)
+      UI.show_plugin_detail(plugins[3])
+      assert_eq(ids(picks[5]), "details install build")
+      UI.show_plugin_detail(plugins[9])
+      assert_eq(ids(picks[6]), "details build")
+      plugins[10].managed = true
+      UI.show_plugin_detail(plugins[10])
+      assert_eq(ids(picks[7]), "details self-update restore log")
+      assert_eq(picks[7].items[1].detail, nil)
+      plugins[10].managed = false
+
+      -- Every other picker, for its icons: the hub, and what the reports and results are
+      -- when the pane can't open.
+      ---@type table?
+      local last = nil
+      -- One stand-in, so the annotation for the stub is needed once.
+      ---@diagnostic disable-next-line: duplicate-set-field -- the latest run is whatever the test says
+      Job.last = function()
+        return last
+      end
+      UI.show_home()
+      UI.show_job()
+      last = {
+        id = "1-1-1",
+        cmd = "sync",
+        state = "finished",
+        ok = false,
+        changed = true,
+        reload = true,
+        reloaded = false,
+        reload_warnings = { "w" },
+        summary = "  updated    a\n  shell      a: hooks changed",
+        log = "/x/output.log",
+      }
+      UI.show_job()
+      last = { id = "1-1-2", cmd = "sync", state = "running", exited = true, exit_code = 1 }
+      UI.show_job()
+      last = { id = "1-1-3", cmd = "sync", state = "started", unconfirmed = true }
+      UI.show_job()
+      for _, name in ipairs({ "unbuilt", "held", "bad", "dangling", "clutch.rex", "nope" }) do
+        UI.show_plugin_info(name)
+      end
+      UI.show_health({ checks = { { level = "ok", label = "git", detail = "2.4" }, { level = "error", label = "x" } } })
+      UI.show_verify({
+        issues = { { name = "a", problems = { "x" } } },
+        verified = { { name = "b", commit = "abc" } },
+        skipped = { { name = "c", reason = "local" } },
+      })
+      UI.show_verify({})
+      UI.show_profile({ setup_ms = 1, plugins = { { name = "a", time_ms = 1 } } })
+      UI.show_clean_result({ dry_run = true, removed = { "a" }, failed = { { name = "b", error = "x" } } })
+      UI.show_clean_result({})
+      UI.show_log()
+      UI.show_log("fine")
+      UI.show_report("Nothing", {})
+      UI.show_started("Plugins: Sync", { started = true, id = "1-1-1", log = "/x/output.log" })
+      UI.show_started("Plugins: Sync", { started = false, error = "no CLI" })
+      UI.show_shell_snippets()
+      UI.show_shell_files("nope")
+      assert_true(#picks >= 28, "every picker opened: " .. #picks)
+      for _, p in ipairs(picks) do
+        assert_true(#p.items > 0, p.title .. " has rows")
+        for _, item in ipairs(p.items) do
+          assert_true(
+            known[item.icon],
+            "icon " .. tostring(item.icon) .. " of `" .. tostring(item.title) .. "` in " .. p.title
+          )
+        end
+      end
+    end)
+    Manage.status, Manage.log, Job.last = saved[1], saved[2], saved[3]
+    assert_true(ok, err)
   end)
 end)
 
