@@ -2230,12 +2230,12 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   argument quoted by the C rules in a variable of its own, hands the program its arguments
   exactly (spaces, `&`, `%`, `^`, `!`, a closing backslash, quotes) and records its exit status.
 - **Cost.** Starting `cmd` for one line takes 15 to 25 ms.
-- **The suite.** Under Rex on Windows 40 of the 65 test files pass (38 of 63 before the reviews
-  of 2026-12-11, whose fixes added two files; no file that passed then fails now, apart from
-  `strict_read_spec`, which is at the time limit, see below), among them
-  install, update, restore, check, forced updates, submodules, the lockfile, line endings, and
-  self-update. The 25 others stop in their own fixtures, which call `/bin/sh`, `ln -s`, `chmod`, `pwd`, `find`,
-  `kill`, or `bash` (which is WSL's on Windows).
+- **The suite.** Under Rex on Windows 40 of the 66 test files pass, among them install, update,
+  restore, check, forced updates, submodules, the lockfile, line endings, and self-update (38
+  of 63 before the reviews of 2026-12-11; no file that passed then fails now). The 26 others
+  stop in their own fixtures, which call `/bin/sh`, `ln -s`, `chmod`, `pwd`, `find`, `kill`, or
+  `bash` (which is WSL's on Windows) or expect the temp directory to be outside the home
+  directory, or they are at the time limit (see the limitations below).
 - **End to end**, on a scratch server whose directories are named `clutch wr & e2e`: the
   **Plugins: Sync** action started a background run that cloned a plugin from GitHub, built it
   with `ls` and `cp` in Git's `sh`, wrote the lockfile and the build record, recorded exit
@@ -2336,7 +2336,7 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   standalone Lua on Windows it doesn't, so Windows is tested under Rex only.
 - Starting git costs more on Windows. The config-load test files that build git fixtures inside
   the load ran to Rex's 5-second limit there (`strict_read_spec` took 4.4 to 5.2 s: run alone
-  it passed four times and was stopped once, and it was stopped in three of five runs of the
+  it passed four times and was stopped once, and it was stopped in three of six runs of the
   whole suite; `strict_load_spec` was stopped each time). Step 3's list of files for Windows CI
   has to leave both out or give them less to do. What `security.strict_lockfile` costs a real
   config load on Windows wasn't measured.
