@@ -39,7 +39,8 @@ M.USAGE = table.concat({
   "  json=true       print the result as JSON",
   "  reload=false    don't run `rex config reload` after a change",
   "  config=PATH     the Rex config file to read plugin specs from",
-  "                  (default: $REX_CONFIG, else $XDG_CONFIG_HOME/rex/init.lua)",
+  "                  (default: $REX_CONFIG, else $XDG_CONFIG_HOME/rex/init.lua;",
+  "                  on Windows %AppData%\\rex\\init.lua unless XDG_CONFIG_HOME is set)",
   "  job=ID          set by background runs: the id their status is recorded under",
   "                  watch: the run to follow",
   "  job_state=PATH  set by background runs: the state directory their id was reserved in",
@@ -55,7 +56,9 @@ local READ_ONLY = { status = true, verify = true, health = true }
 
 local SENTINEL = "\0clutch.rex: spec captured\0"
 
---- The Rex config file the script reads specs from.
+--- The Rex config file the script reads specs from: `config=`, else `REX_CONFIG`, else
+--- `init.lua` in the config directory `setup()` uses by default (`Config.stdpaths`), which on
+--- Windows is `%AppData%\rex` and not an XDG one.
 ---@param args table
 ---@return string
 function M.config_path(args)
@@ -66,7 +69,7 @@ function M.config_path(args)
   if env and env ~= "" then
     return Util.norm(env)
   end
-  return Util.join(Util.xdg("XDG_CONFIG_HOME", "/.config"), "rex", "init.lua")
+  return Util.join(Config.stdpaths().config, "init.lua")
 end
 
 -- Functions that would keep a script running (event handlers, timers) or that only make
