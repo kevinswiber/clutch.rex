@@ -634,14 +634,28 @@ local function sources(shell, line, home)
 end
 
 T.test("status: the line for a shell's startup file sources the loader where this config writes it", function()
-  -- A root of its own, as `root = ...` or another XDG_DATA_HOME gives: the path as it is.
+  -- Outside the home directory the actual line must source the configured loader.
   local _, base = fixture("snippet", { ["shell/zsh/a.zsh"] = "echo a\n" })
   with(Platform, "home", function()
     return Util.join(base, "other-home")
   end, function()
+    -- A real temp path may need quotes even for a simple fixture name.
+    -- Check both spellings independently of the runner's temp directory.
+    for _, user in ipairs({ "runner", "RUNNER~1" }) do
+      local dir = "C:/Users/" .. user .. "/shell"
+      with(Shell, "loader_dir", function()
+        return dir
+      end, function()
+        for _, sh in ipairs(Shell.SHELLS) do
+          local path = dir .. "/init." .. sh
+          local expected = user == "runner" and path or ("'" .. path .. "'")
+          assert_eq(Shell.snippet(sh), "source " .. expected)
+        end
+      end)
+    end
+
     local st = Shell.status()
     for _, sh in ipairs(Shell.SHELLS) do
-      assert_eq(st.snippets[sh], "source " .. Shell.loader_path(sh))
       assert_eq(st.snippets[sh], Shell.snippet(sh))
       assert_eq(Shell.loader_path(sh), Util.join(base, "data", "shell", "init." .. sh))
       assert_true(sources(sh, st.snippets[sh], base) ~= false, sh .. " loads its hooks with: " .. st.snippets[sh])
