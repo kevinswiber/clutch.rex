@@ -692,6 +692,7 @@ end
 local function report(args, opts)
   return Report.main({
     report = args.report,
+    checkouts = args.checkouts,
     plugin = args.plugin,
     limit = args.limit,
     pane = args.pane == true,

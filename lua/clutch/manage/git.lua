@@ -2334,18 +2334,31 @@ end
 ---@param dir string
 ---@param extra_args? string[]
 ---@return {commit: string, short: string, date: string, author: string, subject: string}[]
+---@return string? error
 function M.log(dir, extra_args)
   if not M.is_repo(dir) then
-    return {}
+    return {}, "checkout no longer available"
   end
-  local args = { "log", "--format=%H%x1f%h%x1f%ci%x1f%an%x1f%s" }
+  -- A history listing has no need to run a signature verifier chosen by the repository.
+  local args = { "-c", "log.showSignature=false", "log", "--format=%H%x1f%h%x1f%ci%x1f%an%x1f%s" }
   local log_args = extra_args or Config.options.git.log or { "-8" }
   for _, a in ipairs(log_args) do
     args[#args + 1] = a
   end
-  local res = M.exec(args, { cwd = dir, timeout = 10 })
+  -- The Windows pane can inherit a different Git environment from the server.
+  local env
+  if Platform.windows then
+    env = {
+      GIT_DIR = false,
+      GIT_WORK_TREE = false,
+      GIT_COMMON_DIR = false,
+      GIT_CONFIG_COUNT = false,
+      GIT_CONFIG_PARAMETERS = false,
+    }
+  end
+  local res, err = M.exec(args, { cwd = dir, timeout = 10, env = env })
   if not res or not res.ok then
-    return {}
+    return {}, exec_error(res, err, "git log")
   end
   local entries = {}
   for line in res.stdout:gmatch("[^\n]+") do
@@ -2360,7 +2373,21 @@ function M.log(dir, extra_args)
       }
     end
   end
-  return entries
+  return entries, nil
+end
+
+--- The action returns only the commits. The local viewer can also show per-checkout errors.
+---@param repos {name: string, dir: string}[]
+---@param limit? number
+---@return table<string, table[]> logs
+---@return table<string, string> errors
+function M.logs(repos, limit)
+  local extra = limit and { "-" .. tostring(limit) } or nil
+  local logs, errors = {}, {}
+  for _, repo in ipairs(repos) do
+    logs[repo.name], errors[repo.name] = M.log(repo.dir, extra)
+  end
+  return logs, errors
 end
 
 --- Count commits between two refs (`from..to`).

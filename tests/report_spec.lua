@@ -1601,6 +1601,7 @@ T.test("ui: a report opens the report viewer in a floating pane", function()
     has(line, " plugin=beta")
     has(line, " limit=7")
     has(line, " pane=true")
+    assert_eq(line:find(" checkouts=", 1, true) ~= nil, Platform.windows)
 
     -- Every report: the pane, and nothing computed or asked here.
     local saved = { Manage.health, Manage.verify, Manage.profile, Manage.log, Manage.clean, Manage.status }
@@ -1916,6 +1917,103 @@ T.test("ui: the hub and a plugin's picker choose; what there is to read opens in
     Manage.shell_status, Manage.shell_approve, Manage.shell_revoke = saved[1], saved[2], saved[3]
     assert_true(ok, err)
   end)
+end)
+
+T.test("Log: the pane can read selected repositories itself while the API still returns commits", function()
+  local repo = T.make_repo("history", "history")
+  repo.commit("second", "new\n")
+  local opts = T.options(Util.join(T.tmp, "log-pane"))
+  clutch.setup({ { name = "history", dir = repo.work, lazy = true } }, opts)
+  Config.options.actions = { enabled = true }
+  with_rex(function()
+    error("the viewer's request opened another pane")
+  end, function(_, actions)
+    Actions.register()
+    local function invoke(name, args)
+      return actions[name].run({ origin = "api" }, args)
+    end
+    local logs = invoke("clutch_log", { plugin = "history", limit = 2 })
+    assert_eq(#logs.history, 2)
+    assert_eq(logs.history[1].subject, "change second")
+    assert_eq(#Manage.log_repos({ plugins = "missing" }), 0)
+    local e = env(typing({ [1] = { "x" } }))
+    e.columns = 100
+    e.invoke = function()
+      error("the viewer already has the checkouts")
+    end
+    local args = { cmd = "report", report = "log", plugin = "history", limit = 1, pane = true, keys = true }
+    args.checkouts = Manage.log_repos({ plugins = "history" })
+    assert_eq(#args.checkouts, 1)
+    assert_eq(args.checkouts[1].dir, repo.work)
+    assert_eq(Script.main(args, { report = e }), 0)
+    has(screen(e), logs.history[1].short)
+    lacks(screen(e), logs.history[2].short)
+  end)
+end)
+
+if Platform.windows and type(rex) == "table" then
+  T.test("Log: Rex decodes the Windows pane command with one checkout or none", function()
+    local repo = T.make_repo("with space", "history")
+    local opts = T.options(Util.join(T.tmp, "log-command"))
+    clutch.setup({ { name = "history", dir = repo.work, lazy = true } }, opts)
+    local cli = assert(Process.find_rex_cli())
+    local function run(name)
+      local argv
+      with_rex(function(args)
+        argv = args.layout.block.options.command
+        return { layer_id = "layer:1" }
+      end, function()
+        assert_true(UI.open_report("log", { plugin = name }))
+      end)
+      assert(argv)
+      argv[1] = cli
+      local res = assert(Process.exec(argv, { stdin = "q\n", timeout = 10, env = { GIT_DIR = T.tmp } }))
+      assert_true(res.ok, res.stderr .. res.stdout)
+      return res.stdout
+    end
+    has(run("history"), repo.head():sub(1, 7))
+    has(run("absent"), "No installed git plugins")
+  end)
+end
+
+T.test("Log: malformed launch data fails and a missing checkout leaves the other results visible", function()
+  local repo = T.make_repo("also", "also")
+  local function show(checkouts, code)
+    local e = env(typing({ [1] = { "q" } }))
+    e.columns, e.rows = 100, 30
+    assert_eq(Report.main({ report = "log", pane = true, keys = true, checkouts = checkouts }, e), code)
+    return screen(e)
+  end
+  has(show({ history = {} }, 1), "Invalid checkout list")
+  has(show({ { name = "bad", dir = "relative" } }, 1), "Invalid checkout")
+  has(show({}, 0), "No installed git plugins")
+  local shown = show({ { name = "also", dir = repo.work }, { name = "gone", dir = T.tmp } }, 1)
+  has(shown, repo.head():sub(1, 7))
+  has(shown, "checkout no longer available")
+end)
+
+T.test("Log: without a pane or without Git the viewer asks for commits as usual", function()
+  local function check(pane)
+    local e = env(typing({ [1] = { "q" } }))
+    local called = false
+    e.invoke = function(name, args)
+      assert_eq(name, "clutch_log")
+      assert_eq(args.limit, 5)
+      assert_eq(args.checkouts, nil)
+      called = true
+      return {}
+    end
+    assert_eq(Report.main({ report = "log", pane = pane, keys = true, checkouts = {} }, e), 0)
+    assert_true(called)
+  end
+  check(false)
+  local find = Process.find_git
+  Process.find_git = function()
+    return nil
+  end
+  local ok, err = pcall(check, true)
+  Process.find_git = find
+  assert_true(ok, err)
 end)
 
 T.test("actions: from the palette a report opens the pane; asked by anything else it answers", function()

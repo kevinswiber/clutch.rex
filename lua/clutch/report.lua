@@ -6,11 +6,15 @@
 -- errors, and their timings are: the viewer asks the report's action for it (`rex.invoke`,
 -- which a script may use for the config's actions) and turns the answer into lines. So it needs
 -- a server whose config set clutch.rex up with its actions on, and it never changes anything.
+-- For Log in a Windows pane, the server selects the repositories and the viewer runs Git.
 --
 -- The **Plugins:** actions open it in a floating pane (`pane=true`, see `clutch.ui`), where
 -- `clutch.pane` shows the lines: wrapped to the pane, scrolling when there are more than fit.
 -- Run by hand it prints them as they are.
 local Pane = require("clutch.pane")
+local Platform = require("clutch.core.platform")
+local Process = require("clutch.core.process")
+local Util = require("clutch.core.util")
 
 ---@class ClutchReport
 local M = {}
@@ -186,7 +190,9 @@ local function log(res, args)
       end
       items[#items + 1] = { text = row(tostring(c.short or "?"), text), label = "yellow" }
     end
-    if #commits == 0 then
+    if args.log_errors and args.log_errors[name] then
+      items[#items + 1] = row("FAILED", one_line(args.log_errors[name]))
+    elseif #commits == 0 then
       items[#items + 1] = { text = "  no commits", style = "dim" }
     end
   end
@@ -195,6 +201,9 @@ local function log(res, args)
       text = "  No installed git plugins" .. (args.plugin and (" named " .. tostring(args.plugin)) or ""),
       style = "dim",
     }
+  end
+  if args.log_errors and next(args.log_errors) then
+    return { items = items, mark = "fail", headline = "Could not read all git logs" }
   end
   return { items = items }
 end
@@ -951,9 +960,34 @@ end
 ---@class ClutchReportEnv: ClutchPaneEnv
 ---@field invoke? fun(name: string, args: table): table?, string? run one of the config's actions (default: `rex.invoke`)
 
+-- Rex decodes the launcher's JSON argument. Only that argument can select local paths.
+local function pane_logs(repos, limit)
+  if not Util.is_list(repos) then
+    return nil, "Invalid checkout list for Log"
+  end
+  local seen = {}
+  for _, repo in ipairs(repos) do
+    if
+      type(repo) ~= "table"
+      or type(repo.name) ~= "string"
+      or repo.name == ""
+      or seen[repo.name]
+      or not Platform.is_abs(repo.dir)
+    then
+      return nil, "Invalid checkout for Log"
+    end
+    seen[repo.name] = true
+  end
+  local ok, logs, errors = pcall(require("clutch.manage.git").logs, repos, limit)
+  if not ok then
+    return nil, tostring(logs)
+  end
+  return logs, nil, errors
+end
+
 --- Show a report. Returns 0, 1 when the report found something wrong or couldn't be made, or 2
 --- for a report that doesn't exist.
----@param o {report?: any, plugin?: any, limit?: any, pane?: boolean, keys?: boolean}
+---@param o {report?: any, plugin?: any, limit?: any, pane?: boolean, keys?: boolean, checkouts?: any}
 ---@param env? ClutchReportEnv
 ---@return integer
 function M.main(o, env)
@@ -982,7 +1016,13 @@ function M.main(o, env)
   if pane then
     e.write(Pane.start(title) .. "\n" .. Pane.DIM .. def.working .. "…" .. Pane.RESET .. "\n")
   end
-  local res, err = (env.invoke or default_invoke)(def.action, def.args(args))
+  local request = def.args(args)
+  local res, err
+  if pane and o.report == "log" and o.checkouts ~= nil and Process.find_git() then
+    res, err, args.log_errors = pane_logs(o.checkouts, request.limit)
+  else
+    res, err = (env.invoke or default_invoke)(def.action, request)
+  end
   if pane then
     -- The answer may have taken a while, and the first ask may have come too early.
     e.focus()

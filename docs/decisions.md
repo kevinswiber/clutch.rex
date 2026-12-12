@@ -2048,6 +2048,17 @@ once and says what it is doing while the action works; nothing is computed in th
 opened it. The lines are wrapped to the pane under their own text, problems first, with one
 line at the end that says what they come to.
 
+On Windows the Log pane runs Git itself (2026-12-12). With three installed plugins and
+clutch.rex, a trace showed four Windows Terminal windows opening as the server ran Git once
+per checkout. The viewer already has a console. Running the same four commands there opened
+no new windows. The local action passes the selected checkout names and absolute paths to the
+viewer as one JSON argument. This puts the paths on the process command line, but keeps
+server replies out of the choice of where to run a local command. A viewer started by hand
+can be connected to a different machine. The viewer uses its own PATH and the same `Git.log`
+and limit as the server. For a relative path, a command that might exceed the Windows length
+limit, or a viewer without Git, the viewer asks the usual action for commits. That path can
+still flash. Revisit this split if Rex can launch console tools without opening a window.
+
 Status is a report too (2026-12-11). It was a picker that did two jobs: a list of plugins to
 read, each row's state cut to one subtitle, and the way to choose a plugin, whose own picker
 mixed things to do (Update, Restore, Build) with rows that only said something (its directory,

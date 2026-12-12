@@ -634,6 +634,24 @@ T.test("git's hooks path is the null device of the system it runs on", function(
   end)
 end)
 
+T.test("Windows Log disables automatic signature checks and ignores inherited repository overrides", function()
+  local repo = T.make_repo("logflags", "logflags")
+  assert(Process.find_git())
+  on(true, nil, function()
+    local called = false
+    with_commands(function(argv, opts)
+      T.assert_true(table.concat(argv, " "):find("-c log.showSignature=false log ", 1, true))
+      T.assert_eq(opts.env.GIT_DIR, false)
+      T.assert_eq(opts.env.GIT_CONFIG_COUNT, false)
+      called = true
+      return { ok = true, code = 0, stdout = "", stderr = "" }
+    end, function()
+      Git.log(repo.work, { "-5" })
+    end)
+    T.assert_true(called)
+  end)
+end)
+
 T.test("a string build step runs with /bin/sh everywhere but Windows", function()
   on(false, nil, function()
     local sh, path_dir = Git.shell()
@@ -794,12 +812,14 @@ T.test("Windows starts both pane viewers directly, even with spaces in the CLI p
     return cli
   end
   local opened = 0
+  local command
   rex.session = {
     new_layer = function(args)
       local options = args.layout.block.options
       T.assert_eq(options.shell, "none")
       T.assert_eq(options.command[1], cli)
       T.assert_eq(options.command[2], "--autostart=false")
+      command = table.concat(options.command, " ")
       opened = opened + 1
       return { layer_id = "layer:1", block_ids = { "block:1" }, revision = 2 }
     end,
@@ -812,7 +832,19 @@ T.test("Windows starts both pane viewers directly, even with spaces in the CLI p
   local ok, err = pcall(on, true, nil, function()
     T.assert_true(UI.open_run("1-2-3"))
     T.assert_true(UI.open_report("health"))
-    T.assert_eq(opened, 2)
+    T.assert_eq(command:find(" checkouts=", 1, true), nil)
+    T.assert_true(UI.open_report("log"))
+    T.assert_true(command:find(" checkouts=", 1, true))
+    local manage = require("clutch.manage")
+    local select_repos = manage.log_repos
+    manage.log_repos = function()
+      return { { name = "large", dir = "C:/" .. string.rep("a", 17000) } }
+    end
+    local shown = UI.open_report("log")
+    manage.log_repos = select_repos
+    T.assert_true(shown)
+    T.assert_eq(command:find(" checkouts=", 1, true), nil)
+    T.assert_eq(opened, 4)
   end)
   Process.find_rex_cli = saved.find
   rex.session, rex.layout = saved.session, saved.layout

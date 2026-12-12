@@ -4,6 +4,7 @@ local Manage = require("clutch.manage")
 local Pane = require("clutch.pane")
 local Shell = require("clutch.manage.shell")
 local Platform = require("clutch.core.platform")
+local Util = require("clutch.core.util")
 
 ---@class ClutchUI
 local M = {}
@@ -346,8 +347,21 @@ function M.open_run(id, ctx, blocked)
   end)
 end
 
---- Open the report viewer (`clutch.report`) for report `name` in the floating pane. The viewer
---- asks this server's actions for the report, so nothing is computed here.
+--- Only the local launcher chooses directories. A viewer started by hand could be talking
+--- to another machine, so it must never run Git on paths supplied by a server reply.
+---@param plugin? string
+---@return string?
+local function log_checkouts(plugin)
+  local repos = Manage.log_repos({ plugins = plugin })
+  for _, repo in ipairs(repos) do
+    if not Platform.is_abs(repo.dir) then
+      return nil
+    end
+  end
+  return (Util.json_encode(repos))
+end
+
+--- Open the report viewer (`clutch.report`) for report `name` in the floating pane.
 ---@param name string `status`, `health`, `verify`, `profile`, `log`, `clean`, or `shell`
 ---@param args? {plugin?: string, limit?: number}
 ---@param ctx? RexContext the context of the action that opens it (see `open_pane`)
@@ -356,7 +370,18 @@ end
 function M.open_report(name, args, ctx)
   args = args or {}
   return open_pane(ctx, function()
-    return Job.viewer_argv("report", { report = name, plugin = args.plugin, limit = args.limit, pane = true }, ctx)
+    local request = { report = name, plugin = args.plugin, limit = args.limit, pane = true }
+    if Platform.windows and name == "log" then
+      request.checkouts = log_checkouts(args.plugin)
+    end
+    local argv, err = Job.viewer_argv("report", request, ctx)
+    -- Windows allows 32767 UTF-16 units. Budget twice the UTF-8 bytes for quoting,
+    -- plus quotes and a separator per argument. Large lists use the server as before.
+    if argv and request.checkouts and 2 * #table.concat(argv) + 3 * #argv >= 32767 then
+      request.checkouts = nil
+      return Job.viewer_argv("report", request, ctx)
+    end
+    return argv, err
   end)
 end
 
