@@ -1195,6 +1195,13 @@ T.test("report: shell hooks are one table, what needs approval first, with the l
   assert_eq(view.items[5].label, "dim")
   assert_eq(view.items[#view.items].style, nil)
 
+  local ps = hooks_status()
+  ps.snippets.powershell = ". '/data/shell/init.ps1'"
+  ps.plugins[1].shells = { powershell = { { rel = "shell/powershell/o.ps1", state = "disabled" } } }
+  local overview = lines("shell", ps, {})
+  has(overview, "powershell  shell/powershell/o.ps1")
+  has(overview, "powershell ($PROFILE)\n    . '/data/shell/init.ps1'")
+
   -- Nothing waiting; only the states that are in the table are explained.
   local st = hooks_status()
   st.plugins = { st.plugins[4] }
@@ -1224,6 +1231,21 @@ T.test("report: shell hooks are one table, what needs approval first, with the l
   assert_eq(view.headline, nil)
   -- An answer with nothing in it (an older server's, say) is no error.
   assert_eq(lines("shell", {}, {}), "  No installed plugin has shell hooks")
+end)
+
+T.test("report: PowerShell file format is a note and an encoding refusal blocks approval", function()
+  local hook =
+    { shell = "powershell", rel = "a.ps1", state = "pending", format = "UTF-8 BOM, CRLF line endings", hidden = 0 }
+  local review = { name = "plugin", hooks = { hook } }
+  local text = lines("shell", review, { plugin = "plugin" })
+  has(text, "format     UTF-8 BOM, CRLF line endings")
+  assert_eq(text:find("warning", 1, true), nil)
+  hook.error = "non-ASCII text without a UTF-8 BOM"
+  hook.encoding_error = hook.error
+  local shown, view = lines("shell", review, { plugin = "plugin" })
+  has(shown, hook.error)
+  assert_eq(view.mark, "fail")
+  has(view.headline, "Fix the PowerShell script encoding")
 end)
 
 T.test("report: one plugin's shell hooks are there to read, numbered, before they are approved", function()
@@ -1673,7 +1695,9 @@ T.test("ui: without a pane the reports are pickers", function()
     -- Shell hooks: the line each shell needs; one plugin's hooks: its files (not their text).
     UI.report("shell")
     assert_eq(picks[11].title, "Shell Hook Loader Snippets")
-    assert_eq(#picks[11].items, 3)
+    assert_eq(#picks[11].items, 4)
+    assert_eq(picks[11].items[4].title, "PowerShell ($PROFILE)")
+    assert_eq(picks[11].items[4].subtitle, require("clutch.manage.shell").snippet("powershell"))
     assert_true(picks[11].items[1].subtitle:find("init.zsh", 1, true), picks[11].items[1].subtitle)
     UI.report("shell", { plugin = "nope" })
     assert_eq(picks[12].title, "Shell Hooks: nope")

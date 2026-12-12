@@ -633,6 +633,9 @@ local function sources(shell, line, home)
   return res ~= nil and res.ok and Util.trim(res.stdout) == "loaded-by-" .. shell
 end
 
+-- PowerShell dot-sources a .ps1 file, exercised separately in powershell_spec.
+local source_shells = { "zsh", "bash", "fish" }
+
 T.test("status: the line for a shell's startup file sources the loader where this config writes it", function()
   -- Outside the home directory the actual line must source the configured loader.
   local _, base = fixture("snippet", { ["shell/zsh/a.zsh"] = "echo a\n" })
@@ -646,7 +649,7 @@ T.test("status: the line for a shell's startup file sources the loader where thi
       with(Shell, "loader_dir", function()
         return dir
       end, function()
-        for _, sh in ipairs(Shell.SHELLS) do
+        for _, sh in ipairs(source_shells) do
           local path = dir .. "/init." .. sh
           local expected = user == "runner" and path or ("'" .. path .. "'")
           assert_eq(Shell.snippet(sh), "source " .. expected)
@@ -655,7 +658,7 @@ T.test("status: the line for a shell's startup file sources the loader where thi
     end
 
     local st = Shell.status()
-    for _, sh in ipairs(Shell.SHELLS) do
+    for _, sh in ipairs(source_shells) do
       assert_eq(st.snippets[sh], Shell.snippet(sh))
       assert_eq(Shell.loader_path(sh), Util.join(base, "data", "shell", "init." .. sh))
       assert_true(sources(sh, st.snippets[sh], base) ~= false, sh .. " loads its hooks with: " .. st.snippets[sh])
@@ -666,7 +669,7 @@ T.test("status: the line for a shell's startup file sources the loader where thi
   with(Platform, "home", function()
     return base
   end, function()
-    for _, sh in ipairs(Shell.SHELLS) do
+    for _, sh in ipairs(source_shells) do
       local line = Shell.snippet(sh)
       assert_eq(line, 'source "$HOME/data/shell/init.' .. sh .. '"')
       assert_true(sources(sh, line, base) ~= false, sh .. " loads its hooks with: " .. line)
@@ -699,7 +702,7 @@ T.test("status: the line for a shell's startup file sources the loader where thi
   end, function()
     assert_eq(Shell.snippet("zsh"), posix .. "zsh'", "not a path to put after $HOME in double quotes")
   end)
-  for _, sh in ipairs(Shell.SHELLS) do
+  for _, sh in ipairs(source_shells) do
     local line = Shell.snippet(sh)
     assert_true(sources(sh, line, T.tmp) ~= false, sh .. " loads its hooks with: " .. line)
   end

@@ -216,9 +216,9 @@ function M.register()
   rex.action({
     name = "clutch_shell",
     title = "Plugins: Shell Hooks",
-    description = "Read, approve, or revoke the shell hooks plugins ship (zsh, bash, fish).",
+    description = "Read, approve, or revoke the shell hooks plugins ship (zsh, bash, fish, PowerShell).",
     category = category,
-    keywords = "plugins clutch shell hooks zsh bash fish",
+    keywords = "plugins clutch shell hooks zsh bash fish powershell pwsh",
     args = { action = "string?", plugin = "string?", shell = "string?" },
     run = function(ctx, args)
       local act = args and args.action or nil

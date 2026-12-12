@@ -1,0 +1,172 @@
+-- Exercise the copyable line in a disposable script. Never load or edit a user's profile.
+local src = debug.getinfo(1, "S").source:gsub("^@", ""):gsub("\\", "/")
+local root = src:match("^(.*)/tests/[^/]+$") or "."
+package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. root .. "/tests/?.lua;" .. package.path
+
+local Fs = require("clutch.core.fs")
+local Platform = require("clutch.core.platform")
+local Process = require("clutch.core.process")
+local Shell = require("clutch.manage.shell")
+local Util = require("clutch.core.util")
+local T = require("helpers.build").new("ps")
+local eq = T.assert_eq
+local bom = "\239\187\191"
+local bins = {}
+local pwsh = Process.which("pwsh")
+if pwsh then
+  bins[#bins + 1] = pwsh
+end
+if Platform.windows then
+  bins[#bins + 1] = assert(Process.which("powershell"))
+end
+for _, bin in ipairs(bins) do
+  io.stderr:write("  Testing profile with " .. bin .. "\n")
+end
+if #bins == 0 then
+  io.stderr:write("  SKIP  PowerShell execution only: pwsh not installed\n")
+end
+
+local function profile(expect)
+  local st = Shell.status()
+  local line = st.snippets.powershell
+  eq(st.loaders.powershell, Shell.loader_path("powershell"))
+  eq(line, Shell.snippet("powershell"))
+  local loader = assert(Fs.read_file(st.loaders.powershell))
+  eq(loader:find("/hooks/", 1, true) ~= nil, expect ~= "absent", "loader references a snapshot")
+  eq(line:find("[^ -~]"), nil, "profile line is ASCII")
+  local path = T.tmp .. "/profile.ps1"
+  assert(Fs.write_file(path, "$ErrorActionPreference = 'Stop'\n" .. line .. [[
+
+if (Test-Path Function:Get-ClutchFixture) { Get-ClutchFixture } else { 'absent' }
+]]))
+  for _, bin in ipairs(bins) do
+    local res =
+      assert(Process.exec({ bin, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", path }, { timeout = 12 }))
+    eq(res.ok, true, bin .. ": " .. res.stderr)
+    eq(Util.trim(res.stdout), expect, bin .. ": " .. line)
+  end
+end
+
+T.test("PowerShell loads only approved bytes, including with shell = true", function()
+  local dir = T.tmp .. "/plugin"
+  local hook = dir .. "/shell/powershell/a.ps1"
+  local content = bom .. "function Get-ClutchFixture { [int][char]'é' }\r\n"
+  assert(Fs.write_file(hook, content))
+  local opts = T.options(T.tmp .. "/setup", { root = T.tmp .. "/it's [x] & $([int]2) ` %27 ’é" })
+  local function setup(pref)
+    T.load({ { name = "psplug", dir = dir, shell = pref } }, opts, {})
+    local st = Shell.sync_loaders()
+    assert(not st.error, st.error)
+    return st.plugins[1].shells.powershell[1].state
+  end
+  eq(setup(true), "pending")
+  local loader = Shell.loader_path("powershell")
+  eq(loader, opts.root .. "/shell/init.ps1")
+  eq(assert(Fs.read_file(loader)):sub(1, 3), bom)
+  profile("absent")
+  eq(setup({ powershell = true }), "pending")
+  local warned = false
+  for _, check in ipairs(require("clutch").health().checks) do
+    if check.label == "psplug" and check.detail:find("shell.powershell = true", 1, true) then
+      eq(check.level, "warn")
+      warned = true
+    end
+  end
+  eq(warned, true, "Health Check flags the ineffective per-shell opt-in")
+  local review = Shell.review("psplug")
+  eq(review.hooks[1].shell, "powershell")
+  eq(review.hooks[1].state, "pending")
+  local digest = assert(review.hooks[1].sha256)
+  assert(Shell.approve("psplug", "powershell"))
+  local snapshot = Shell.hooks_dir() .. "/" .. digest .. ".ps1"
+  eq(Fs.read_file(snapshot), content)
+  eq(Shell.sha256(snapshot), digest)
+  assert(assert(Fs.read_file(loader)):find("/hooks/" .. digest .. ".ps1", 1, true))
+  assert(Fs.write_file(hook, "function Get-ClutchFixture { 'changed' }\n"))
+  profile("233")
+  eq(setup(true), "changed")
+  eq(Fs.fast_file_exists(snapshot), false)
+  profile("absent")
+  local ok, why = Shell.approve("psplug", "powershell")
+  eq(ok, false)
+  assert(why and why:find("Changed since", 1, true))
+  eq(Shell.review("psplug").hooks[1].state, "changed")
+  assert(Shell.approve("psplug"))
+  profile("changed")
+  eq(setup(false), "disabled")
+  eq(setup({ powershell = false }), "disabled")
+  profile("absent")
+  eq(setup(true), "approved")
+  assert(Shell.revoke("psplug", "powershell"))
+  eq(Shell.review("psplug").hooks[1].state, "pending")
+  profile("absent")
+end)
+
+T.test("PowerShell metadata uses safe relative paths and shares discovery with conventional hooks", function()
+  local dir = T.tmp .. "/declared"
+  local opts = T.options(T.tmp .. "/second")
+  local function discover(rel)
+    assert(Fs.write_file(dir .. "/clutch.lua", ("return {shell={powershell=%q}}"):format(rel)))
+    T.load({ { name = "declared", dir = dir } }, opts, {})
+    return Shell.review("declared").hooks
+  end
+  assert(Fs.write_file(dir .. "/extra.ps1", "function Get-ClutchFixture { 'metadata' }"))
+  assert(Fs.write_file(T.tmp .. "/escape.ps1", "throw 'outside'"))
+  eq(#discover("../escape.ps1"), 0)
+  eq(discover("extra.ps1")[1].rel, "extra.ps1")
+  assert(Shell.approve("declared"))
+  if not opts.root:find("[^ -~]") then
+    eq(Shell.snippet("powershell"), ". '" .. opts.root:gsub("'", "''") .. "/shell/init.ps1'")
+  end
+  profile("metadata")
+  local path = "shell/powershell/test.ps1"
+  assert(Fs.write_file(dir .. "/" .. path, "# test"))
+  eq(#discover(path), 1, "a hook named both ways runs once")
+  eq(#discover("extra.ps1"), 2)
+end)
+
+T.test("PowerShell refuses code-page-dependent hooks before and after review", function()
+  local dir = T.tmp .. "/encoding"
+  local path = dir .. "/shell/powershell/init.ps1"
+  -- On Windows-1252 the second byte of Ò closes the quoted string in Windows PowerShell.
+  local text = "Write-Output 'Looks like one string Ò; Write-Output INJECTED-BY-CODEPAGE #'\r\n"
+  assert(Fs.write_file(path, text))
+  T.load({ { name = "encoding", dir = dir } }, T.options(T.tmp .. "/encoding-test"), {})
+  local function refused(sh)
+    local ok, err = Shell.approve("encoding", sh)
+    eq(ok, false, "unmarked non-ASCII must never be approved")
+    assert(err and err:find("UTF-8 BOM", 1, true), err)
+    eq(Shell.load_trust().encoding, nil)
+  end
+  refused("powershell")
+  local h = Shell.review("encoding").hooks[1]
+  assert(h.error:find("UTF-8 BOM", 1, true))
+  eq(h.sha256, Shell.sha256(path))
+  refused(nil)
+  -- Even an old pin for these exact bytes cannot publish the hook.
+  assert(Shell.save_trust({ encoding = { powershell = { ["shell/powershell/init.ps1"] = h.sha256 } } }))
+  local st = Shell.sync_loaders()
+  assert(not st.error, st.error)
+  eq(st.plugins[1].shells.powershell[1].state, "changed")
+  eq(assert(Fs.read_file(Shell.loader_path("powershell"))):find("/hooks/", 1, true), nil)
+  assert(Fs.write_file(path, bom .. text))
+  h = Shell.review("encoding").hooks[1]
+  eq(h.error, nil)
+  eq(h.hidden, 0)
+  eq(h.format, "UTF-8 BOM, CRLF line endings")
+  eq(h.lines[1], text:sub(1, -3))
+  assert(Shell.approve("encoding"))
+  eq(Fs.read_file(Shell.hooks_dir() .. "/" .. h.sha256 .. ".ps1"), bom .. text)
+  assert(Fs.write_file(path, bom .. "# first\r\n# second" .. bom .. "\rthird\r"))
+  h = Shell.review("encoding").hooks[1]
+  eq(h.hidden, 3)
+  eq(h.lines[2], "# second\\u{feff}\\x0dthird\\x0d")
+  assert(Fs.write_file(path, bom .. "# invalid \255"))
+  h = Shell.review("encoding").hooks[1]
+  assert(h.error:find("invalid UTF-8", 1, true))
+  local ok, err = Shell.approve("encoding")
+  eq(ok, false)
+  assert(err and err:find("invalid UTF-8", 1, true))
+end)
+
+T.finish()

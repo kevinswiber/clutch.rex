@@ -1003,7 +1003,7 @@ local function sanitize_pkg_spec(raw, pkg_path, spec_loader)
       if type(v) == "table" then
         local clean_shell = {}
         for sh, rel in pairs(v) do
-          if (sh == "zsh" or sh == "bash" or sh == "fish") and is_safe_rel_path(rel) then
+          if (sh == "zsh" or sh == "bash" or sh == "fish" or sh == "powershell") and is_safe_rel_path(rel) then
             clean_shell[sh] = rel
           else
             spec_loader:warn("Ignoring unsafe shell hook entry `" .. tostring(sh) .. "` in " .. pkg_path)

@@ -179,8 +179,7 @@ and `XDG_STATE_HOME` when set. Adjust the paths in step 1 accordingly. Use forwa
 in Lua strings or escape each backslash as `\\`.
 
 A string `build` runs in Git's `sh`, with Git's tools first on PATH. To run PowerShell 7
-directly, use `build = { "pwsh", "-File", "build.ps1" }`. Shell hook loaders support zsh,
-bash and fish. There is no PowerShell loader yet.
+directly, use `build = { "pwsh", "-File", "build.ps1" }`.
 
 Avoid Windows device names such as `nul`, `con`, `aux`, `prn`, `com1`–`com9` and `lpt1`–`lpt9`
 even with an extension. Plugin names cannot end in a dot.
@@ -200,5 +199,28 @@ Windows PowerShell and CIM identify the worker. If the process died before recor
 its ID, Windows reused the ID, or a policy blocks the check, the viewer may be unable
 to confirm that it exited. Check the run's `output.log` under
 `%LOCALAPPDATA%\rex\state\clutch\jobs\runs\` for details.
+
+## PowerShell hooks
+
+1. Open **Plugins: Shell Hooks**, choose the plugin and select **Review Hooks**.
+   Read each script. If you trust all of them, choose **Approve All Hooks**.
+   To approve only that plugin's PowerShell hooks, replace `NAME` in
+   `rex do clutch_shell action=approve plugin=NAME shell=powershell`.
+2. In **Plugins: Shell Hooks > Overview and Setup**, copy the PowerShell line.
+   It starts with a dot and a space. Keep both so the hook's functions stay in scope.
+3. In each host you use (PowerShell 7 or Windows PowerShell 5.1), enter `$PROFILE`
+   to see the file to edit. Create it if needed and add the line once, keeping
+   any existing contents. Open a new session to load the hooks.
+
+PowerShell hooks must be ASCII or valid UTF-8 with a BOM, even if you use only
+PowerShell 7. Windows PowerShell 5.1 can interpret an unmarked UTF-8 character
+as a closing quote. If **Review Hooks** flags the encoding, ask the author to
+fix the script and review the corrected version before approving it.
+
+clutch.rex leaves your profile and execution policy alone. A session started with
+`-NoProfile` skips this setup. PowerShell hooks always need approval, even when
+the plugin spec has `shell = true`. When an update changes a hook, review and
+approve it again. Revoking it stops future loads. Open a fresh session to drop
+functions already defined in the current one.
 
 [Back to the README](../README.md)
