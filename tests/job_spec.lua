@@ -317,9 +317,10 @@ T.test("an unfinished run whose process is alive, or unknown, is never pruned by
   setup("prune_alive")
   if windows then
     local unknown = fake_run(Job.ABANDON_SECONDS * 3, "started")
-    Fs.write_file(Job.pid_path(unknown), "1234\n")
+    Job.record_own_pid(unknown)
+    local own = assert(tonumber(Fs.read_file(Job.pid_path(unknown))))
     Job.prune_runs()
-    assert_true(Job.alive(1234) and Fs.is_dir(Job.run_dir(unknown)), "an unverified pid cannot prove exit")
+    assert_true(Job.alive(own) and Fs.is_dir(Job.run_dir(unknown)), "the current process is alive")
     return
   end
   local pid = live_pid()
@@ -442,6 +443,46 @@ if not windows then
     end
   end)
 else
+  T.test("Windows tracks rex do itself and recognizes a missing exit record", function()
+    setup("owner")
+    local pipe = os.getenv("REX_SERVER") or ""
+    assert(pipe:match("^npipe:////%./pipe/clutch%-%x+$") and #pipe == #"npipe:////./pipe/clutch-" + 32)
+    local config = T.tmp .. "/owner.lua"
+    assert(Fs.write_file(config, 'require("clutch").setup({})\n'))
+    local id = fake_run(Job.ABANDON_SECONDS + 10, "started")
+    local child = assert(Process.start({
+      assert(Process.find_rex_cli()),
+      "--autostart=false",
+      "do",
+      "bin/clutch.lua",
+      "cmd=status",
+      "config=" .. config,
+      "job=" .. id,
+      "job_state=" .. Job.state_dir(),
+    }))
+    local result = assert(child:wait(20))
+    assert_true(result.ok, result.stderr)
+    local pid = assert(tonumber(Fs.read_file(Job.pid_path(id))), "missing rex do pid")
+    assert_eq(pid, child.pid, "the worker, not its launcher or probe")
+    assert_true(not Job.alive(pid), "the child exited")
+    -- The operation already finished. A dead worker cannot tell us how the reload went.
+    Job.write_run(
+      id,
+      { cmd = "install", state = "reloading", ok = true, summary = "installed", finished_at = os.time() }
+    )
+    Job.publish(id)
+    local last = T.last_job()
+    assert_eq(last.state, "reloading")
+    assert_eq(last.ok, true)
+    assert_eq(last.summary, "installed")
+    assert_true(require("clutch.ui").job_subtitle(last):find("reload pending", 1, true))
+    -- Simulate a missing final write using the real departed worker's identity.
+    Job.write_run(id, { cmd = "status", state = "running" })
+    Job.publish(fake_run(0, "finished"))
+    Job.prune_runs()
+    assert_true(not Fs.is_dir(Job.run_dir(id)), "a day-old abandoned run can be pruned")
+  end)
+
   T.test("the Windows launcher records the exit without claiming a pid", function()
     setup("launcher_exit")
     local res

@@ -153,7 +153,7 @@ function M.exit_path(id)
 end
 
 --- Where run `id` records the pid of the process it runs in: `rex do`'s, written by the shell that
---- launched a background run, or by a run started by hand itself (`M.record_own_pid`). Pruning
+--- launched a background run, or by the script itself (Windows or started by hand). Pruning
 --- removes an unfinished run only once that process is gone (`M.prune_runs`).
 ---@param id string
 ---@return string
@@ -164,14 +164,19 @@ end
 --- Record the pid of the `rex do` process running this script as run `id`'s owner. Inside Rex,
 --- a command started with `rex.exec` is a child of that process, so its `$PPID` is the pid. Not
 --- recorded elsewhere (the tests run the script inside their own interpreter), so such a run is
---- never pruned before it finishes. Nor on Windows, where nothing cheap tells a process its pid.
+--- never pruned before it finishes. On Windows the probe asks CIM for its parent.
 ---@param id string
 function M.record_own_pid(id)
-  if type(rex) ~= "table" or rex.exec == nil or Platform.windows then
+  if type(rex) ~= "table" or rex.exec == nil then
     return
   end
-  local res = Process.exec({ "/bin/sh", "-c", 'echo "$PPID"' }, { timeout = 5 })
-  local pid = res and res.ok and tonumber(Util.trim(res.stdout))
+  local pid
+  if Platform.windows then
+    pid = Win.own_pid()
+  else
+    local res = Process.exec({ "/bin/sh", "-c", 'echo "$PPID"' }, { timeout = 5 })
+    pid = res and res.ok and tonumber(Util.trim(res.stdout))
+  end
   if pid and pid > 1 then
     Fs.write_file(M.pid_path(id), tostring(pid) .. "\n")
   end
@@ -205,7 +210,7 @@ M.PROC = "/proc"
 --- Whether process `pid` exists (whoever owns it). It counts as gone only on positive evidence
 --- (see `ALIVE_SH`): a `ps` that fails, rejects its options (BusyBox's), writes a diagnostic, or
 --- times out leaves it alive, and so does a reused pid. Each only delays pruning (review 6).
---- On Windows nothing is asked and every pid counts as alive (no run records one there).
+--- Windows asks the OS about this PID through Windows PowerShell (Win.alive).
 ---@param pid number|string
 ---@return boolean
 function M.alive(pid)
@@ -217,7 +222,7 @@ function M.alive(pid)
     return true
   end
   if Platform.windows then
-    return true
+    return Win.alive(pid)
   end
   local res = Process.exec({ "/bin/sh", "-c", ALIVE_SH, "sh", ("%d"):format(pid), M.PROC }, { timeout = 5 })
   if not res or res.timed_out or not res.ok then
@@ -345,7 +350,7 @@ end
 ---@return boolean
 local function owner_gone(id)
   local raw = Fs.read_file(M.pid_path(id))
-  local pid = raw and tonumber(raw:match("^%s*(%d+)"))
+  local pid = raw and tonumber(raw:match("^%s*(%d+)%s*$"))
   return pid ~= nil and pid > 1 and not M.alive(pid)
 end
 
@@ -355,7 +360,9 @@ end
 ---@return boolean
 local function working(id)
   local run = M.run(id)
-  return run ~= nil and run.state == "running" and not run.exited and not owner_gone(id)
+  -- A Windows server must not open a PowerShell console to answer a busy action.
+  -- Use the current lock claim and status here. The viewer checks the worker itself.
+  return run ~= nil and run.state == "running" and not run.exited and (Platform.windows or not owner_gone(id))
 end
 
 --- Whether run `id`'s own record says that its operation is over: its status is `finished` or
@@ -461,7 +468,7 @@ end
 --- be running, e.g. a long `check`, or its machine slept) is never counted, and is removed only
 --- once abandoned: a reservation that never recorded a status after `CONFIRM_SECONDS`, or a run
 --- that hasn't finished after `ABANDON_SECONDS` and whose process is gone (`owner_gone`; one
---- `ps` per such run). Age alone never removes a run that recorded a status, and a status that
+--- process probe per such run). Age alone never removes a run that recorded a status, and a status that
 --- couldn't be read this time is not a missing one: that run is left as it is. Ids start with the
 --- time the run was reserved, so they sort by age. A claim to the operation lock that wasn't
 --- taken back goes once its run is known to be over or is removed here.
@@ -704,7 +711,10 @@ function M.start(cmd, args, opts)
   local started_at = os.time()
   M.write_run(id, { cmd = cmd, state = "started", started_at = started_at, log = log })
   M.publish(id)
-  M.prune_runs(id)
+  -- Windows checks for abandoned runs in the script, off the config and action clocks.
+  if not Platform.windows then
+    M.prune_runs(id)
+  end
   -- The directory the id was just reserved in, which is the pinned one when this runs inside a
   -- background run (a nested start), not necessarily the one its config names.
   local script_args = { job = id, job_state = M.state_dir() }
@@ -717,8 +727,7 @@ function M.start(cmd, args, opts)
   -- (say the server went away between launch and connection), the run shows as failed. It also
   -- records `rex do`'s pid, so pruning can tell a run that is still going (however long, say
   -- across a laptop's sleep) from one whose process died without an exit record. On Windows
-  -- `cmd` does the first and no pid is recorded (`Win.job`), so a run is never pruned there
-  -- before it finishes.
+  -- `cmd` records only the exit (`Win.job`), and the script records its own pid.
   local command = M.script_argv(cli, cmd, script_args, server_address(opts.at_load, opts.ctx))
   local argv, handle, err
   local start_opts = { detach = true, env = { REX_CLUTCH_NO_INSTALL = "1", CLUTCH_JOB_LOG = log } }

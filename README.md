@@ -15,7 +15,7 @@ A plugin manager for [Rex](https://www.superlogical.com/rex/docs). You list plug
 
 ## Quick start
 
-On Windows, follow [Install clutch.rex with PowerShell](docs/windows.md). The bootstrap below uses a Unix shell.
+On Windows, use the [Windows bootstrap](docs/windows.md#automatic-install) or [clone manually](docs/windows.md#manual-install). The bootstrap below uses a Unix shell.
 
 **1. Add the bootstrap to `~/.config/rex/init.lua`.** On first start it clones clutch.rex in the background and reloads the config when the clone is done; after that it loads your plugin specs from `~/.config/rex/plugins/`. Keep your existing `init.lua` content; add this to it.
 
@@ -394,7 +394,7 @@ Approving, revoking, and regenerating the loaders hold the same lock as install 
 
 ## Windows
 
-See [Rex on Windows](docs/windows.md) for installation, paths, build commands, and pane controls.
+See [Rex on Windows](docs/windows.md) for installation, paths, build commands, pane controls, and detection of interrupted background runs.
 
 ## Writing a plugin
 
@@ -439,7 +439,8 @@ and `rex.exe` on PATH. Use `--list` to see the Windows CI selection, or name fil
 individually, for example `python tests/run-windows.py tests/win_fs_spec.lua`.
 The runner starts a private Rex server on a unique named pipe. It prints the scratch directory
 on failure so you can inspect the log and fixtures. Tests use the tools bundled with Git
-for Windows. The Windows suite leaves out the standalone bootstrap and action timeout tests
+for Windows. `win_bootstrap_spec.lua` exercises the Windows guide against a local Git repository
+and the private server. The Windows suite leaves out the Unix bootstrap and action timeout tests
 and the Unix-specific mkdir and lock handshake tests.
 
 On macOS and Linux:

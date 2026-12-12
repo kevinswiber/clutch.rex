@@ -415,7 +415,8 @@ function M.job_subtitle(last)
   end
   local cmd = tostring(last.cmd or "?")
   if last.state == "reloading" then
-    return cmd .. " · " .. (last.ok and "done" or "FAILED") .. " " .. fmt_time(last.finished_at) .. ", reload pending"
+    local reload = last.exited and ", reload outcome unknown" or ", reload pending"
+    return cmd .. " · " .. (last.ok and "done" or "FAILED") .. " " .. fmt_time(last.finished_at) .. reload
   end
   if last.exited then
     return cmd .. " · ended without finishing (exit code " .. tostring(last.exit_code) .. ")"
@@ -450,7 +451,9 @@ function M.job_lines(last)
     end
     lines[#lines + 1] = { title = trimmed, icon = "document" }
   end
-  if last and last.exited then
+  if last and last.exited and last.state == "reloading" then
+    lines[#lines + 1] = { title = "The process exited before recording the reload outcome", icon = "document" }
+  elseif last and last.exited then
     lines[#lines + 1] = {
       title = "The run's process exited (code " .. tostring(last.exit_code) .. ") before recording its result",
       icon = "document",

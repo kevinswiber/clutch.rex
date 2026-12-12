@@ -464,6 +464,53 @@ M.HOLD = "2>nul 9>!A! ( >&9 echo !ID! 0& echo ok 0& more >nul& exit 0 ) & echo b
 --- Exits with 75 when a program holds `!A!` for writing, 0 otherwise.
 M.PROBE = "2>nul 9>>!A! ( exit 0 ) & exit 75"
 
+--- Only for run ownership, never during a config load. Invoke Windows PowerShell directly
+--- with a fixed script. An absent or restricted PowerShell leaves the answer unknown.
+---@param script string
+---@param env? table<string, string>
+---@return string?
+local function probe(script, env)
+  local root = os.getenv("SystemRoot")
+  if not root or root == "" then
+    return nil
+  end
+  local ps = root .. "/System32/WindowsPowerShell/v1.0/powershell.exe"
+  local res = Process.exec({ ps, "-NoProfile", "-NonInteractive", "-Command", script }, { timeout = 5, env = env })
+  if res and res.ok and not res.timed_out and (res.stderr or "") == "" then
+    return (res.stdout or ""):match("^%s*(%w+)%s*$")
+  end
+  return nil
+end
+
+--- The immediate parent of the probe is the actual rex do process. Its detached cmd
+--- launcher can exit independently, so the launcher's handle cannot identify the run.
+---@return number?
+function M.own_pid()
+  local raw = probe([[
+    $ProgressPreference = 'SilentlyContinue'
+    $ErrorActionPreference = 'Stop'
+    (Get-CimInstance Win32_Process -Filter ('ProcessId=' + $PID)).ParentProcessId
+  ]])
+  return raw and raw:match("^%d+$") and tonumber(raw) or nil
+end
+
+--- Only a missing process is evidence of death. An exception of any other kind, including
+--- access denied, must leave a possibly live run alone. A reused PID also counts as live.
+---@param pid number
+---@return boolean
+function M.alive(pid)
+  return probe(
+    [[
+    $ProgressPreference = 'SilentlyContinue'
+    $ErrorActionPreference = 'Stop'
+    $id = [int]$env:CLUTCH_PID
+    try { $null = [Diagnostics.Process]::GetProcessById($id) }
+    catch [ArgumentException] { 'dead' }
+  ]],
+    { CLUTCH_PID = ("%d"):format(pid) }
+  ) ~= "dead"
+end
+
 --- argv and environment that run `argv` with its output in `log` and, once it exits, its exit
 --- status in `exitf`. Each argument has a variable of its own, quoted as a program reads it.
 ---@param argv string[]

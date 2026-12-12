@@ -15,6 +15,7 @@ local Job = require("clutch.manage.job")
 local Loader = require("clutch.core.loader")
 local Manage = require("clutch.manage")
 local Oplock = require("clutch.manage.oplock")
+local Platform = require("clutch.core.platform")
 local Progress = require("clutch.manage.progress")
 local Report = require("clutch.report")
 local Source = require("clutch.core.source")
@@ -780,10 +781,11 @@ main = function(args, opts)
   if record then
     ---@cast id string
     Job.write_run(id, { cmd = cmd, state = "running", started_at = started, log = log })
-    if not announced then
-      -- No launcher records this run's pid; it does, so pruning can tell whether it is still going.
+    if not announced or Platform.windows then
       Job.record_own_pid(id)
-      Job.publish(id)
+      if not announced then
+        Job.publish(id)
+      end
       Job.prune_runs(id)
     end
   end

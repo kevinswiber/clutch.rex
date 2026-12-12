@@ -2401,8 +2401,7 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
 - The guards in `Fs.rm_rf` and the case rule compare names as written. A short name
   (`PROGRA~1`), a junction, or a `\\?\` path that reaches the same directory is another name
   to them.
-- No process id is recorded for a background run on Windows, so a run whose process died
-  without recording an exit is never pruned and stays "running" in its status file.
+- The launcher records only an exit code. The worker now records its own PID (decision 33).
 - Windows opens the same floating panes by default. Rex starts the viewer directly in a
   terminal layer with line input. Unix uses this mode too if `stty` fails. Printing the whole
   report left the first issues above the visible area, so the viewer now draws the first page
@@ -2413,8 +2412,8 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   first read fails, the viewer prints the full report on the normal screen for scrollback.
   A blocking read also has to wait for the focus retry.
   Background runs stream their logs and require an explicit `q` to dismiss the result
-  because Enter typed during a run can still be waiting in the input buffer. Without a
-  PID or nonblocking input, two minutes without output or a state change pauses the
+  because Enter typed during a run can still be waiting in the input buffer. Without
+  nonblocking input, two minutes without output or a state change pauses the
   viewer and offers to continue or quit. A quiet build can trigger the prompt too.
   The viewer never changes the run's recorded state.
   Revisit if Rex exposes nonblocking key input on Windows.
@@ -2425,7 +2424,7 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   3157. We leave process creation to Rex so it keeps the pipes, exit status and lifetime
   of the actual command. Revisit when Rex supports hidden console processes.
 - The shell hook loaders are still the zsh, bash, and fish ones. There is none for PowerShell.
-- The quick start's bootstrap and `bin/reload` are shell scripts and don't run on Windows yet.
+- Windows now has a separate bootstrap with an inline reload (decision 33).
 - Not checked: a Windows in another language (the texts for a missing file are learned at
   startup from two names that can't exist, and a listing's link tag is read by shape), paths
   longer than 260 characters, a command line past `cmd`'s 8191 characters (a background run's
@@ -2688,7 +2687,11 @@ starting WSL. Tests inject failed reads and directory listings at `io.open` and 
 on Windows and use Unix modes elsewhere. A held file blocks deletion in the partial Clean test. Windows lock
 loss tests close the fixture helper's stdin by handle because its lock file has no PID.
 
-**Revisit if:** Windows CI needs parallel workers, or Windows has native background PID tracking.
+The Windows job now tests the Windows bootstrap through a nested config check and the
+private server. It also compares the recorded worker PID with the process handle from
+starting that worker and checks for exit after waiting for it (decision 33).
+
+**Revisit if:** Windows CI needs parallel workers.
 
 ## 32. What clutch.rex loads and does for plugins goes into Rex's hash through its module searcher
 
@@ -2858,3 +2861,45 @@ For the file:
 **Revisit if:** Rex's hash comes to cover what a load registered, or Rex gives a config a
 documented way to name a file or a text as part of it. Then use that, and drop the call to the
 searcher, the record's files, and the SHA-256.
+
+## 33. First install and interrupted runs on Windows
+
+**Status:** Active (2026-12-12)
+
+The [Windows bootstrap](windows.md#automatic-install) starts Windows PowerShell detached
+with a fixed script. No shell or Git command runs synchronously during config load.
+The destination travels in an environment variable. Git clones into a unique hidden sibling
+so a concurrent load cannot import half a checkout. `Directory.Move` refuses an existing
+destination. Only the winner requests a reload. If the move fails, clear the read-only
+attributes Git set on that clone's pack files and delete its own staging directory with
+`Directory.Delete`. Never sweep other `.bootstrap-*` directories, since another clone may
+still be using them. A crash or cleanup failure can leave one behind. The detached script
+logs the failing step and time to `bootstrap.log` in the default state directory. A
+destination that already has the entry point counts as a competing install. An empty
+directory or other obstruction still counts as a failure.
+
+The script looks for Rex in `REX_BIN_DIR`, the installer directory, then PATH. It invokes
+`--autostart=false config reload` directly, so it needs neither a batch file nor permission
+to run a downloaded PowerShell script. Decision 3's custom listener limitation applies.
+If the server is still starting or PowerShell is restricted, users can reload or install
+manually. A missing explicit development checkout is an error.
+
+A detached launcher can die while its child keeps working. The worker asks a Windows
+PowerShell child for its parent PID through CIM, including for a run started by hand.
+Only a successful lookup that reports the .NET missing-process exception proves the PID
+is gone. A failed or blocked probe, a missing PID and PID reuse all keep the run.
+A crash before the worker records its PID can therefore still leave an unfinished record.
+The viewer reads the record again after finding the exit file or detecting a dead
+worker because the worker may have finished during either check. A run lost during reload already has a result. Report that
+result and leave the reload outcome unknown. The viewer never writes back to the run.
+
+Starting PowerShell costs hundreds of milliseconds and may flash a console when the app
+server starts it (decision 28). Only workers and viewers check process IDs. The viewer
+probes at five-second intervals and retains its quiet prompt. Server actions read the
+recorded status and exit file. A busy action checks the current lock claim without a
+PID lookup. A stale record can therefore still appear active in the menu or API.
+Windows pruning runs in the worker outside the config and action time limits, with the
+same one-day age threshold and protection for the latest run as on Unix.
+
+**Revisit if:** Rex supplies process identity and liveness to Lua, or provides a first-run
+installation mechanism.
