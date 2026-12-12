@@ -62,8 +62,13 @@ After resizing the pane, submit a command to redraw the report.
 | `g` or `G` then Enter | First or last page |
 | `q` then Enter | Close the report |
 
-For a background run, press Enter after it finishes. **Plugins: Last Background Run**
-reopens the log. Closing the pane leaves a running operation alone.
+After a background run finishes, type `q` and press Enter to close the pane. Pressing
+Enter while the run is working won't dismiss its result.
+
+After two minutes with no new output or change of state, the viewer pauses. Press Enter
+to resume following the log or type `q` and press Enter to close the pane. A quiet build
+may still be working. Closing the pane leaves the run alone. **Plugins: Last Background
+Run** reopens the log.
 
 ## Files and builds
 

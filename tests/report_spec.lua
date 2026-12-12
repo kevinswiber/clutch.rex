@@ -455,6 +455,7 @@ T.test("pane: without keys reports start at the top and page by line input; run 
   has(pages[7], "1–7 of 30")
   assert_eq(#pages, 7)
   has(e.text(), "\27[?1049l")
+  lacks(e.text(), "\27[?1007h", "wheel events must not enter the command line")
 
   e = env(nil, nil, function(n)
     if n <= 5 then
@@ -476,6 +477,21 @@ T.test("pane: without keys reports start at the top and page by line input; run 
   has(screen(e), "Press Enter to close")
   assert_eq(e.waits, 2, "EOF closes the resized view")
 
+  for _, wait in ipairs({
+    function()
+      return nil
+    end,
+    function()
+      error("closed stdin")
+    end,
+  }) do
+    e = env(nil, nil, wait)
+    Pane.view(view, { pane = true }, e)
+    has(screen(e), "line 1\n")
+    has(screen(e), "line 30\n\n✓ Thirty[2J lines")
+    has(e.text(), "\27[?1049l\27[2J", "return to the normal screen before printing the report")
+  end
+
   e = env()
   Pane.view(view, {}, e)
   local want = {}
@@ -485,6 +501,33 @@ T.test("pane: without keys reports start at the top and page by line input; run 
   want[#want + 1] = "Thirty[2J lines"
   assert_eq(e.text(), table.concat(want, "\n") .. "\n", "no escapes, no title, no wrapping, no wait")
   assert_eq(e.waits + e.sleeps + e.focused, 0)
+end)
+
+T.test("pane: line commands use the resized page before deciding to close", function()
+  local view = { title = "Resize", items = {} }
+  for i = 1, 20 do
+    view.items[i] = tostring(i)
+  end
+  local pages = {}
+  local e = env(nil, nil, function(n, pane)
+    pages[n] = screen(pane)
+    if n == 1 then
+      pane.rows = 12
+      return "j"
+    elseif n == 2 then
+      return "G"
+    elseif n == 3 then
+      pane.rows = 9
+      return ""
+    end
+    return "q"
+  end)
+  e.rows = 30
+  Pane.view(view, { pane = true }, e)
+  has(pages[1], "Press Enter to close")
+  has(pages[2], "2–9 of 20")
+  has(pages[3], "13–20 of 20")
+  has(pages[4], "16–20 of 20")
 end)
 
 --- The view of report `name` for `res`.
@@ -1340,13 +1383,23 @@ T.test("report: the viewer asks the report's action, and says when it can't", fu
   has(e.text(), "\27]2;Plugins: Health Check\27\\", "the pane's title")
   assert_eq(e.focused, 2, "focus at the start and when the answer is in")
 
+  local before_wait
+  e = env(nil, nil, function(_, pane)
+    before_wait = { pane.sleeps, pane.focused }
+    return "q"
+  end)
+  e.invoke = answering({ ok = true, checks = {} })
+  assert_eq(Report.main({ report = "health", pane = true }, e), 0)
+  assert_eq(before_wait[1], 1, "retry after the palette closes")
+  assert_eq(before_wait[2], 3, "focus again before the blocking read")
+
   -- Run by hand: the lines, and a status that says whether something is wrong.
   e = env()
   e.invoke = answering({ ok = false, issues = { { name = "a", problems = { "x" } } }, verified = {}, skipped = {} })
   assert_eq(Report.main({ report = "verify", plugin = "a" }, e), 1)
   assert_eq(e.text(), "  ISSUE      a: x\n1 plugin has issues\n")
-  assert_eq(asked[2].name, "clutch_verify")
-  assert_eq(asked[2].args.plugin, "a")
+  assert_eq(asked[3].name, "clutch_verify")
+  assert_eq(asked[3].args.plugin, "a")
   assert_eq(e.focused, 0)
 
   -- What each action is asked for.

@@ -223,7 +223,7 @@ require("clutch").setup({ { import = "plugins" } }, {
 
 ### The floating pane
 
-On Windows, [pane commands](docs/windows.md#floating-panes) use Enter. The single-key controls below apply on macOS and Linux.
+On Windows, [pane commands](docs/windows.md#floating-panes) use Enter. The same controls apply if `stty` fails on macOS or Linux. Otherwise, use the single-key controls below.
 
 Started from the Command Palette or a key, a ¹ operation opens a floating pane over the active window. While the run works, one status line shows the step it is on (cloning, fetching, checking out, building) and how long it has run. When it ends, the pane shows the result, with failures in full and text you can select and copy, and then `✓ Done` or `✗ Failed` with the path of the log. Press any key to close it then; while the run works, `q` or Ctrl-C closes it.
 

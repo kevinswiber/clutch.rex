@@ -2405,7 +2405,15 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   report left the first issues above the visible area, so the viewer now draws the first page
   with the same layout as single-key mode. Each submitted line advances the page or gives a
   navigation command. This avoids a shell dependency at the cost of requiring Enter and
-  only noticing resizes on the next command. Background runs still stream their logs.
+  only noticing resizes on the next command. The alternate screen keeps echoed commands
+  out of scrollback. Only single-key mode asks for wheel events as arrow keys. If the
+  first read fails, the viewer prints the full report on the normal screen for scrollback.
+  A blocking read also has to wait for the focus retry.
+  Background runs stream their logs and require an explicit `q` to dismiss the result
+  because Enter typed during a run can still be waiting in the input buffer. Without a
+  PID or nonblocking input, two minutes without output or a state change pauses the
+  viewer and offers to continue or quit. A quiet build can trigger the prompt too.
+  The viewer never changes the run's recorded state.
   Revisit if Rex exposes nonblocking key input on Windows.
 - Console programs started by a Rex server without a console can briefly open a window.
   Windows decides this when the parent creates the process. Hiding output or starting

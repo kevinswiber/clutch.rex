@@ -38,7 +38,8 @@ local HOME, EOL, BELOW = ESC .. "[H", ESC .. "[K", ESC .. "[J"
 --- The alternate screen, where the wheel scrolls the view (`?1007`) instead of the terminal's
 --- history; and no wrapping at the right edge, so a line this module measured too short (a
 --- character wider than it thought) is clipped instead of pushing the rows below it down.
-local ALT_ON, ALT_OFF = ESC .. "[?1049h" .. ESC .. "[?1007h", ESC .. "[?1007l" .. ESC .. "[?1049l"
+local ALT_ON, ALT_OFF = ESC .. "[?1049h", ESC .. "[?1049l"
+local WHEEL_ON, WHEEL_OFF = ESC .. "[?1007h", ESC .. "[?1007l"
 local WRAP_OFF, WRAP_ON = ESC .. "[?7l", ESC .. "[?7h"
 
 --- Names for an item's `style` and `label`. `plain` is no color at all: for a label that would
@@ -478,10 +479,14 @@ end
 --- where focus is is the user's choice.
 ---@param pane boolean
 ---@param focus fun()
----@return fun()
+---@return fun(sleep?: fun(seconds: number)) pass sleep before a blocking read to finish the focus retry
 function M.focuser(pane, focus)
   local looks = 0
-  return function()
+  return function(sleep)
+    if pane and sleep and looks < M.REFOCUS_LOOK then
+      sleep((M.REFOCUS_LOOK - looks) * M.POLL_SECONDS)
+      looks = M.REFOCUS_LOOK - 1
+    end
     looks = looks + 1
     if pane and (looks == 1 or looks == M.REFOCUS_LOOK) then
       focus()
@@ -539,18 +544,32 @@ function M.read_key(key, sleep)
   return SEQUENCES[seq] or "other"
 end
 
---- The line that says how to close the pane, then the wait for it. With keys: any key (not one
---- that sends an escape sequence, such as an arrow or the wheel). Without: Enter.
+--- Read one command. A closed stdin can return nil or raise.
+---@param wait fun(): string?
+---@return string?
+function M.read_line(wait)
+  local ok, input = pcall(wait)
+  if ok and input then
+    return (input:gsub("%s+$", ""))
+  end
+  return nil
+end
+
+--- Wait for an explicit quit in line mode. Enter may have been queued during the run.
 ---@param e table `M.env`
 ---@param keys boolean
----@param refocus fun()
+---@param refocus fun(sleep?: fun(seconds: number))
 function M.close(e, keys, refocus)
-  e.write(M.SHOW_CURSOR .. DIM .. "Press " .. (keys and "any key" or "Enter") .. " to close" .. RESET .. "\n")
   if not keys then
-    -- Never fails the viewer: stdin may be closed.
-    pcall(e.wait)
+    e.write(M.SHOW_CURSOR)
+    refocus(e.sleep)
+    repeat
+      e.write(DIM .. "Type q then Enter to close" .. RESET .. "\n")
+      local k = M.read_line(e.wait)
+    until not k or k == "q" or k == "Q"
     return
   end
+  e.write(M.SHOW_CURSOR .. DIM .. "Press any key to close" .. RESET .. "\n")
   -- Sleeping between looks, so Ctrl-C ends this as it ends a viewer's own loop.
   while true do
     local k = M.read_key(e.key, e.sleep)
@@ -646,7 +665,7 @@ end
 ---@param v ClutchPaneView
 ---@param o {pane?: boolean, keys?: boolean}
 ---@param env? ClutchPaneEnv
----@param refocus? fun() see `M.focuser` (default: a new one)
+---@param refocus? fun(sleep?: fun(seconds: number)) see `M.focuser` (default: a new one)
 function M.view(v, o, env, refocus)
   local e = M.env(env)
   local write = e.write
@@ -692,13 +711,17 @@ function M.view(v, o, env, refocus)
     return true
   end
 
+  local function leave_screen()
+    return alt and (WRAP_ON .. (keys and WHEEL_OFF or "") .. ALT_OFF) or ""
+  end
+
   local function draw()
     local out = {}
     if scrolls ~= alt then
-      -- Only a view that scrolls takes the alternate screen: on it the wheel arrives as arrow
-      -- keys, which would be no use to a view that closes on any key.
+      -- Keep echoed commands out of scrollback. Only single-key mode can
+      -- interpret the arrow sequences that alternate scrolling generates.
+      out[#out + 1] = scrolls and (ALT_ON .. (keys and WHEEL_ON or "") .. WRAP_OFF) or leave_screen()
       alt = scrolls
-      out[#out + 1] = alt and (ALT_ON .. WRAP_OFF) or (WRAP_ON .. ALT_OFF)
     end
     out[#out + 1] = HOME
       .. M.HIDE_CURSOR
@@ -740,16 +763,32 @@ function M.view(v, o, env, refocus)
   measure()
   draw()
   if not keys then
+    refocus(e.sleep)
+    local first = true
     -- Line input blocks. Redraw after each command to clear the echoed text
     -- and account for any resize while the user was reading.
     while true do
-      local ok, input = pcall(e.wait)
-      local k = ok and input and input:gsub("%s+$", "")
-      if not k or not scrolls or k == "q" or k == "Q" or (k == "" and top == last) then
-        write((alt and (WRAP_ON .. ALT_OFF) or "") .. M.SHOW_CURSOR)
+      local k = M.read_line(e.wait)
+      if not k then
+        write(leave_screen())
+        -- A terminal without readable input can't page. Leave the whole report
+        -- in normal scrollback, using the same cleaned and wrapped rows.
+        if first and scrolls then
+          write(M.start(v.title) .. "\n" .. table.concat(lines, "\n") .. "\n")
+          if #headline > 0 then
+            write("\n" .. table.concat(headline, "\n") .. "\n")
+          end
+        end
+        write(M.SHOW_CURSOR)
         return
       end
+      first = false
+      local was_last = top == last
       resized()
+      if k == "q" or k == "Q" or (k == "" and was_last and top == last) then
+        write(leave_screen() .. M.SHOW_CURSOR)
+        return
+      end
       local to = scrolled(k == "" and "f" or k, top, page, last)
       top = math.max(1, math.min(to or top, last))
       draw()
@@ -761,7 +800,7 @@ function M.view(v, o, env, refocus)
     local moved = false
     while k ~= nil do
       if k == "q" or k == "Q" or k == "esc" or k == "\3" then
-        write((alt and (WRAP_ON .. ALT_OFF) or "") .. M.SHOW_CURSOR)
+        write(leave_screen() .. M.SHOW_CURSOR)
         return
       end
       if scrolls then

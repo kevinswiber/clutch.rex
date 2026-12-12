@@ -83,6 +83,7 @@ local function env(on_sleep, tick)
   end
   e.wait = function()
     e.waits = e.waits + 1
+    return e.lines and table.remove(e.lines, 1)
   end
   e.now = function()
     return e.time
@@ -300,8 +301,8 @@ T.test("watch: in the pane, steps become one status line and the result is color
   lacks(raw, "\7")
   has(raw, "  \27[32mupdated   \27[0m a 1 -> 2 fix", "a good result's label is green")
   has(raw, "  \27[2mcurrent   \27[0m 1 up to date", "what didn't change is dim")
-  has(text, "Reloaded the Rex config.\n\n✓ Done in 2s\nPress Enter to close\n")
-  assert_eq(e.waits, 1, "waits for Enter before the pane closes")
+  has(text, "Reloaded the Rex config.\n\n✓ Done in 2s\nType q then Enter to close\n")
+  assert_eq(e.waits, 1, "closed stdin ends the wait")
 
   local working = raw:find("\27]7501;state=working:app=clutch.rex\27\\", 1, true)
   local done = raw:find("\27]7501;state=done:app=clutch.rex\27\\", 1, true)
@@ -369,14 +370,44 @@ T.test("watch: with keys, q or Ctrl-C closes the view while the run works, and a
   id = running()
   e = env(function(n, self)
     self.typed = { "q" }
+    if n == 1 then
+      self.lines = { "", "other", "q\r" }
+    end
     if n == 2 then
       Fs.write_file(Job.exit_path(id), "0\n")
     end
   end)
   assert_eq(Watch.main({ id = id, pane = true }, e), 1)
-  assert_eq(e.sleeps, 2)
-  assert_eq(e.waits, 1, "waits for Enter")
-  has(plain(e.text()), "Press Enter to close\n")
+  assert_eq(e.waits, 3, "queued Enter and unrelated text cannot dismiss a failure")
+  has(plain(e.text()), "Type q then Enter to close\n")
+end)
+
+T.test("watch: a quiet run without a PID offers to resume or leave the viewer", function()
+  setup("quiet")
+  local id = make_run({ cmd = "build", state = "running", started_at = 998 }, "")
+  local e = env(function(n)
+    if n == 1 then
+      append(Job.log_path(id), "> building a\n")
+    end
+  end, Watch.QUIET_SECONDS / 2)
+  e.lines = { "q" }
+  assert_eq(Watch.main({ id = id, pane = true }, e), 0)
+  assert_eq(e.sleeps, 3, "new output restarts the quiet period")
+  has(plain(e.text()), "Enter to keep watching")
+  lacks(e.text(), "state=error")
+  assert_eq(assert(Job.run(id)).state, "running")
+
+  e = env(function(n)
+    if n == 2 then
+      append(Job.log_path(id), "late output\n")
+      Fs.write_file(Job.exit_path(id), "1\n")
+    end
+  end, Watch.QUIET_SECONDS)
+  e.lines = { "", "q" }
+  assert_eq(Watch.main({ id = id, pane = true }, e), 1)
+  assert_eq(e.waits, 2)
+  has(plain(e.text()), "late output")
+  has(plain(e.text()), "Type q then Enter to close")
 end)
 
 T.test("watch: the pane asks for focus at the start and once more, never run by hand", function()
@@ -398,11 +429,11 @@ T.test("watch: the pane asks for focus at the start and once more, never run by 
   Watch.main({ id = id, pane = true }, e)
   assert_eq(e.focused, 2)
 
-  -- The second ask comes REFOCUS_LOOK looks in, not earlier.
+  -- A quick run still retries before blocking on line input.
   id = running()
   e = env(ends_at(id, Watch.REFOCUS_LOOK - 2))
   Watch.main({ id = id, pane = true }, e)
-  assert_eq(e.focused, 1, "the run ended before the second ask")
+  assert_eq(e.focused, 2)
   id = running()
   e = env(ends_at(id, Watch.REFOCUS_LOOK - 1))
   Watch.main({ id = id, pane = true }, e)
@@ -433,9 +464,9 @@ T.test("watch: a failed run in the pane", function()
   assert_eq(Watch.main({ id = id, pane = true }, e), 1)
   local raw = e.text()
   has(raw, "  \27[31mFAILED    \27[0m a: Fetch failed")
-  has(plain(raw), "\n✗ Failed in 9s\nLog: " .. Job.log_path(id) .. "\nPress Enter to close\n")
+  has(plain(raw), "\n✗ Failed in 9s\nLog: " .. Job.log_path(id) .. "\nType q then Enter to close\n")
   has(raw, "\27]7501;state=error:app=clutch.rex\27\\")
-  assert_eq(e.sleeps, 0, "a run that already ended is shown at once")
+  assert_eq(e.sleeps, 1, "only the focus retry waits")
 end)
 
 T.test("watch: a finished run with no exit record ends once its output settles", function()
@@ -520,7 +551,7 @@ T.test("watch: a run with no output shows its summary, and no run says so", func
   assert_eq(e.text(), "No background run yet\n")
   e = env()
   assert_eq(Watch.main({ pane = true }, e), 0)
-  has(plain(e.text()), "Plugins: Background Run\n\nNo background run yet\nPress Enter to close\n")
+  has(plain(e.text()), "Plugins: Background Run\n\nNo background run yet\nType q then Enter to close\n")
   assert_eq(e.waits, 1)
   e = env()
   assert_eq(Watch.main({ id = "1-2-3" }, e), 1)
