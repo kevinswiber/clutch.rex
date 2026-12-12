@@ -81,11 +81,25 @@ Notes for anyone, human or agent, changing clutch.rex itself. To use clutch.rex,
 
 ## Tests
 
+On Windows use `python tests/run-windows.py` with native Python 3.9+ and Rex.
+Use `--list` for the CI selection or pass test filenames to run them directly. New specs
+run by default. Remove each name from `PENDING` when its fixture is portable. Keep the
+server on its own pipe. Request shutdown through that pipe. If it still hasn't exited
+after 15 seconds, the runner terminates only its own child through its process handle
+and fails the run. Never stop Rex by process name.
+
+Run Windows config tests on an idle machine. Check each hosted Windows config time
+against Rex's five-second limit before merging. A separate five-minute timeout catches
+hung test files. The runner prints their partial logs and continues with the next file.
+
+On macOS and Linux:
+
 ```sh
 tests/run.sh rex && tests/run.sh luajit && tests/run.sh lua5.4   # every tests/*_spec.lua
 tests/run.sh rex tests/update_spec.lua                           # one file
 tests/run.sh -j 1 luajit                                         # one file at a time, in order
 luajit tests/bootstrap_spec.lua                                  # the bootstrap, standalone Lua only
+python3 tests/ci/test-windows-runner.py                          # Windows selection, timeouts and shutdown (any OS)
 python3 tests/ci/test-runner.py                                   # the runner: closed-pipe cleanup (with Rex, scratch server shutdown); each file runs once
 python3 tests/ci/test-meta-cleanup.py                             # type generator cleanup when its log pipe closes
 python3 tests/ci/test-rex-types.py                                # expected LuaLS diagnostics for the Rex API examples
@@ -93,7 +107,7 @@ python3 tests/ci/test-rex-types.py                                # expected Lua
 
 `tests/run.sh` runs every `tests/*_spec.lua` except the bootstrap (or the files you name) and lists the ones that failed at the end; CI runs the same three commands, each in a job of its own. It runs several files at a time: as many as the machine has CPUs, up to 8, or the number given with `-j N` or `CLUTCH_TEST_JOBS`. Each file's output is printed in one piece when the file finishes; with `-j 1` files run in order and print as they go. With more than one job each file runs in a session of its own, without a terminal, so that stopping the runner (Ctrl-C, `kill`) stops every running file together with the commands it started; a process that a test moves to another session is not stopped. Files must not share state for this to work: each builds its fixtures in a temp directory of its own (`tests/helpers/build.lua`), and a test that needs a Rex server other than the runner's scratch one starts its own with `tests/helpers/server.lua` (under a standalone interpreter; inside Rex such a test is skipped). The bootstrap runs only under a standalone interpreter (CI runs it on its own, with LuaJIT and Lua 5.4) and refuses to run inside Rex: its own work (fixture repos, clones, waiting for the reload) is orchestration, and the config loads it starts with `rex config check` are what Rex's 5-second limit applies to. Under Rex's GopherLua a test file runs in one of two ways:
 
-- **Config load** (`rex config check`): files whose header has the line `-- clutch-test: config-load`. These test what happens while Rex loads a config and guard its 5-second limit: `strict_load`, `strict_read`, `strict_read_lazy`, `build_load`, `script_spec` (`install.missing`), and `clutch_spec` (spec parsing, the loader, and handlers, which all run at config load). Anything that depends on `Loader.in_config_load()` seeing the test file as the config chunk belongs here; in a `rex do` file, nothing counts as the config load.
+- **Config load** (`rex config check`): files whose header has the line `-- clutch-test: config-load`. These test what happens while Rex loads a config and guard its 5-second limit: `strict_load*`, `strict_read`, `strict_read_active`, `strict_read_lazy`, `build_load`, `script_spec` (`install.missing`), and `clutch_spec` (spec parsing, the loader, and handlers, which all run at config load). Anything that depends on `Loader.in_config_load()` seeing the test file as the config chunk belongs here; in a `rex do` file, nothing counts as the config load.
 - **`rex do` script**: every other file, which is all the management work (git, install, update, restore, build, locks, shell hooks, self-update, jobs). That is how this code runs for real: `bin/clutch.lua` runs detached under `rex do`. The runner starts one scratch Rex server (temp socket, state, HOME, and XDG dirs), runs each file with `rex do` against it, and stops it. The script environment is the same as a config load's (Lua 5.1, `rex.exec`, no `io.popen` or `os.execute`), with no time limit; the script runs in the `rex` CLI process with the caller's environment, and its `rex.call` goes to the scratch server. The runner points `REX_SERVER` at that server and unsets `REX_BLOCK`, `REX_SESSION`, `REX_CLIENT`, and `REX_CONFIG`, so neither a test nor the runner ever reaches the Rex server you are working in.
 
 A new test file goes in the `rex do` group unless it tests config-load behavior; then add the marker line. Only config-load files have a time budget: each must finish in 2 seconds or less on a dev Mac. Rex stops a config load after 5 seconds, and the macOS CI runner is about 2x slower (up to 2.5x), so 2 seconds locally is already 4 to 5 seconds there. `tests/run.sh rex` prints each file's time, and runs the config-load files one at a time before the rest, so no other test file loads the machine while Rex times them (running another runtime's suite at the same time does, and can push them past the budget). When a config-load file gets close, split its independent tests into a new `*_spec.lua` (shared setup goes in `tests/helpers/`), or run slow tests only outside Rex (`type(rex) ~= "table"`). Files in the `rex do` group have no time limit, so they are laid out one file per topic rather than by size; keep each under about 15 seconds locally (under any runtime, measured with `-j 1`: a file takes longer while others run beside it) so a failed file is quick to rerun, and keep the whole suite quick. The one exception is `tests/action_timeout_spec.lua`, which runs a real Rex action past the 30-second action limit (about 30 seconds); it runs only under LuaJIT, against a scratch server of its own, and skips under Lua 5.4 and Rex (or with `CLUTCH_TEST_NO_SERVER=1`). Fixture git goes through `tests/helpers/git.lua`, which isolates git from your own config. A test's temp directory comes from `tests/helpers/tmp.lua` (`root(label)`), never a literal `/tmp`: git and Lua read `/tmp` as different directories on Windows. Tests build local `file://` repos in a temp directory and never touch `~/.local/share/rex`. Add a test with each behavior change, and run all three runtimes before committing.

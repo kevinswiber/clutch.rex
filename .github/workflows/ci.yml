@@ -16,6 +16,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Check Windows runner on Linux
+        run: python3 tests/ci/test-windows-runner.py
+
       - name: Install Luacheck
         run: sudo apt-get update && sudo apt-get install -y lua-check
 
@@ -131,3 +134,19 @@ jobs:
         env:
           CLUTCH_BOOTSTRAP_NETWORK: "1"
         run: luajit tests/bootstrap_spec.lua
+
+  windows:
+    name: test (Windows, Rex)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rex CLI
+        shell: pwsh
+        run: ./tests/ci/install-rex.ps1
+      - name: Check Windows runner
+        run: python tests/ci/test-windows-runner.py
+      - name: Run Windows suite
+        run: |
+          git --version
+          python tests/run-windows.py
