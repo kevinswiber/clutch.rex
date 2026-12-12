@@ -219,6 +219,8 @@ require("clutch").setup({ { import = "plugins" } }, {
 
 ² A report: it changes nothing. From the Command Palette or a key it opens in [the floating pane](#the-floating-pane); run any other way, the action returns the report as data.
 
+After a reload, a Rex app fetches its keys again only when a Lua file that the config loaded has changed, and Rex counts only the files `require` reads. clutch.rex makes your spec files and your plugins' files count as well. If you split your own config into files, load them with `require`, not `dofile`: Rex doesn't notice a change to a file loaded with `dofile`, and the app keeps its old keys until you reload the config from the app.
+
 ### The floating pane
 
 Started from the Command Palette or a key, a ¹ operation opens a floating pane over the active window. While the run works, one status line shows the step it is on (cloning, fetching, checking out, building) and how long it has run. When it ends, the pane shows the result, with failures in full and text you can select and copy, and then `✓ Done` or `✗ Failed` with the path of the log. Press any key to close it then; while the run works, `q` or Ctrl-C closes it.

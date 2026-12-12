@@ -1,6 +1,7 @@
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Platform = require("clutch.core.platform")
+local Source = require("clutch.core.source")
 local Util = require("clutch.core.util")
 
 ---@class ClutchCoreSpec
@@ -736,7 +737,9 @@ function Spec:import(spec)
       loaders[#loaders + 1] = {
         modname = item.modname,
         load = function()
-          local chunk, err = loadfile(item.path)
+          -- Through `Source.load`: a spec file decides keys and actions (`keys`, `opts`), so a
+          -- change to one has to change Rex's hash of the config.
+          local chunk, err = Source.load(item.path)
           if not chunk then
             return nil, err
           end
@@ -1070,6 +1073,9 @@ local function load_sandboxed_data_file(pkg_path)
   if not chunk then
     return nil, tostring(lerr)
   end
+  -- The chunk above comes from the bytes that were checked, so Rex hasn't seen the file. Its
+  -- fields decide keys and actions like a spec file's: have Rex count it (compiled, never run).
+  Source.note(pkg_path)
   local ok, ret = pcall(chunk)
   if not ok then
     return nil, tostring(ret)

@@ -2608,3 +2608,83 @@ every machine.
 need an identity for a repository that survives its URL changing case), or a filesystem
 turns up where a name opens a directory that the listing spells differently for another reason
 (Unicode normalization: plugin names are ASCII, so that needs a name rule change first).
+
+## 31. The files clutch.rex loads are compiled by Rex's module searcher
+
+**Status:** Active (2026-12-11)
+
+**Goal:** After a config reload, every Rex client has the keys and actions the config now gives,
+whoever asked for the reload: a background run, `rex config reload` in a terminal, or the app.
+
+**What we measured** (Rex server 1.0.2-snapshot.3148, Rex for Mac 1.0.1 build 2383):
+- Rex gives each load of the config a hash and sends it to every client after a reload (the
+  `keymap_changed` event). Its API reference says a client can keep its keymap when the hash is
+  the one its last `client.keymap` result had.
+- The hash covers the config file and the files Rex's own module searcher reads for `require`
+  (the second `package.loaders` entry, which looks where `package.path` says). A comment added to
+  such a file changes it. A file loaded with `dofile`, `loadfile`, or `loadstring`, or found by a
+  `package.loaders` entry of the config's own, isn't in it: changing one left the hash as it was.
+- clutch.rex found plugin modules with its own `package.loaders` entry and compiled them, the
+  `plugin/*.lua` files, and the spec files with `loadfile`. **Plugins: Sync** installed a plugin
+  that defines three actions and binds a key, and reloaded: the server had the actions and the
+  key, the hash was the one from before, and Rex for Mac asked for no keymap (the server's log
+  has no `client.keymap` after that reload). The key did nothing until the config was reloaded
+  from the app.
+- Ten reloads of an unchanged config from the CLI: ten `keymap_changed` events, and no
+  `client.keymap` from the app. After a reload the app starts itself it always asks.
+- A self-update's reload did change the hash, and the app asked: clutch.rex's own modules are
+  found through `package.path`.
+- A config can call Rex's searcher itself. With `package.path` set to one file's path (no `?` in
+  it) it returns that file compiled and not run, `setfenv` works on the chunk, and the file is
+  in the hash. Called after the config load (from an action) it still compiles the file, and
+  the hash stays as the load left it.
+- With plugin and spec files compiled that way, the hash changes when a run installs a plugin
+  and when a spec file, a plugin's module, a `plugin/*.lua` file, or a plugin's metadata file
+  changes. It stays the same across a reload that changed nothing, and when a file that nothing
+  loads changed (`tests/config_hash_spec.lua`).
+
+**Options considered:**
+- Leave it to Rex: ask for a hash of what the load registered instead of the files it read.
+  Worth asking for, but until then every first install ends with keys that don't work.
+- A stamp: each run that changed something writes a small Lua file to the state directory, and
+  `setup()` loads it with `require`. Rejected: it covers only clutch.rex's runs (not an edited
+  spec or `dev` plugin followed by `rex config reload`), it runs a Lua file from the state
+  directory in every config load, and the hash would say that a run happened, not that what was
+  loaded changed.
+- Put each plugin's module directory on `package.path` and let Rex's `require` find the
+  modules. Rejected: clutch.rex's `package.loaders` entry decides what may be read (a plugin
+  held back for a build, `strict_lockfile`, lazy loading), and a path entry lets `require` read
+  a plugin's modules past all of that.
+- **Compile each file through Rex's searcher**, from the places that compile one now.
+
+**Decision:** As in the last option.
+- `clutch.core.source` has it. `Source.load(file)` is `loadfile(file)` by way of the host's
+  searcher: `package.path` is set to the file's path for the one call and put back. Where the
+  searcher gives no chunk (there is none, the path has a `;` or a `?` or is relative, the file
+  doesn't compile), it calls `loadfile`, so errors are the ones `loadfile` gives.
+- The loader compiles plugin modules and `plugin/*.lua` files with it, and the spec reader the
+  imported spec files. Under `strict_lockfile`, a read after the config load still compiles the
+  bytes that were checked (decision 24); the hash is settled by then.
+- A plugin's metadata file (`clutch.lua`) is still compiled from the bytes that were read and
+  checked, in its sandbox. `Source.note(file)` then has the searcher read the file too, and
+  drops the chunk without running it.
+
+**Trade-offs:**
+- This leans on things Rex doesn't document: that the second `package.loaders` entry is its
+  searcher, that the searcher takes a `package.path` that is one file's path, and that the hash
+  covers what it reads. If one of them changes, files are compiled with `loadfile` again or the
+  hash stops covering them: the app keeps old keys after a run, as before, and nothing else
+  breaks. `tests/config_hash_spec.lua` fails then.
+- What a plugin or the user's own config loads another way still isn't in the hash: a file
+  loaded with `dofile`, `loadfile`, or `load`, and a data file that `setup()` reads to decide
+  keys. The README and the plugin guide say to use `require`.
+- A lazy plugin's modules aren't read during the config load, so they aren't in the hash. Its
+  keys and actions come from its spec, which is.
+- Any change to a loaded file changes the hash, also one that changes no key (a comment). Every
+  client then fetches its keymap once more than it needed to.
+- A file whose path has a `;` or a `?` in it isn't covered: `package.path` can't name it.
+- The metadata file is read twice.
+- Not run on Windows.
+
+**Revisit if:** Rex's hash comes to cover what a load registered, or Rex gives a config a
+documented way to name a file as part of it. Then use that, and drop the call to the searcher.

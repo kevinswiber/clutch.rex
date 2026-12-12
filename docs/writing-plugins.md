@@ -79,6 +79,7 @@ If `<plugin>/lua/` contains exactly one top-level module, `clutch.rex` falls bac
 - **Keep defaults immutable** and merge `opts` into a fresh table each time `setup()` runs so `rex config reload` resets removed options cleanly.
 - **Never call `rex.call()` at top-level or inside `setup()`** — while the config loads it never reaches a server: it returns nil and an error (`rex config check` never connects, even with `REX_SERVER` set, and reports a warning; the server's own config load has no client in scope). It doesn't raise, so wrapping it in `pcall` hides the failure. Call `rex.call()` only inside `rex.action` `run(ctx, args)` callbacks.
 - **Use `rex.exec` / `rex.exec.start`** instead of `os.execute` / `io.popen`, which Rex disables.
+- **Load your Lua files with `require`** — after a config reload, a Rex app fetches its keys again only when a Lua file the config loaded has changed, and Rex counts the files `require` reads. `clutch.rex` makes your modules, your `plugin/*.lua` files, and `clutch.lua` count. A file you load yourself with `dofile`, `loadfile`, or `load` doesn't, and neither does a data file that `setup()` reads to decide keys or actions: after a change to only that file, the app keeps its old keys until the config is reloaded from the app.
 - **Target Lua 5.1 (GopherLua)** — avoid LuaJIT-only APIs (`jit`, `ffi`), Lua 5.2+ syntax (`goto`, `//`, `table.unpack` without fallback), and C modules (`package.cpath` is empty).
 
 ## Plugin Lifecycle

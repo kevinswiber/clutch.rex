@@ -1,6 +1,7 @@
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Handlers = require("clutch.core.handlers")
+local Source = require("clutch.core.source")
 local Spec = require("clutch.core.spec")
 local Util = require("clutch.core.util")
 
@@ -382,14 +383,15 @@ end
 --- `loadfile` names the file (`@path` in PUC Lua and LuaJIT; GopherLua uses the name as is), and
 --- without what `loadfile` would skip (`as_loadfile_reads`), so the chunk compiles the same way
 --- and errors, line numbers, tracebacks, and `M.record_config_chunk` see the same thing. Else from
---- the file itself.
+--- the file itself, through `Source.load`, so that Rex counts the file as part of the config:
+--- every read during the config load comes this way (`check_module_read` returns no bytes then).
 ---@param file string
 ---@param bytes string?
 ---@return function? chunk
 ---@return string? err
 local function compile(file, bytes)
   if not bytes then
-    return loadfile(file)
+    return Source.load(file)
   end
   if not file_chunk_prefix then
     -- A literal that always compiles.
