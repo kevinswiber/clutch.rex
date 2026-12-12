@@ -1,4 +1,4 @@
--- Rex's hash of the config covers what clutch.rex loads and registers (docs/decisions.md 31).
+-- Rex's hash of the config covers what clutch.rex loads and registers (docs/decisions.md 32).
 --
 -- A Rex client keeps its keymap after a reload when the reload's hash is the one it has, and
 -- Rex's hash covers only the config file and what Rex's own module searcher read. So the hash

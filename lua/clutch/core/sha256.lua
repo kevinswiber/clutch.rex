@@ -1,7 +1,7 @@
 -- SHA-256 of a short text, in plain Lua arithmetic.
 --
 -- For the one place that needs a digest while the config loads, where no command may be
--- started: the name of the record Rex reads (`clutch.core.source`, docs/decisions.md 31).
+-- started: the name of the record Rex reads (`clutch.core.source`, docs/decisions.md 32).
 -- Lua 5.1 has no bitwise operators, so a 32-bit word is a number here, and `and` and `xor` go
 -- through a table four bits at a time. That takes about 4 ms for each 1000 bytes under Rex.
 -- Anything large, and any file, is hashed with the system's tool instead (`Shell.sha256`).

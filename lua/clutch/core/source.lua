@@ -7,7 +7,7 @@
 -- `loadstring`, or found by another `package.loaders` entry, isn't in it. clutch.rex finds
 -- plugin modules with its own entry and reads spec files by their paths, so a reload after an
 -- install, an update, or an edit to a spec had the hash of the load before it, and the Rex app
--- kept its old keys until the config was reloaded from the app (docs/decisions.md 31).
+-- kept its old keys until the config was reloaded from the app (docs/decisions.md 32).
 --
 -- So a file clutch.rex loads is compiled by that searcher (`M.load`): the second
 -- `package.loaders` entry, called with `package.path` set to the file's own path for that one

@@ -2310,12 +2310,10 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   argument quoted by the C rules in a variable of its own, hands the program its arguments
   exactly (spaces, `&`, `%`, `^`, `!`, a closing backslash, quotes) and records its exit status.
 - **Cost.** Starting `cmd` for one line takes 15 to 25 ms.
-- **The suite.** Under Rex on Windows 40 of the 66 test files pass, among them install, update,
-  restore, check, forced updates, submodules, the lockfile, line endings, and self-update (38
-  of 63 before the reviews of 2026-12-11; no file that passed then fails now). The 26 others
-  stop in their own fixtures, which call `/bin/sh`, `ln -s`, `chmod`, `pwd`, `find`, `kill`, or
-  `bash` (which is WSL's on Windows) or expect the temp directory to be outside the home
-  directory, or they are at the time limit (see the limitations below).
+- **The suite.** After the split in decision 31, all 43 files selected from the 72 specs
+  passed under Rex on Windows ARM64. Four files require another runtime or skip Windows.
+  The other 25 have fixtures that use POSIX tools such as `ln`, `chmod` and `bash`, or make
+  assumptions about paths such as the temp directory being outside the home directory.
 - **End to end**, on a scratch server whose directories are named `clutch wr & e2e`: the
   **Plugins: Sync** action started a background run that cloned a plugin from GitHub, built it
   with `ls` and `cp` in Git's `sh`, wrote the lockfile and the build record, recorded exit
@@ -2417,8 +2415,8 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
 - Starting git costs more on Windows. The config-load test files that build git fixtures inside
   the load ran to Rex's 5-second limit there (`strict_read_spec` took 4.4 to 5.2 s: run alone
   it passed four times and was stopped once, and it was stopped in three of six runs of the
-  whole suite; `strict_load_spec` was stopped each time). Step 3's list of files for Windows CI
-  has to leave both out or give them less to do. What `security.strict_lockfile` costs a real
+  whole suite; `strict_load_spec` was stopped each time). Both suites have since been split
+  by fixture for Windows CI (decision 31). What `security.strict_lockfile` costs a real
   config load on Windows wasn't measured.
 
 **Revisit if:** Rex's Lua gains file operations (each of these would be a call in place of a
@@ -2609,7 +2607,58 @@ need an identity for a repository that survives its URL changing case), or a fil
 turns up where a name opens a directory that the listing spells differently for another reason
 (Unicode normalization: plugin names are ASCII, so that needs a name rule change first).
 
-## 31. What clutch.rex loads and does for plugins goes into Rex's hash through its module searcher
+## 31. Windows CI runs the Rex tests on a private named pipe
+
+**Status:** Active (2026-12-11)
+
+**Goal:** Exercise the native Windows runtime on every pull request while the remaining
+POSIX fixtures are being ported.
+
+**Decision:** Run a separate Windows job with the SHA-256-checked CLI zip from the Rex
+release manifest. A download failure fails the job. Git Bash can rewrite paths and arguments,
+so native Python starts Rex directly. The runner puts its config, data, state and fixtures
+in one fresh directory and uses a unique pipe for the server, tests and shutdown.
+
+Test files run one at a time. Each marked config load runs first under `rex config check`,
+with the same five-second limit as a user's config. Each of the five fixtures previously in
+`strict_load_spec` and `strict_read_spec` gets its own load. The shell hook management test
+from `clutch_spec` runs under `rex do` like the other management tests.
+
+On Windows 11 ARM64 with Rex 1.0.1, the six config loads took 0.63 to 3.26 seconds in
+one serial run. A concurrent suite pushed the strict tests past five seconds in review.
+Run one suite at a time.
+
+The [first hosted Windows x64 run](https://github.com/kevinswiber/clutch.rex/actions/runs/48929609220/job/150488373383)
+passed all 43 files with Rex 1.0.1. The runner measured these times including CLI startup.
+
+| Config file | Seconds |
+| --- | ---: |
+| `clutch_spec.lua` | 0.52 |
+| `strict_load_files_spec.lua` | 1.97 |
+| `strict_load_spec.lua` | 1.80 |
+| `strict_load_status_spec.lua` | 1.47 |
+| `strict_read_active_spec.lua` | 2.30 |
+| `strict_read_spec.lua` | 2.08 |
+
+Target at most 2.5 seconds per config file on hosted Windows x64. This leaves half the
+five-second limit for variation. One run gives us a baseline, so use the target to decide
+when to split a fixture. Rex still enforces the five-second limit.
+
+A five-minute limit per file leaves room for slow Git fixtures. Each file writes to its
+own log so a descendant holding stdout open cannot block the runner. On timeout, the
+runner prints the partial log, records a failure and continues with the next file. On exit the
+runner requests shutdown through the private pipe if the server is running. If the server
+still hasn't exited after 15 seconds, the runner uses its child process handle to terminate
+and reap that server and reports failure.
+
+**Trade-offs:** The Windows job takes longer than a parallel run. It runs new files by default
+and reports a failure for any selected file that fails. The runner lists the fixtures still
+awaiting a port in `PENDING` and separately excludes tests for other runtimes. Naming a file
+explicitly runs it even when excluded. Failed runs keep their logs and fixtures for inspection.
+
+**Revisit if:** the last pending fixture is ported, or Windows CI needs parallel workers.
+
+## 32. What clutch.rex loads and does for plugins goes into Rex's hash through its module searcher
 
 **Status:** Active (2026-12-11)
 
