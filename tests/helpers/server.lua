@@ -64,6 +64,7 @@ end
 ---@field config string the server's config file
 ---@field env? string[] more `NAME=value` settings for the server and its clients
 ---@field server_env? string[] more `NAME=value` settings for the server alone; one may replace REX_SERVER
+---@field cwd? string the server's working directory, which a relative path in its config is looked up in; the caller's when nil
 
 ---@class TestServer
 ---@field address string the server's listener, `unix://<base>/rex.sock`
@@ -152,7 +153,7 @@ function M.start(opts)
     "--config",
     opts.config,
   })
-  local handle, err = Process.start(run, { detach = true })
+  local handle, err = Process.start(run, { detach = true, cwd = opts.cwd })
   if not handle then
     error("could not start the scratch server: " .. tostring(err), 0)
   end

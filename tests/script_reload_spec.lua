@@ -17,6 +17,7 @@ local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."
 package.path = root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;" .. package.path
 package.path = root_dir .. "/tests/?.lua;" .. package.path
 
+local Clutch = require("clutch")
 local Fs = require("clutch.core.fs")
 local Job = require("clutch.manage.job")
 local Oplock = require("clutch.manage.oplock")
@@ -119,6 +120,8 @@ T.test("reload_outcome: error diagnostics fail the reload, others are warnings",
 end)
 
 T.test("reload reads the server.config_reload response, not just whether it answered", function()
+  -- reload tidies the state directory: one of this test's own.
+  Clutch.setup({}, T.options(Util.join(T.tmp, "reload")))
   local had_rex = type(rex) == "table"
   local saved = had_rex and rex.call or nil
   if not had_rex then
@@ -139,6 +142,44 @@ T.test("reload reads the server.config_reload response, not just whether it answ
   T.assert_true(ok, tostring(res))
   T.assert_eq(res.reloaded, false)
   T.assert_eq(res.error, "init.lua:5: bad")
+end)
+
+-- Each config load leaves a small file named after what it did for plugins, for Rex to read
+-- (`Source.publish`). A run clears them before the reload, which writes the one it needs.
+T.test("reload removes the records of earlier config loads before it asks the server", function()
+  local Loader = require("clutch.core.loader")
+  local base = Util.join(T.tmp, "records")
+  Clutch.setup({}, T.options(base))
+  local dir = Loader.did_dir()
+  T.assert_eq(dir, Util.join(base, "state", "config-load"))
+  local record = Util.join(dir, ("0123456789abcdef"):rep(4) .. ".lua")
+  local other = Util.join(dir, "notes.lua")
+  Fs.mkdir_p(dir)
+  assert(Fs.write_file(record, "-- a load's record\n"))
+  assert(Fs.write_file(other, "-- not a record\n"))
+
+  local had_rex = type(rex) == "table"
+  local saved = had_rex and rex.call or nil
+  if not had_rex then
+    ---@diagnostic disable-next-line: missing-fields -- a bare stand-in; only `call` is used
+    _G.rex = {}
+  end
+  local there_at_reload
+  ---@diagnostic disable-next-line: duplicate-set-field -- replaces rex.call on purpose
+  rex.call = function()
+    there_at_reload = Fs.fast_file_exists(record)
+    return { generation = 2, diagnostics = {} }
+  end
+  local ok, res = pcall(Script.reload)
+  if had_rex then
+    rex.call = saved
+  else
+    _G.rex = nil
+  end
+  T.assert_true(ok, tostring(res))
+  T.assert_eq(res.reloaded, true)
+  T.assert_eq(there_at_reload, false, "the record was gone when the server was asked")
+  T.assert_true(Fs.fast_file_exists(other), "a file that isn't a record stays")
 end)
 
 T.test("a failed reload exits 1, is recorded in the run's status, and shows in Last Background Run", function()

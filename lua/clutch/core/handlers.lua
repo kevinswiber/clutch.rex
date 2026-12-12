@@ -1,4 +1,5 @@
 local Config = require("clutch.core.config")
+local Source = require("clutch.core.source")
 local Spec = require("clutch.core.spec")
 local Util = require("clutch.core.util")
 
@@ -34,6 +35,10 @@ local function normalize_key(entry)
 end
 
 --- Apply declarative `modes` and `settings` for a plugin.
+---
+--- Whether a plugin gets what its spec declares depends on more than the files Rex reads (is
+--- it installed, built, wanted), so each thing registered here and below is recorded with
+--- `Source.did`: Rex's hash of the config has to change when one of them does.
 ---@param plugin table
 function M.apply_config_fields(plugin)
   plugin._.registered = plugin._.registered or { keys = {}, actions = {}, modes = {}, settings = {} }
@@ -42,6 +47,7 @@ function M.apply_config_fields(plugin)
   for mode_name, mode_opts in pairs(modes) do
     if not plugin._.registered.modes[mode_name] then
       plugin._.registered.modes[mode_name] = mode_opts
+      Source.did("mode", plugin.name, mode_name, mode_opts)
       if has_rex() and type(rex.mode) == "function" then
         if type(mode_opts) == "table" then
           rex.mode(mode_name, mode_opts)
@@ -59,6 +65,7 @@ function M.apply_config_fields(plugin)
     if plugin._.registered.settings[setting_key] == nil then
       local val = settings[setting_key]
       plugin._.registered.settings[setting_key] = val
+      Source.did("set", plugin.name, setting_key, val)
       if has_rex() and type(rex.set) == "function" then
         rex.set(setting_key, val)
       end
@@ -104,6 +111,7 @@ function M.register_actions(plugin, loader, is_lazy)
         end
 
         plugin._.registered.actions[def.name] = action_def
+        Source.did("action", plugin.name, def.name, action_def)
         if has_rex() and type(rex.action) == "function" then
           rex.action(action_def)
         end
@@ -125,6 +133,7 @@ function M.register_keys(plugin, loader, is_lazy)
     local k = normalize_key(raw)
     if k and not plugin._.registered.keys[k.key] then
       plugin._.registered.keys[k.key] = k
+      Source.did("key", plugin.name, k.key, k.target, k.args)
       if has_rex() and type(rex.bind) == "function" then
         if is_lazy and not plugin._.loaded then
           if type(k.target) == "function" then

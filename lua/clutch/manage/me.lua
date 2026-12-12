@@ -37,6 +37,8 @@ M.MODULES = {
   "clutch.core.loader",
   "clutch.core.platform",
   "clutch.core.process",
+  "clutch.core.sha256",
+  "clutch.core.source",
   "clutch.core.spec",
   "clutch.core.util",
   "clutch.core.win",

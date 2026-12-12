@@ -219,6 +219,8 @@ require("clutch").setup({ { import = "plugins" } }, {
 
 ² A report: it changes nothing. From the Command Palette or a key it opens in [the floating pane](#the-floating-pane); run any other way, the action returns the report as data.
 
+After a reload, a Rex app fetches its keys again only when a Lua file that the config loaded has changed, and Rex counts only the files `require` reads. clutch.rex makes your spec files and your plugins' files count as well, along with what it registers for each plugin (a plugin's declared keys start to work when it is installed). If you split your own config into files, load them with `require`, not `dofile`: Rex doesn't notice a change to a file loaded with `dofile`, and the app keeps its old keys until you reload the config from the app.
+
 ### The floating pane
 
 Started from the Command Palette or a key, a ¹ operation opens a floating pane over the active window. While the run works, one status line shows the step it is on (cloning, fetching, checking out, building) and how long it has run. When it ends, the pane shows the result, with failures in full and text you can select and copy, and then `✓ Done` or `✗ Failed` with the path of the log. Press any key to close it then; while the run works, `q` or Ctrl-C closes it.
@@ -383,6 +385,7 @@ Approving, revoking, and regenerating the loaders hold the same lock as install 
 | `~/.local/state/rex/clutch/` | Shell hook approvals and other state |
 | `~/.local/state/rex/clutch/shell-reviewed/` | One file per plugin: the SHA-256 of each of its shell hooks as **Review Hooks** last showed it, which an approval is held to |
 | `~/.local/state/rex/clutch/builds.json` | Which commit each plugin's `build` last ran for, and whether it worked |
+| `~/.local/state/rex/clutch/config-load/` | A small file named after a SHA-256 of what the last load of the config did for each plugin (the actions and keys registered, the plugins loaded). clutch.rex has Rex read it, so that Rex apps fetch their keys again when that changes. It holds nothing but the SHA-256, and is safe to delete |
 | `~/.local/state/rex/clutch/jobs/` | One directory per run under `runs/` (the newest 20 finished runs, plus any run whose process is still going) with its status, log, and process id, `last.json` naming the latest run, and, while a background run holds the operation lock, a file under `locks/` naming it |
 
 ## Windows
