@@ -2626,8 +2626,23 @@ from `clutch_spec` runs under `rex do` like the other management tests.
 
 On Windows 11 ARM64 with Rex 1.0.1, the six config loads took 0.63 to 3.26 seconds in
 one serial run. A concurrent suite pushed the strict tests past five seconds in review.
-Run one suite at a time. Use the first hosted x64 timings to set a Windows config-load
-budget before merging.
+Run one suite at a time.
+
+The [first hosted Windows x64 run](https://github.com/kevinswiber/clutch.rex/actions/runs/48929609220/job/150488373383)
+passed all 43 files with Rex 1.0.1. The runner measured these times including CLI startup.
+
+| Config file | Seconds |
+| --- | ---: |
+| `clutch_spec.lua` | 0.52 |
+| `strict_load_files_spec.lua` | 1.97 |
+| `strict_load_spec.lua` | 1.80 |
+| `strict_load_status_spec.lua` | 1.47 |
+| `strict_read_active_spec.lua` | 2.30 |
+| `strict_read_spec.lua` | 2.08 |
+
+Target at most 2.5 seconds per config file on hosted Windows x64. This leaves half the
+five-second limit for variation. One run gives us a baseline, so use the target to decide
+when to split a fixture. Rex still enforces the five-second limit.
 
 A five-minute limit per file leaves room for slow Git fixtures. Each file writes to its
 own log so a descendant holding stdout open cannot block the runner. On timeout, the

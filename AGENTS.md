@@ -88,8 +88,11 @@ server on its own pipe. Request shutdown through that pipe. If it still hasn't e
 after 15 seconds, the runner terminates only its own child through its process handle
 and fails the run. Never stop Rex by process name.
 
-Run Windows config tests on an idle machine. Check each hosted Windows config time
-against Rex's five-second limit before merging. A separate five-minute timeout catches
+Run Windows config tests on an idle machine. On GitHub's hosted Windows x64 runner,
+aim for at most 2.5 seconds per config file, half of Rex's five-second limit (decision 31).
+Check the times in the Windows job when changing config tests. If a file consistently
+exceeds the target, split independent fixtures into separate config loads.
+A separate five-minute timeout catches
 hung test files. The runner prints their partial logs and continues with the next file.
 
 On macOS and Linux:
