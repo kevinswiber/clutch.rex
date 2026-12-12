@@ -58,6 +58,84 @@ local function raises_lost(fn)
   assert_true(tostring(err):find(Oplock.LOST, 1, true), tostring(err))
 end
 
+T.test("listeners hear each fresh acquisition and its release, with the line in the lock file", function()
+  local _, lock = lock_setup("listener")
+  local B = other_process()
+  local heard, released = {}, {}
+  local function busy(err)
+    error("busy: " .. err, 0)
+  end
+  local function nothing()
+    return true
+  end
+  --- The holder's line as others read it (on Windows it ends with a carriage return).
+  local function lock_line()
+    return (assert(Fs.read_file(lock)):match("^([^\r\n]*)"):gsub("%s+$", ""))
+  end
+  Oplock.on_acquire = function(identity)
+    heard[#heard + 1] = identity
+  end
+  Oplock.on_release = function(identity)
+    released[#released + 1] = { identity = identity, held = (B.held()) }
+  end
+  local ok, err = pcall(function()
+    Oplock.with_lock(function()
+      assert_eq(#heard, 1)
+      assert_eq(heard[1], lock_line(), "the holder's line in the lock file")
+      Oplock.with_lock(nothing, busy)
+      assert_eq(#heard, 1, "re-entry isn't an acquisition")
+      assert_eq(#released, 0, "and leaving it isn't a release")
+      local held, age, line = B.held()
+      assert_eq(held, true)
+      assert_true(age and age >= 0, "with its age")
+      assert_eq(line, heard[1], "another process reads the same line")
+      return true
+    end, busy)
+    local held, _, line = B.held()
+    assert_eq(held, false)
+    assert_eq(line, nil, "no holder once it is released")
+    assert_eq(#released, 1)
+    assert_eq(released[1].identity, heard[1])
+    assert_eq(released[1].held, true, "the release listener ran while the lock was still held")
+
+    Oplock.with_lock(nothing, busy)
+    assert_eq(#heard, 2)
+    assert_true(heard[2] ~= heard[1], "each acquisition has a line of its own")
+    assert_eq(#released, 2)
+    assert_eq(released[2].identity, heard[2])
+    -- An operation that raises releases too.
+    local raised = pcall(Oplock.with_lock, function()
+      error("stop", 0)
+    end, busy)
+    assert_eq(raised, false)
+    assert_eq(#heard, 3)
+    assert_eq(#released, 3)
+
+    -- Listeners that raise fail neither the acquisition nor the release.
+    Oplock.on_acquire = function()
+      error("boom")
+    end
+    Oplock.on_release = function()
+      error("boom")
+    end
+    assert_eq(
+      Oplock.with_lock(function()
+        return "ran"
+      end, busy),
+      "ran"
+    )
+    assert_eq((B.held()), false, "released all the same")
+
+    -- Nobody listens to another process's acquisitions.
+    assert_true(B.acquire())
+    B.release()
+    assert_eq(#heard, 3)
+    assert_eq(#released, 3)
+  end)
+  Oplock.on_acquire, Oplock.on_release = nil, nil
+  assert_true(ok, err)
+end)
+
 T.test("one holder at a time; re-entrant within a process; released on release", function()
   local _, lock = lock_setup("basic")
   local B = other_process()

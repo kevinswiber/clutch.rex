@@ -19,6 +19,7 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 
 local Fs = require("clutch.core.fs")
 local Job = require("clutch.manage.job")
+local Oplock = require("clutch.manage.oplock")
 local Process = require("clutch.core.process")
 local Script = require("clutch.script")
 local UI = require("clutch.ui")
@@ -145,14 +146,63 @@ T.test("a failed reload exits 1, is recorded in the run's status, and shows in L
   local base = Util.join(T.tmp, "main")
   local config = make_config(base, ("{ { url = %q, name = 'rl', opts = {} } }"):format(repo.url))
   local out = {}
-  local code = Script.main({ cmd = "install", config = config }, {
-    print = function(s)
-      out[#out + 1] = s
-    end,
-    reload = function()
-      return { reloaded = false, error = "init.lua:7: broken", warnings = { "init.lua:1: odd" } }
-    end,
-  })
+  -- What a run records about holding the operation lock, and what the files said just then.
+  local noted, cleared = {}, {}
+  local note_lock, clear_lock = Job.note_lock, Job.clear_lock
+  --- The holder's line in the lock file, as others read it (it ends with a carriage return on
+  --- Windows).
+  local function lock_line()
+    return (assert(Fs.read_file(Oplock.path())):match("^([^\r\n]*)"):gsub("%s+$", ""))
+  end
+  ---@diagnostic disable-next-line: duplicate-set-field -- wrapped to see when the script calls it
+  Job.note_lock = function(id, identity)
+    noted[#noted + 1] = { id = id, identity = identity, line = lock_line() }
+    return note_lock(id, identity)
+  end
+  ---@diagnostic disable-next-line: duplicate-set-field -- wrapped to see when the script calls it
+  Job.clear_lock = function(identity)
+    local claim = Fs.read_file(assert(Job.lock_path(identity)))
+    cleared[#cleared + 1] = { identity = identity, claim = claim, line = lock_line() }
+    return clear_lock(identity)
+  end
+  local ran, why = pcall(function()
+    local code = Script.main({ cmd = "install", config = config }, {
+      print = function(s)
+        out[#out + 1] = s
+      end,
+      reload = function()
+        return { reloaded = false, error = "init.lua:7: broken", warnings = { "init.lua:1: odd" } }
+      end,
+    })
+    T.assert_eq(code, 1, table.concat(out, "\n"))
+    local last = T.last_job()
+    -- While it held the lock the run said so, as the line the lock file had, and it took
+    -- that back before it let the lock go.
+    T.assert_eq(#noted, 1)
+    T.assert_eq(noted[1].id, last.id)
+    T.assert_eq(noted[1].identity, noted[1].line)
+    T.assert_eq(#cleared, 1)
+    T.assert_eq(cleared[1].identity, noted[1].identity)
+    T.assert_eq(cleared[1].claim, last.id .. "\n", "the claim to that hold named this run until then")
+    T.assert_eq(cleared[1].line, noted[1].identity, "taken back while the lock file still had its line")
+    T.assert_true(not Fs.exists(assert(Job.lock_path(noted[1].identity))), "no claim once the lock is free")
+    T.assert_eq(Oplock.on_acquire, nil, "it stops listening when it is done")
+    T.assert_eq(Oplock.on_release, nil)
+
+    -- Check for Updates is a run too, but works without the lock: it records nothing.
+    code = Script.main({ cmd = "check", config = config }, { print = function() end })
+    T.assert_eq(code, 0)
+    T.assert_eq(T.last_job().cmd, "check")
+    T.assert_true(T.last_job().id ~= last.id, "the check is the latest run")
+    T.assert_eq(#noted, 1)
+    T.assert_eq(#cleared, 1)
+    T.assert_eq(#Fs.list_dir(Job.claims_dir()), 0, "no claim is left")
+    -- The rest of this test looks at the Install as the latest run again.
+    Job.publish(last.id)
+  end)
+  Job.note_lock, Job.clear_lock = note_lock, clear_lock
+  T.assert_true(ran, why)
+  local code = 1
   local text = table.concat(out, "\n")
   T.assert_eq(code, 1, text)
   T.assert_true(text:find("installed  rl", 1, true), text)

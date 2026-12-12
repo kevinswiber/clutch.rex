@@ -306,17 +306,10 @@ function M.register()
     category = category,
     keywords = "plugins clutch reload config",
     run = function(ctx)
-      local res = Manage.reload_config()
-      if UI.is_interactive(ctx) and not res.reloaded then
-        UI.show_report("Reload Rex Config", {
-          {
-            title = "Reload failed",
-            subtitle = res.error,
-            icon = "exclamationmark.triangle",
-          },
-        }, false)
+      if UI.is_interactive(ctx) then
+        return UI.reload()
       end
-      return res
+      return Manage.reload_config()
     end,
   })
 

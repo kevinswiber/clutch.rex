@@ -13,6 +13,7 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Job = require("clutch.manage.job")
+local Oplock = require("clutch.manage.oplock")
 local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
 local Progress = require("clutch.manage.progress")
@@ -22,6 +23,7 @@ local Util = require("clutch.core.util")
 local Watch = require("clutch.watch")
 local clutch = require("clutch")
 local T = require("helpers.build").new("watch")
+local kill_holder = require("helpers.oplock").kill_holder
 
 io.stderr:write("Running clutch.rex run viewer tests in " .. _VERSION .. "...\n")
 
@@ -710,6 +712,509 @@ T.test("ui: without a pane the palette reports the run", function()
     return {}
   end, function()
     assert_eq(UI.open_run(id), true)
+  end)
+end)
+
+T.test("watch: opened in place of an operation that didn't start, it says so first", function()
+  local opts = setup("blocked")
+  local id = make_run(
+    { cmd = "update", state = "finished", ok = true, started_at = 990, finished_at = 993 },
+    "  updated    a 1 -> 2 fix\n"
+  )
+  Fs.write_file(Job.exit_path(id), "0\n")
+  local note = "Sync didn't start: this was running. Start it again once it is done."
+
+  -- In the pane: under the title, in yellow, above the run's output.
+  local e = env()
+  assert_eq(Watch.main({ id = id, pane = true, blocked = "sync" }, e), 0)
+  has(e.text(), "\27[33m" .. note .. "\27[0m\n")
+  local text = plain(e.text())
+  local at = assert(text:find(note, 1, true), text)
+  assert_true(assert(text:find("Plugins: Update", 1, true)) < at, "the running operation's title comes first")
+  assert_true(at < assert(text:find("updated    a", 1, true)), "then the note, then the output")
+
+  -- Run by hand: the same words, as they are.
+  e = env()
+  assert_eq(Watch.main({ id = id, blocked = "sync" }, e), 0)
+  assert_eq(e.text():sub(1, #note + 1), note .. "\n")
+  lacks(e.text(), "\27", "no escape sequences")
+
+  -- Nothing is said for a name that isn't a command's, or when there is no run to show.
+  e = env()
+  assert_eq(Watch.main({ id = id, blocked = "nonsense" }, e), 0)
+  lacks(e.text(), "didn't start")
+  e = env()
+  assert_eq(Watch.main({ id = "1-1-1", blocked = "sync" }, e), 1)
+  lacks(e.text(), "didn't start")
+
+  -- The script passes on a command's name and nothing else.
+  local function put() end
+  e = env()
+  local args = { cmd = "watch", job = id, job_state = opts.state_dir, blocked = "self-update" }
+  assert_eq(Script.main(args, { print = put, watch = e }), 0)
+  has(e.text(), "Update clutch.rex didn't start: ")
+  e = env()
+  args = { cmd = "watch", job = id, job_state = opts.state_dir, blocked = "\27[31mSync" }
+  assert_eq(Script.main(args, { print = put, watch = e }), 0)
+  lacks(e.text(), "didn't start")
+  lacks(e.text(), "\27")
+end)
+
+--- Another process: a separate copy of the lock module, with its own helper.
+local function other_process()
+  local saved = package.loaded["clutch.manage.oplock"]
+  package.loaded["clutch.manage.oplock"] = nil
+  local copy = require("clutch.manage.oplock")
+  package.loaded["clutch.manage.oplock"] = saved
+  return copy
+end
+
+--- The status of a run of `cmd` that is working (or in `state`).
+local function status(cmd, state)
+  return { cmd = cmd, state = state or "running", started_at = os.time() }
+end
+
+--- Another process running background run `id`: it claims the lock when it takes it and takes
+--- the claim back when it lets go, as the script does.
+local function process_of(id)
+  local p = other_process()
+  p.on_acquire = function(identity)
+    Job.note_lock(id, identity)
+  end
+  p.on_release = function(identity)
+    Job.clear_lock(identity)
+  end
+  return p
+end
+
+--- Whom a Sync started now is told to be in its way; the lock must be held.
+---@return string?
+local function blocker()
+  local res = Job.start("sync")
+  assert_eq(res.started, false)
+  assert_true(res.busy ~= nil, "busy")
+  return res.blocker
+end
+
+--- The holder's line in the lock file, which must be held by another process.
+---@return string
+local function held_line()
+  local held, _, line = Oplock.held()
+  assert_eq(held, true)
+  return assert(line, "the lock file names its holder")
+end
+
+--- The file claiming the hold `line`.
+---@return string
+local function claim_of(line)
+  return assert(Job.lock_path(line), "not a holder's line: " .. tostring(line))
+end
+
+T.test("job: a start refused as busy names the run that holds the lock, and no other", function()
+  setup("holder")
+  local install = make_run(status("install"), "")
+  local A, B = process_of(install), other_process()
+  local saved = { alive = Job.alive, remove = os.remove, open = io.open }
+  local ok, err = pcall(function()
+    -- An Install in another process takes the lock and claims that hold.
+    assert_true(A.acquire(), "the Install takes the lock")
+    assert_eq(blocker(), install)
+    local line = held_line()
+    local claim = claim_of(line)
+    assert_eq(Fs.read_file(claim), install .. "\n", "the claim to this hold names the run")
+    local lock_file = assert(Fs.read_file(Oplock.path()))
+
+    -- A Check for Updates started by hand is the latest run now. It works without the lock,
+    -- so it is in nobody's way.
+    local check = make_run(status("check"), "")
+    assert_eq(Job.last().id, check)
+    assert_eq(blocker(), install)
+    -- So is an Update started by hand, published before it asks for the lock it won't get.
+    local update = make_run(status("update"), "")
+    assert_eq(Job.last().id, update)
+    assert_eq(blocker(), install)
+
+    -- The holder's process is known to be gone: nobody is named.
+    Fs.write_file(Job.pid_path(install), "4242\n")
+    local alive = false
+    ---@diagnostic disable-next-line: duplicate-set-field -- whether the process exists is the test's to say
+    Job.alive = function(pid)
+      assert_eq(tonumber(pid), 4242)
+      return alive
+    end
+    assert_eq(blocker(), nil)
+    alive = true
+    assert_eq(blocker(), install, "a process that may be alive is")
+
+    -- A run that isn't working any more isn't in the way, whatever is claimed for it: started
+    -- and not reported in, reloading, finished, or gone with an exit status.
+    for _, state in ipairs({ "started", "reloading", "finished" }) do
+      Job.write_run(install, status("install", state))
+      assert_eq(blocker(), nil, state)
+    end
+    Job.write_run(install, status("install"))
+    assert_eq(blocker(), install)
+    Fs.write_file(Job.exit_path(install), "1\n")
+    assert_eq(blocker(), nil, "exited")
+    os.remove(Job.exit_path(install))
+
+    -- A claim that names nothing, something that isn't a run, or a run there isn't: nobody.
+    for _, content in ipairs({ "", "../x\n", "1-2-3\n" }) do
+      Fs.write_file(claim, content)
+      assert_eq(blocker(), nil, content)
+    end
+    Fs.write_file(claim, install .. "\n")
+    assert_eq(blocker(), install)
+    -- Only a holder's line names a claim: the file's name is made from it.
+    for _, bad in ipairs({ "", "../x", "1-2-3", "1-2-3 4/../x", "1-2-3 4\n", " 1-2-3 4", ("1"):rep(120) .. "-2-3 4" }) do
+      assert_eq(Job.lock_path(bad), nil, bad)
+      assert_eq(Job.lock_holder(bad), nil, bad)
+      assert_eq(Job.note_lock(install, bad), false, bad)
+    end
+    assert_eq(Job.lock_path(nil), nil)
+    assert_eq(Job.note_lock("../x", line), false, "nor is a claim made for something that isn't a run")
+
+    -- The Install lets the lock go the ordinary way, and takes its claim back first. Its
+    -- status still says running while it writes its result.
+    A.release()
+    assert_true(not Fs.exists(claim), "the claim is gone before the lock is free")
+    assert_eq(Job.run(install).state, "running")
+
+    -- The next holder is no background run (an operation called from Lua): nobody is named.
+    assert_true(B.acquire())
+    assert_eq(blocker(), nil)
+    assert_true(held_line() ~= line, "a hold has a line of its own")
+    if not Platform.windows then
+      -- A holder has the lock a moment before the lock file has its line: until then the file
+      -- still has the Install's. Put that line back in place (the file is never replaced; on
+      -- Windows only the holder can write it) and ask in that moment.
+      local f = assert(io.open(Oplock.path(), "w"))
+      f:write(lock_file)
+      f:close()
+      assert_eq(held_line(), line, "the lock file has the Install's line again")
+      assert_eq(blocker(), nil, "a run that released the lock is not its holder")
+    end
+    B.release()
+
+    -- A claim that can't be removed is emptied. One that can't be emptied either stays, and
+    -- `clear_lock` says so.
+    Fs.write_file(claim, install .. "\n")
+    rawset(os, "remove", function()
+      return nil, "Permission denied"
+    end)
+    assert_eq(Job.clear_lock(line), true)
+    assert_eq(Fs.read_file(claim), "")
+    -- Also when it can't be read: only a claim that isn't there needs nothing done.
+    Fs.write_file(claim, install .. "\n")
+    rawset(io, "open", function(path, mode)
+      if path == claim and mode ~= "w" then
+        return nil, path .. ": permission denied", 13
+      end
+      return saved.open(path, mode)
+    end)
+    assert_eq(Job.clear_lock(line), true)
+    rawset(io, "open", saved.open)
+    assert_eq(Fs.read_file(claim), "", "a claim that can't be read is emptied all the same")
+    Fs.write_file(claim, install .. "\n")
+    rawset(io, "open", function(path, mode)
+      if mode == "w" then
+        return nil, "Permission denied"
+      end
+      return saved.open(path, mode)
+    end)
+    assert_eq(Job.clear_lock(line), false)
+    rawset(os, "remove", saved.remove)
+    rawset(io, "open", saved.open)
+    assert_eq(Fs.read_file(claim), install .. "\n")
+    assert_eq(Job.clear_lock(line), true)
+    assert_true(not Fs.exists(claim))
+    assert_eq(Job.clear_lock(line), true, "nothing to take back")
+  end)
+  Job.alive = saved.alive
+  rawset(os, "remove", saved.remove)
+  rawset(io, "open", saved.open)
+  A.on_acquire, A.on_release = nil, nil
+  A.release()
+  B.release()
+  assert_true(ok, err)
+end)
+
+T.test("job: pruning removes only claims known to be dead", function()
+  setup("claims")
+  local working = make_run(status("install"), "")
+  local saved = { rename = Fs.rename, read = Fs.read_file, keep = Job.KEEP_RUNS }
+  local ok, err = pcall(function()
+    local live = "10-20-30 40"
+    assert_true(Job.note_lock(working, live))
+
+    -- A pruning (every start runs one) while another run publishes its claim: the claim is
+    -- written beside its name and renamed into place, and the pruning comes in between.
+    local late = make_run(status("update"), "")
+    local pruned = 0
+    ---@diagnostic disable-next-line: duplicate-set-field -- the moment between the write and the rename is the test's
+    Fs.rename = function(from, to, guard)
+      if to == claim_of("11-21-31 41") then
+        pruned = pruned + 1
+        assert_true(Fs.exists(from), "the claim is written, under another name")
+        Job.prune_runs()
+        assert_true(Fs.exists(from), "a pruning leaves a claim that is being published alone")
+      end
+      return saved.rename(from, to, guard)
+    end
+    assert_eq(Job.note_lock(late, "11-21-31 41"), true, "the claim is published")
+    Fs.rename = saved.rename
+    assert_eq(pruned, 1)
+    assert_eq(Fs.read_file(claim_of("11-21-31 41")), late .. "\n")
+
+    -- What isn't a claim by its name is never touched, whatever it holds.
+    local done = make_run(status("update", "finished"), "")
+    local strays = {
+      Util.join(Job.claims_dir(), "12-22-32-42.tmp.1797000000.123456"),
+      Util.join(Job.claims_dir(), "12-22-32"),
+      Util.join(Job.claims_dir(), "notes"),
+    }
+    for _, stray in ipairs(strays) do
+      Fs.write_file(stray, done .. "\n")
+    end
+    Fs.mkdir_p(Util.join(Job.claims_dir(), "13-23-33-43"))
+
+    -- The finished run's claim, read at a bad moment: a claim that can't be read stays, and so
+    -- does one whose run's status can't be.
+    assert_true(Job.note_lock(done, "14-24-34 44"))
+    for _, unreadable in ipairs({ claim_of("14-24-34 44"), Job.run_path(done) }) do
+      ---@diagnostic disable-next-line: duplicate-set-field -- which read fails is the test's to say
+      Fs.read_file = function(path)
+        if path == unreadable then
+          return nil, "Input/output error"
+        end
+        return saved.read(path)
+      end
+      Job.prune_runs()
+      Fs.read_file = saved.read
+      assert_eq(Fs.read_file(claim_of("14-24-34 44")), done .. "\n", unreadable)
+    end
+
+    -- Claims that say nothing certain stay: of a run that hasn't reported in, of a run there is
+    -- no record of, and one that names no run.
+    local unconfirmed = make_run(status("sync", "started"), "")
+    assert_true(Job.note_lock(unconfirmed, "15-25-35 45"))
+    Fs.write_file(claim_of("16-26-36 46"), "1-2-3\n")
+    Fs.write_file(claim_of("17-27-37 47"), "../x\n")
+    -- Claims of runs that are over go: finished, reloading, gone with an exit status. So does
+    -- one its holder could only empty.
+    local reloading = make_run(status("sync", "reloading"), "")
+    local exited = make_run(status("build"), "")
+    Fs.write_file(Job.exit_path(exited), "137\n")
+    assert_true(Job.note_lock(reloading, "18-28-38 48"))
+    assert_true(Job.note_lock(exited, "19-29-39 49"))
+    Fs.write_file(claim_of("20-30-40 50"), "")
+
+    Job.prune_runs()
+    for _, line in ipairs({ live, "11-21-31 41", "15-25-35 45", "16-26-36 46", "17-27-37 47" }) do
+      assert_true(Fs.exists(claim_of(line)), "stays: " .. line)
+    end
+    for _, line in ipairs({ "14-24-34 44", "18-28-38 48", "19-29-39 49", "20-30-40 50" }) do
+      assert_true(not Fs.exists(claim_of(line)), "goes: " .. line)
+    end
+    for _, stray in ipairs(strays) do
+      assert_eq(Fs.read_file(stray), done .. "\n", stray)
+    end
+    assert_true(Fs.is_dir(Util.join(Job.claims_dir(), "13-23-33-43")))
+    assert_eq(Fs.read_file(claim_of(live)), working .. "\n")
+
+    -- A run that is removed takes its claim along: here a finished one, as the oldest beyond
+    -- the number kept.
+    assert_true(Job.note_lock(done, "21-31-41 51"))
+    Fs.write_file(Job.run_path(done), "{ not json")
+    Job.prune_runs()
+    assert_true(Fs.exists(claim_of("21-31-41 51")), "its status can't be read: nothing is known")
+    Job.write_run(done, status("update", "finished"))
+    Job.KEEP_RUNS = 0
+    Job.prune_runs(working)
+    Job.KEEP_RUNS = saved.keep
+    assert_true(not Fs.exists(Job.run_dir(done)), "the run is removed")
+    assert_true(not Fs.exists(claim_of("21-31-41 51")), "and its claim with it")
+    assert_true(Fs.exists(claim_of(live)), "the working run's claim is still there")
+  end)
+  Fs.rename, Fs.read_file, Job.KEEP_RUNS = saved.rename, saved.read, saved.keep
+  assert_true(ok, err)
+end)
+
+T.test("job: pruning keeps a run it can't read or can't remove, and its claim", function()
+  setup("claims_kept")
+  --- A run reserved `age` seconds ago that says it is running; not the latest run.
+  local function old_run(age)
+    local id = ("%d-%d-1"):format(os.time() - age, math.random(100000, 999999))
+    Fs.mkdir_p(Job.run_dir(id))
+    Fs.write_file(Job.log_path(id), "clutch.rex install\n")
+    Job.write_run(id, { cmd = "install", state = "running", started_at = os.time() - age, log = Job.log_path(id) })
+    return id
+  end
+  local saved = { read_all = Fs.read_all, read_file = Fs.read_file, rm_rf = Fs.rm_rf, alive = Job.alive }
+  local ok, err = pcall(function()
+    -- An Install that has held the lock for 80 seconds, and a newer Check that is the latest run.
+    local install = old_run(Job.CONFIRM_SECONDS + 20)
+    assert_true(Job.note_lock(install, "10-20-30 40"))
+    make_run(status("check"), "")
+    -- One pruning in which the Install's status is there and can't be read.
+    local failed = 0
+    for _, name in ipairs({ "read_all", "read_file" }) do
+      Fs[name] = function(path)
+        if path == Job.run_path(install) then
+          failed = failed + 1
+          return nil, "Input/output error", false
+        end
+        return saved[name](path)
+      end
+    end
+    Job.prune_runs()
+    Fs.read_all, Fs.read_file = saved.read_all, saved.read_file
+    assert_true(failed > 0, "the pruning looked at the status")
+    assert_eq(Job.run(install).state, "running", "the status is kept")
+    assert_eq(Fs.read_file(Job.log_path(install)), "clutch.rex install\n", "and the log")
+    assert_eq(Fs.read_file(claim_of("10-20-30 40")), install .. "\n", "and the claim")
+
+    -- A run abandoned a day ago, its process gone, is removed with its claim. When the removal
+    -- fails the run is still there, and so is its claim.
+    local dead = old_run(Job.ABANDON_SECONDS + 10)
+    Fs.write_file(Job.pid_path(dead), "4242\n")
+    assert_true(Job.note_lock(dead, "11-21-31 41"))
+    ---@diagnostic disable-next-line: duplicate-set-field -- whether the process exists is the test's to say
+    Job.alive = function(pid)
+      return tonumber(pid) ~= 4242
+    end
+    local refused = 0
+    ---@diagnostic disable-next-line: duplicate-set-field -- a removal that fails
+    Fs.rm_rf = function(path)
+      assert_eq(path, Job.run_dir(dead))
+      refused = refused + 1
+      return false, "Permission denied"
+    end
+    Job.prune_runs()
+    Fs.rm_rf = saved.rm_rf
+    assert_eq(refused, 1)
+    assert_eq(Job.run(dead).state, "running")
+    assert_eq(Fs.read_file(claim_of("11-21-31 41")), dead .. "\n", "a run that wasn't removed keeps its claim")
+    Job.prune_runs()
+    assert_true(not Fs.exists(Job.run_dir(dead)), "the run is removed")
+    assert_true(not Fs.exists(claim_of("11-21-31 41")), "and its claim with it")
+    assert_eq(Fs.read_file(claim_of("10-20-30 40")), install .. "\n")
+    assert_eq(Job.run(install).state, "running")
+  end)
+  Fs.read_all, Fs.read_file, Fs.rm_rf, Job.alive = saved.read_all, saved.read_file, saved.rm_rf, saved.alive
+  assert_true(ok, err)
+end)
+
+T.test("job: a run that lost the lock can't unseat the run that holds it now", function()
+  if Platform.windows then
+    io.stderr:write("  SKIP  (a holder is killed with /bin/kill)\n")
+    return
+  end
+  setup("lost")
+  local install = make_run(status("install"), "")
+  local update = make_run(status("update"), "")
+  local A, B = process_of(install), process_of(update)
+  local ok, err = pcall(function()
+    assert_true(A.acquire(), "the Install takes the lock")
+    assert_eq(blocker(), install)
+    local lost = held_line()
+
+    -- The Install's helper is killed: it has lost the lock and hasn't noticed. An Update
+    -- takes the lock and claims its own hold.
+    kill_holder(Oplock.path())
+    assert_true(B.acquire(), "the Update takes the lock")
+    assert_eq(blocker(), update)
+    local now = held_line()
+    assert_true(now ~= lost)
+    assert_eq(Fs.read_file(claim_of(lost)), install .. "\n", "the Install still claims the hold it lost")
+
+    -- The Install claims its hold once more, late: that is a file of its own.
+    assert_true(Job.note_lock(install, lost))
+    assert_eq(blocker(), update)
+
+    -- The Install ends and cleans up after itself: its claim goes, the Update's stays.
+    A.release()
+    assert_true(not Fs.exists(claim_of(lost)), "a run without the lock claims nothing")
+    assert_eq(Fs.read_file(claim_of(now)), update .. "\n")
+    assert_eq(blocker(), update, "the holder is still the one named")
+
+    B.release()
+    assert_true(not Fs.exists(claim_of(now)))
+  end)
+  for _, p in ipairs({ A, B }) do
+    p.on_acquire, p.on_release = nil, nil
+    p.release()
+  end
+  assert_true(ok, err)
+end)
+
+T.test("ui: a start refused as busy opens the pane of the run that holds the lock", function()
+  setup("ui_busy")
+  local calls, picks = {}, {}
+  local message = "Another clutch.rex operation is running (lock /x/.oplock)"
+  local function busy(holder)
+    return { started = false, cmd = "sync", busy = message, error = message, blocker = holder }
+  end
+  with_rex(function(args)
+    calls[#calls + 1] = table.concat(args.layout.block.options.command, " ")
+    return { layer_id = "layer:1" }
+  end, function()
+    local saved = rex.ui
+    rex.ui = {
+      pick = function(p)
+        picks[#picks + 1] = p
+        return nil, "cancelled"
+      end,
+    }
+    local ok, err = pcall(function()
+      -- The lock names no background run (the latest one is running all the same): the
+      -- picker says that something is running, and no run is shown on a guess.
+      local latest = make_run({ cmd = "check", state = "running", started_at = os.time() }, "")
+      UI.show_started("Plugins: Sync", busy(nil))
+      assert_eq(#calls, 0)
+      assert_eq(picks[1].items[1].title, "Another operation is running")
+      assert_eq(picks[1].items[1].subtitle, message)
+
+      local install = make_run({ cmd = "install", state = "running", started_at = os.time() }, "")
+      make_run({ cmd = "check", state = "running", started_at = os.time() }, "")
+
+      -- On Windows no floating pane opens yet: the picker answers there, also when the lock
+      -- names the run.
+      local was = Platform.windows
+      Platform.windows = true
+      local did, why = pcall(UI.show_started, "Plugins: Sync", busy(install))
+      Platform.windows = was
+      assert_true(did, why)
+      assert_eq(#calls, 0)
+      assert_eq(picks[2].items[1].title, "Another operation is running")
+      assert_eq(picks[2].items[1].subtitle, message)
+      if Platform.windows then
+        io.stderr:write("  SKIP  (no floating pane on Windows: the run's pane)\n")
+        return
+      end
+
+      -- It names one: that run's pane, told which operation didn't start.
+      UI.show_started("Plugins: Sync", busy(install))
+      assert_eq(#calls, 1)
+      assert_eq(#picks, 2, "no picker")
+      has(calls[1], " cmd=watch ")
+      has(calls[1], " blocked=sync ")
+      has(calls[1], " job=" .. install .. " ")
+      has(calls[1], " pane=true")
+      lacks(calls[1], latest)
+
+      -- A start that failed for another reason never shows a run, and neither does a session
+      -- on another Rex server.
+      UI.show_started("Plugins: Sync", { started = false, cmd = "sync", error = "no CLI", blocker = install })
+      assert_eq(picks[3].items[1].title, "Could not start")
+      UI.show_started("Plugins: Sync", busy(install), { origin = "palette", server = "windows" })
+      assert_eq(picks[4].items[1].title, "Another operation is running")
+      assert_eq(#calls, 1)
+    end)
+    rex.ui = saved
+    if not ok then
+      error(err, 0)
+    end
   end)
 end)
 

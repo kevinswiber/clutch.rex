@@ -13,6 +13,7 @@ local Config = require("clutch.core.config")
 local Git = require("clutch.manage.git")
 local Job = require("clutch.manage.job")
 local Manage = require("clutch.manage")
+local Oplock = require("clutch.manage.oplock")
 local Progress = require("clutch.manage.progress")
 local Report = require("clutch.report")
 local Util = require("clutch.core.util")
@@ -668,7 +669,13 @@ local function watch(args, opts)
       return 1
     end
   end
-  return Watch.main({ id = args.job, pane = args.pane == true, keys = args.keys == true }, opts.watch)
+  return Watch.main({
+    id = args.job,
+    pane = args.pane == true,
+    keys = args.keys == true,
+    -- Only a command's name is taken from the command line: the viewer prints its title.
+    blocked = Job.COMMANDS[args.blocked] and args.blocked or nil,
+  }, opts.watch)
 end
 
 --- `cmd=report`: show one of the server's read-only reports (see `clutch.report`).
@@ -782,8 +789,21 @@ main = function(args, opts)
       io.stdout:flush()
     end)
   end
+  if record then
+    -- While this run holds the operation lock it says so, so that a start refused meanwhile can
+    -- show this run instead of only saying that something is running (`Job.lock_holder`). It
+    -- takes that back before it lets the lock go.
+    ---@cast id string
+    Oplock.on_acquire = function(identity)
+      Job.note_lock(id, identity)
+    end
+    Oplock.on_release = function(identity)
+      Job.clear_lock(identity)
+    end
+  end
   local rok, res = pcall(run, cmd, args)
   Progress.set(nil)
+  Oplock.on_acquire, Oplock.on_release = nil, nil
   if not rok then
     res = raised_result(cmd, res)
   end
