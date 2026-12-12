@@ -654,7 +654,7 @@ checkout change itself is still reported, so the config is still reloaded.
 - Inside a hook, `$0`, `${BASH_SOURCE[0]}`, and `status filename` name the copy, so a hook can't
   find sibling files next to itself (documented for plugin authors).
 - For zsh, bash and fish, `shell = true` opts into whatever the plugin ships. Those hooks
-  are sourced directly from the plugin directory. PowerShell requires approval (decision 34).
+  are sourced directly from the plugin directory. PowerShell refreshes a checked copy on sync (decision 34).
 - Anyone who can write to `<root>/shell/` can still change what runs, as they could edit the
   loaders before.
 - Approve and revoke fail while any operation (a background sync, say) runs, instead of waiting.
@@ -2905,12 +2905,14 @@ same one-day age threshold and protection for the latest run as on Unix.
 **Revisit if:** Rex supplies process identity and liveness to Lua, or provides a first-run
 installation mechanism.
 
-## 34. PowerShell hooks always run from approved snapshots
+## 34. PowerShell hooks run from encoding-checked snapshots
 
-An existing `shell = true` can predate PowerShell support. Treating it as permission to
-run live PowerShell code would let a plugin update introduce a script into every new
-session without a review or a hash pin. Both `shell = true` and `shell = { powershell = true }`
-therefore leave PowerShell hooks subject to approval. Either form of `false` disables them.
+**Approve All Hooks** pins the current files for all shells, including PowerShell.
+The spec setting `shell = true` trusts future changes for all shells as well.
+This includes existing configurations. A user can opt into just PowerShell with
+`shell = { powershell = true }`. Either form of `false` disables the corresponding hooks.
+For an opt-in, each sync takes a fresh snapshot without writing a permanent approval.
+Reading the checkout directly would let an edit change the encoding after the check.
 Discovery, review, approval, revocation and pruning use the same records and operation
 lock as the other shells (decision 15).
 
@@ -2930,7 +2932,7 @@ which a restricted host may disallow. The loader respects the host's script poli
 Windows PowerShell 5.1 used the system code page for an unmarked script. In Windows-1252
 the second byte of UTF-8 `Ò` (0x92) becomes a closing quote, so text inside a string in
 Review Hooks can become a separate command. PowerShell 7 and 5.1 both read UTF-8 with
-a BOM correctly. The two versions can share a loader, so approval requires ASCII or
+a BOM correctly. The two versions can share a loader, so every PowerShell hook requires ASCII or
 valid UTF-8 with a BOM on every platform. A fresh approval validates and hashes a
 private copy of the bytes it read, even without a review. Sync also checks the bytes
 before publishing a snapshot, so an old pin cannot re-enable an unsafe script.

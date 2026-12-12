@@ -1896,13 +1896,6 @@ function M.health()
   Builds.reset()
   local lock = Lock.load()
   for _, plugin in ipairs(select_plugins()) do
-    if type(plugin.shell) == "table" and plugin.shell.powershell == true then
-      record(
-        "warn",
-        plugin.name,
-        "shell.powershell = true has no effect. Approve PowerShell hooks in Plugins: Shell Hooks"
-      )
-    end
     if plugin._.broken then
       record("error", plugin.name, plugin._.broken)
     elseif not plugin._.installed then

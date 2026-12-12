@@ -236,18 +236,14 @@ end
 
 ---@param plugin table
 ---@param sh ClutchShellName
----@return boolean|nil true sources directly, false disables, nil requires approval
+---@return boolean|nil true opts into updates, false disables, nil requires approval
 local function spec_shell_pref(plugin, sh)
   local pref = plugin.shell
   if type(pref) == "table" then
     pref = pref[sh]
   end
-  if pref == false then
-    return false
-  end
-  -- Existing opt-ins must never start executing PowerShell from a live checkout.
-  if pref == true and sh ~= "powershell" then
-    return true
+  if type(pref) == "boolean" then
+    return pref
   end
   return nil
 end
@@ -339,13 +335,16 @@ function M.status(opts)
             for _, h in ipairs(hooks) do
               local digest = M.sha256(h.path)
               local state = hook_state(pref, trusted_sh[h.rel], digest)
-              if sh == "powershell" and state == "approved" then
+              local herr
+              if sh == "powershell" and (state == "approved" or state == "enabled") then
                 local text = Fs.read_all(h.path)
-                if text and encoding_error(text) then
+                herr = text and encoding_error(text)
+                if not text or not digest then
+                  state = "error"
+                elseif herr then
                   state = "changed"
                 end
               end
-              local herr
               if state == "pending" then
                 plugin_pending[#plugin_pending + 1] = sh
               elseif state == "error" then
@@ -629,7 +628,7 @@ function M.review(plugin_name)
         hook.more = math.max(0, count - M.REVIEW_LINES)
       end
       hook.state = hook_state(pref, stored[h.rel], hook.sha256)
-      if hook.encoding_error and hook.state == "approved" then
+      if hook.encoding_error and (hook.state == "approved" or hook.state == "enabled") then
         hook.state = "changed"
       end
       shown[sh .. ":" .. h.rel] = hook.sha256 or ""
@@ -817,7 +816,8 @@ end
 ---
 --- An approved hook is sourced from a snapshot of the bytes that were approved (see `snapshot`),
 --- never from the plugin's checkout, so editing the hook after approval can't change what runs.
---- A non-PowerShell hook enabled with `shell = true` isn't pinned to a hash, so it is sourced from the plugin.
+--- With `shell = true` PowerShell refreshes its snapshot at every sync so the bytes we
+--- checked for encoding are the ones it runs. The other shells read the checkout directly.
 ---
 --- Call only while holding the operation lock (`M.sync_loaders` takes it).
 ---@return table status `error` is set when a loader couldn't be written
@@ -832,15 +832,18 @@ local function sync_unlocked()
     for _, sh in ipairs(M.SHELLS) do
       for _, h in ipairs(p.shells[sh] or {}) do
         local source
-        if h.state == "enabled" then
+        if h.state == "enabled" and sh ~= "powershell" then
           source = h.path
         elseif h.state == "error" then
           snapshot_errors[#snapshot_errors + 1] = h.error
-        elseif h.state == "approved" then
-          local approved = trust[p.name] and trust[p.name][sh] and trust[p.name][sh][h.rel]
+        elseif h.state == "approved" or h.state == "enabled" then
+          local digest = h.sha256
+          if h.state == "approved" then
+            digest = trust[p.name] and trust[p.name][sh] and trust[p.name][sh][h.rel]
+          end
           local why, serr
-          if type(approved) == "string" then
-            source, why, serr = snapshot(h.path, sh, approved)
+          if type(digest) == "string" then
+            source, why, serr = snapshot(h.path, sh, digest)
           end
           if source then
             keep[Util.norm(source)] = true

@@ -47,7 +47,7 @@ if (Test-Path Function:Get-ClutchFixture) { Get-ClutchFixture } else { 'absent' 
   end
 end
 
-T.test("PowerShell loads only approved bytes, including with shell = true", function()
+T.test("PowerShell pins approvals and refreshes explicit opt-ins on sync", function()
   local dir = T.tmp .. "/plugin"
   local hook = dir .. "/shell/powershell/a.ps1"
   local content = bom .. "function Get-ClutchFixture { [int][char]'é' }\r\n"
@@ -59,20 +59,11 @@ T.test("PowerShell loads only approved bytes, including with shell = true", func
     assert(not st.error, st.error)
     return st.plugins[1].shells.powershell[1].state
   end
-  eq(setup(true), "pending")
+  eq(setup(nil), "pending")
   local loader = Shell.loader_path("powershell")
   eq(loader, opts.root .. "/shell/init.ps1")
   eq(assert(Fs.read_file(loader)):sub(1, 3), bom)
   profile("absent")
-  eq(setup({ powershell = true }), "pending")
-  local warned = false
-  for _, check in ipairs(require("clutch").health().checks) do
-    if check.label == "psplug" and check.detail:find("shell.powershell = true", 1, true) then
-      eq(check.level, "warn")
-      warned = true
-    end
-  end
-  eq(warned, true, "Health Check flags the ineffective per-shell opt-in")
   local review = Shell.review("psplug")
   eq(review.hooks[1].shell, "powershell")
   eq(review.hooks[1].state, "pending")
@@ -84,7 +75,7 @@ T.test("PowerShell loads only approved bytes, including with shell = true", func
   assert(assert(Fs.read_file(loader)):find("/hooks/" .. digest .. ".ps1", 1, true))
   assert(Fs.write_file(hook, "function Get-ClutchFixture { 'changed' }\n"))
   profile("233")
-  eq(setup(true), "changed")
+  eq(setup(nil), "changed")
   eq(Fs.fast_file_exists(snapshot), false)
   profile("absent")
   local ok, why = Shell.approve("psplug", "powershell")
@@ -96,9 +87,21 @@ T.test("PowerShell loads only approved bytes, including with shell = true", func
   eq(setup(false), "disabled")
   eq(setup({ powershell = false }), "disabled")
   profile("absent")
-  eq(setup(true), "approved")
+  eq(setup(nil), "approved")
   assert(Shell.revoke("psplug", "powershell"))
   eq(Shell.review("psplug").hooks[1].state, "pending")
+  profile("absent")
+
+  eq(setup(true), "enabled")
+  profile("changed")
+  assert(Fs.write_file(hook, "function Get-ClutchFixture { 'new' }"))
+  eq(setup(true), "enabled")
+  profile("new")
+  eq(setup({ powershell = true }), "enabled")
+  eq(Shell.review("psplug").hooks[1].state, "enabled")
+  eq(setup(nil), "pending", "opt-in creates no permanent approval")
+  assert(Fs.write_file(hook, "# unmarked é"))
+  eq(setup(true), "changed")
   profile("absent")
 end)
 

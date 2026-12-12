@@ -218,9 +218,11 @@ as a closing quote. If **Review Hooks** flags the encoding, ask the author to
 fix the script and review the corrected version before approving it.
 
 clutch.rex leaves your profile and execution policy alone. A session started with
-`-NoProfile` skips this setup. PowerShell hooks always need approval, even when
-the plugin spec has `shell = true`. When an update changes a hook, review and
-approve it again. Revoking it stops future loads. Open a fresh session to drop
+`-NoProfile` skips this setup. By default, review and approve changed hooks again
+after an update. Revoking approval stops future loads. If you trust future changes,
+`shell = true` enables every shell and `shell = { powershell = true }` enables
+PowerShell. These settings override revocation and refresh the PowerShell copy
+whenever loaders sync. Use `false` to disable hooks. Open a fresh session to drop
 functions already defined in the current one.
 
 [Back to the README](../README.md)
