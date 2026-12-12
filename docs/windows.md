@@ -4,7 +4,101 @@ Install Rex and [Git for Windows](https://git-scm.com/download/win). Open PowerS
 run `rex version` and `git --version` to check that both commands are on your PATH.
 If you installed Git while Rex was running, restart Rex so its server sees the new PATH.
 
-## Install
+## Automatic install
+
+Create `%APPDATA%\rex\plugins` and add this to `%APPDATA%\rex\init.lua`. Keep your existing
+config and use only one call to `setup`. On first load, Windows PowerShell clones clutch.rex
+in the background and asks Rex to reload. Later loads use the installed copy.
+
+```lua
+local data = os.getenv("XDG_DATA_HOME")
+if not data or data == "" then data = assert(os.getenv("LOCALAPPDATA")) end
+local path = os.getenv("REX_CLUTCH_PATH")
+local managed = not path or path == ""
+if managed then path = data .. "/rex/clutch/clutch.rex" end
+path = path:gsub("\\", "/")
+local f = io.open(path .. "/lua/clutch/init.lua", "r")
+if f then
+  f:close()
+  package.path = path .. "/lua/?.lua;" .. path .. "/lua/?/init.lua;" .. package.path
+  require("clutch").setup({ { import = "plugins" } })
+elseif managed then
+  local ps = assert(os.getenv("SystemRoot")) .. "/System32/WindowsPowerShell/v1.0/powershell.exe"
+  assert(rex.exec.start({ ps, "-NoProfile", "-NonInteractive", "-Command", [[
+    $ErrorActionPreference = 'Stop'
+    $step = 'check destination'
+    function Write-Log($message) {
+      $state = $env:LOCALAPPDATA + '\rex\state\clutch'
+      if ($env:XDG_STATE_HOME) { $state = $env:XDG_STATE_HOME + '\rex\clutch' }
+      [IO.Directory]::CreateDirectory($state) | Out-Null
+      [IO.File]::AppendAllText($state + '\bootstrap.log', (Get-Date -Format s) + ' ' + $message + [Environment]::NewLine)
+    }
+    trap { Write-Log ('failed to ' + $step); exit 1 }
+    function Check-Winner {
+      if ([IO.File]::Exists($dest + '/lua/clutch/init.lua')) {
+        Write-Log 'another install won'
+        exit 0
+      }
+    }
+    $dest = $env:CLUTCH_DEST
+    if (Test-Path -LiteralPath $dest) { Check-Winner; throw 'already exists' }
+    $step = 'clone clutch.rex'
+    $stage = [IO.Path]::Combine([IO.Path]::GetDirectoryName($dest), '.bootstrap-' + [guid]::NewGuid())
+    git.exe -c core.hooksPath=NUL -c core.fsmonitor=false -c protocol.ext.allow=never -c core.autocrlf=false clone --filter=blob:none -- https://github.com/kevinswiber/clutch.rex.git $stage
+    if ($LASTEXITCODE -ne 0) { throw 'clone failed' }
+    $step = 'publish checkout'
+    try { [IO.Directory]::Move($stage, $dest) }
+    catch {
+      # Git for Windows marks pack files read-only.
+      $pack = $stage + '\.git\objects\pack'
+      if ([IO.Directory]::Exists($pack)) {
+        foreach ($file in [IO.DirectoryInfo]::new($pack).GetFiles()) { $file.IsReadOnly = $false }
+      }
+      [IO.Directory]::Delete($stage, $true)
+      Check-Winner
+      throw
+    }
+    $step = 'reload Rex'
+    $cli = 'rex.exe'
+    foreach ($dir in $env:REX_BIN_DIR, ($env:ProgramFiles + '\Rex Server')) {
+      if ($dir -and (Test-Path -LiteralPath ($dir + '\rex.exe') -PathType Leaf)) {
+        $cli = $dir + '\rex.exe'
+        break
+      }
+    }
+    & $cli --autostart=false config reload
+    if ($LASTEXITCODE -ne 0) { throw 'reload failed' }
+  ]] }, { detach = true, stdout = false, stderr = false,
+    env = { CLUTCH_DEST = path, GIT_TERMINAL_PROMPT = "0" } }))
+else
+  error("Check REX_CLUTCH_PATH: " .. path)
+end
+```
+
+Save a plugin spec in `%APPDATA%\rex\plugins\session-names.lua`, for example
+
+```lua
+return { "kevinswiber/session-names.rex", opts = {} }
+```
+
+Run `rex config reload` or start Rex. Once **Plugins: Install** appears in the Command Palette,
+run it to install your plugins. Check **Plugins: Status** and commit `clutch-lock.json` alongside
+your config to reproduce those versions.
+
+The first load starts the clone even under `rex config check`. The automatic reload uses
+`REX_SERVER` or the default server. For a custom listener, set `REX_SERVER` before starting Rex.
+If the checkout exists but the actions haven't appeared, run `rex config reload` again.
+If setup stalls, check `%LOCALAPPDATA%\rex\state\clutch\bootstrap.log` (or
+`%XDG_STATE_HOME%\rex\clutch\bootstrap.log`). The detached script logs the time and
+which step failed. `another install won` means a concurrent install put the checkout
+in place first. If the clone failed, try the manual clone below to see Git's error.
+An interrupted clone can leave a `.bootstrap-*` directory beside the checkout.
+The bootstrap leaves any existing destination alone.
+
+## Manual install
+
+If Windows PowerShell is restricted or you prefer to clone by hand, use these steps instead.
+If you already added the automatic bootstrap, keep it and skip step 2.
 
 1. Clone the plugin manager once. These commands use the default Windows folders.
 
@@ -96,7 +190,15 @@ If Git checks out symlinks as plain files (`core.symlinks=false`), a forced upda
 Some console programs may briefly open a window when Rex launches them. The floating
 pane controls only the viewer.
 
-A background process that exits without recording its result can still appear to be running.
-Check the newest `output.log` under `%LOCALAPPDATA%\rex\state\clutch\jobs\runs\` for details.
+The **Plugins: Last Background Run** pane checks the worker's process ID every five
+seconds while following an unfinished run. If the process disappears during a reload,
+the pane preserves the operation result and reports that the reload outcome is unknown.
+The menu and `clutch_job` return the saved status without starting PowerShell. They can
+still show a run as active after a crash that left no exit record.
+
+Windows PowerShell and CIM identify the worker. If the process died before recording
+its ID, Windows reused the ID, or a policy blocks the check, the viewer may be unable
+to confirm that it exited. Check the run's `output.log` under
+`%LOCALAPPDATA%\rex\state\clutch\jobs\runs\` for details.
 
 [Back to the README](../README.md)

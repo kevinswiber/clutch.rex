@@ -872,4 +872,98 @@ T.test("each try for the lock that is told busy closes its helper", function()
   T.assert_true(ok, err)
 end)
 
+T.test("Windows menu and busy responses read only the run files", function()
+  local Job = require("clutch.manage.job")
+  Job.pin(T.tmp .. "/menu")
+  local ok, err = pcall(function()
+    local id = assert(Job.reserve())
+    local line = "10-20-30 0"
+    Job.write_run(id, { state = "running", cmd = "sync" })
+    Job.publish(id)
+    assert(Job.note_lock(id, line))
+    assert(Fs.write_file(Job.pid_path(id), "4242\n"))
+    on(true, { SystemRoot = "C:/Windows" }, function()
+      with_commands(function()
+        error("server started a command")
+      end, function()
+        T.assert_eq(assert(Job.last()).state, "running")
+        T.assert_eq(Job.lock_holder(line), id)
+      end)
+    end)
+  end)
+  Job.pin(nil)
+  T.assert_true(ok, err)
+end)
+
+T.test("Windows PID checks need positive evidence and pass only data to PowerShell", function()
+  local Job = require("clutch.manage.job")
+  on(true, { SystemRoot = "C:/Windows" }, function()
+    local answer
+    with_commands(function(argv, opts)
+      T.assert_true(argv[1]:find("powershell.exe", 1, true))
+      T.assert_eq(argv[2], "-NoProfile")
+      T.assert_eq(argv[3], "-NonInteractive")
+      if opts.env then
+        T.assert_eq(opts.env.CLUTCH_PID, "4242")
+        T.assert_true(not argv[5]:find("4242", 1, true))
+      end
+      return answer
+    end, function()
+      T.assert_true(Job.alive(4242))
+      for _, res in ipairs({
+        { ok = false, stdout = "dead" },
+        { ok = true, timed_out = true, stdout = "dead" },
+        { ok = true, stderr = "denied", stdout = "dead" },
+        { ok = true, stdout = "other\ndead" },
+        { ok = true, stdout = "" },
+      }) do
+        answer = res
+        T.assert_true(Job.alive(4242))
+        T.assert_eq(Win.own_pid(), nil)
+      end
+      answer = { ok = true, stdout = "dead\r\n" }
+      T.assert_true(not Job.alive(4242))
+      T.assert_true(Job.alive("4242&echo dead"))
+      answer = { ok = true, stdout = "4242\r\n" }
+      T.assert_eq(Win.own_pid(), 4242)
+    end)
+  end)
+end)
+
+T.test("Windows bootstrap detaches, honors data roots and never clones a missing development path", function()
+  local guide = assert(Fs.read_file(root_dir .. "/docs/windows.md")):gsub("\r", "")
+  local code = assert(guide:match("```lua\n(.-)\n```"))
+  local compile = loadstring or load
+  local run = assert(compile("local rex, io, os = ...\n" .. code))
+  local vars = { LOCALAPPDATA = "C:\\local & data", SystemRoot = "C:\\Windows" }
+  local calls = 0
+  local function start(argv, opts)
+    calls = calls + 1
+    T.assert_true(opts.detach and opts.stdout == false and opts.stderr == false)
+    T.assert_eq(opts.env.GIT_TERMINAL_PROMPT, "0")
+    local data = (vars.XDG_DATA_HOME or vars.LOCALAPPDATA):gsub("\\", "/")
+    T.assert_eq(opts.env.CLUTCH_DEST, data .. "/rex/clutch/clutch.rex")
+    T.assert_true(not table.concat(argv, " "):find(data, 1, true))
+    return {}
+  end
+  local function missing()
+    run({ exec = { start = start } }, {
+      open = function()
+        return nil
+      end,
+    }, {
+      getenv = function(k)
+        return vars[k]
+      end,
+    })
+  end
+  missing()
+  vars.XDG_DATA_HOME = "D:/other"
+  missing()
+  vars.REX_CLUTCH_PATH = "D:/dev"
+  local ok, err = pcall(missing)
+  T.assert_true(not ok and tostring(err):find("REX_CLUTCH_PATH", 1, true))
+  T.assert_eq(calls, 2)
+end)
+
 T.finish()

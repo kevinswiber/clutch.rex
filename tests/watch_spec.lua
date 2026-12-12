@@ -397,6 +397,10 @@ T.test("watch: a quiet run without a PID offers to resume or leave the viewer", 
   lacks(e.text(), "state=error")
   assert_eq(assert(Job.run(id)).state, "running")
 
+  if Platform.windows then
+    -- A recorded PID can still be reused or inaccessible. Keep the escape prompt.
+    Fs.write_file(Job.pid_path(id), "4242\n")
+  end
   e = env(function(n)
     if n == 2 then
       append(Job.log_path(id), "late output\n")
@@ -532,6 +536,17 @@ T.test("watch: runs that never report a result", function()
   assert_eq(e.sleeps, Watch.ALIVE_SECONDS, "checked every ALIVE_SECONDS")
   has(plain(e.text()), "✗ The run's process is gone\nIt ended without recording a result.\n")
 
+  -- A hand-started run can finish and exit during the probe, with no launcher exit file.
+  id = make_run({ cmd = "sync", state = "running", started_at = 990 }, "")
+  Fs.write_file(Job.pid_path(id), "4242\n")
+  local finishing = env(nil, 1)
+  finishing.alive = function()
+    Job.write_run(id, { cmd = "sync", state = "finished", ok = true })
+    return false
+  end
+  assert_eq(Watch.main({ id = id }, finishing), 0)
+  has(finishing.text(), "Done")
+
   -- A live process keeps the viewer going.
   id = make_run({ cmd = "sync", state = "running", started_at = 990 }, "")
   Fs.write_file(Job.pid_path(id), "4242\n")
@@ -542,6 +557,53 @@ T.test("watch: runs that never report a result", function()
   end, 1)
   assert_eq(Watch.main({ id = id }, e), 1)
   assert_eq(e.sleeps, 12)
+end)
+
+T.test("watch: a reload completes between reading status and finding the exit file", function()
+  setup("reload_race")
+  local id = make_run({ cmd = "install", state = "reloading", ok = true, finished_at = 999, summary = "pending" }, "")
+  local e = env(nil, 1)
+  local exists = Fs.fast_file_exists
+  local exit = Job.exit_path(id)
+  local published = false
+  ---@diagnostic disable-next-line: duplicate-set-field -- publish exactly when the viewer checks for exit
+  Fs.fast_file_exists = function(path)
+    if path == exit and not published then
+      published = true
+      Job.write_run(id, { cmd = "install", state = "finished", ok = true, finished_at = 999, summary = "reloaded" })
+      Fs.write_file(exit, "0\n")
+    end
+    return exists(path)
+  end
+  local ok, code = pcall(Watch.main, { id = id }, e)
+  Fs.fast_file_exists = exists
+  assert_true(ok, tostring(code))
+  assert_true(published)
+  assert_eq(code, 0, e.text())
+  has(e.text(), "reloaded")
+  lacks(e.text(), "pending")
+end)
+
+T.test("watch: a worker lost during reload already recorded the operation result", function()
+  setup("reload_exit")
+  for _, ok in ipairs({ true, false }) do
+    local id =
+      make_run({ cmd = "install", state = "reloading", ok = ok, finished_at = 999, summary = "saved result" }, "")
+    Fs.write_file(Job.pid_path(id), "4242\n")
+    local e = env(nil, 1)
+    e.alive = function()
+      return false
+    end
+    assert_eq(Watch.main({ id = id }, e), 1)
+    has(e.text(), "saved result")
+    has(e.text(), "Reload outcome unknown")
+    has(e.text(), ok and "Operation succeeded" or "Operation failed")
+    has(e.text(), "before recording the reload outcome")
+    Fs.write_file(Job.exit_path(id), "1\n")
+    local lines = UI.job_lines(Job.run(id))
+    has(lines[1].title, "reload outcome unknown")
+    has(lines[#lines].title, "before recording the reload outcome")
+  end
 end)
 
 T.test("watch: a run with no output shows its summary, and no run says so", function()
@@ -861,15 +923,16 @@ T.test("job: a start refused as busy names the run that holds the lock, and no o
     assert_eq(Job.last().id, update)
     assert_eq(blocker(), install)
 
-    -- The holder's process is known to be gone: nobody is named.
+    -- Unix checks the holder PID. Windows checks it in the viewer, never in the server.
     Fs.write_file(Job.pid_path(install), "4242\n")
     local alive = false
     ---@diagnostic disable-next-line: duplicate-set-field -- whether the process exists is the test's to say
     Job.alive = function(pid)
+      assert_true(not Platform.windows, "server probed the worker")
       assert_eq(tonumber(pid), 4242)
       return alive
     end
-    assert_eq(blocker(), nil)
+    assert_eq(blocker(), Platform.windows and install or nil)
     alive = true
     assert_eq(blocker(), install, "a process that may be alive is")
 

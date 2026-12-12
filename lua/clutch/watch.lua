@@ -18,6 +18,7 @@
 local Fs = require("clutch.core.fs")
 local Job = require("clutch.manage.job")
 local Pane = require("clutch.pane")
+local Platform = require("clutch.core.platform")
 local Progress = require("clutch.manage.progress")
 
 ---@class ClutchWatch
@@ -111,6 +112,10 @@ function M.outcome(st, how, now)
       end
     end
     return st.ok == true, (st.ok and "Done" or "Failed") .. took, nil
+  end
+  if st.state == "reloading" then
+    local result = st.ok and "Operation succeeded" or "Operation failed"
+    return false, "Reload outcome unknown", result .. ". The process exited before recording the reload outcome."
   end
   if how == "exit" then
     return false, ("The run's process exited (code %s) before recording its result"):format(tostring(st.exit_code)), nil
@@ -268,6 +273,9 @@ function M.main(o, env)
     if not st then
       how = "missing"
     elseif Fs.fast_file_exists(Job.exit_path(id)) then
+      -- The launcher writes exit after the worker's final status. Our first read
+      -- may have caught the previous status just before that last write.
+      st = Job.run(id) or st
       how = "exit"
     elseif st.state == "finished" then
       finished_at = finished_at or now()
@@ -279,11 +287,17 @@ function M.main(o, env)
     elseif now() - alive_at >= M.ALIVE_SECONDS then
       alive_at = now()
       local raw = Fs.read_file(Job.pid_path(id))
-      local pid = raw and tonumber(raw:match("^%s*(%d+)"))
+      local pid = raw and tonumber(raw:match("^%s*(%d+)%s*$"))
       has_pid = pid ~= nil and pid > 1
       -- Only when its exit still isn't recorded: the launcher records it right after.
       if pid and pid > 1 and not alive(pid) and not Fs.fast_file_exists(Job.exit_path(id)) then
-        how = "gone"
+        -- A manual run can finish while the probe is waiting, without an exit file.
+        st = Job.run(id)
+        if not st then
+          how = "missing"
+        elseif st.state ~= "finished" and not st.exited then
+          how = "gone"
+        end
       end
     end
 
@@ -304,7 +318,7 @@ function M.main(o, env)
     refocus()
     if pane then
       ---@cast st -?
-      if not keys and not has_pid then
+      if not keys and (Platform.windows or not has_pid) then
         if data ~= "" or state ~= st.state then
           activity_at, state = now(), st.state
         elseif not finished_at and now() - activity_at >= M.QUIET_SECONDS then
