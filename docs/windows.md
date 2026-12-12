@@ -1,6 +1,6 @@
 # Install clutch.rex with Rex on Windows
 
-Install Rex and [Git for Windows](https://git-scm.com/download/win). Open PowerShell and
+Install [Rex](https://www.superlogical.com/rex/docs) and [Git for Windows](https://git-scm.com/download/win). Open PowerShell and
 run `rex version` and `git --version` to check that both commands are on your PATH.
 If you installed Git while Rex was running, restart Rex so its server sees the new PATH.
 
@@ -136,7 +136,7 @@ If you already added the automatic bootstrap, keep it and skip step 2.
 
 If you already have a development checkout, skip the clone and set `REX_CLUTCH_PATH` to the
 checkout directory in the environment that starts Rex. Update that checkout with Git.
-Clutch only updates its own managed installation.
+clutch.rex only updates its own [managed installation](operations.md#updating-clutchrex).
 
 ## Floating panes
 
@@ -186,8 +186,8 @@ Run** reopens the log.
 | Installed plugins | `%LOCALAPPDATA%\rex\clutch\<name>\` |
 | Build records, approvals and job logs | `%LOCALAPPDATA%\rex\state\clutch\` |
 
-`REX_CONFIG` selects a different config file. Clutch honors `XDG_CONFIG_HOME`, `XDG_DATA_HOME`
-and `XDG_STATE_HOME` when set. Adjust the paths in step 1 accordingly. Use forward slashes
+`REX_CONFIG` selects a different config file. clutch.rex honors `XDG_CONFIG_HOME`, `XDG_DATA_HOME`
+and `XDG_STATE_HOME` when set. Adjust the [manual install paths](#manual-install) accordingly. Use forward slashes
 in Lua strings or escape each backslash as `\\`.
 
 A string `build` runs in Git's `sh`, with Git's tools first on PATH. To run PowerShell 7
@@ -237,4 +237,4 @@ PowerShell. These settings override revocation and refresh the PowerShell copy
 whenever loaders sync. Use `false` to disable hooks. Open a fresh session to drop
 functions already defined in the current one.
 
-[Back to the README](../README.md)
+[Example plugins](../README.md#example-plugins) · [Commands and troubleshooting](operations.md) · [Back to the README](../README.md)

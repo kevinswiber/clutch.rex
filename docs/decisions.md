@@ -2964,3 +2964,23 @@ toward the warning, since a lone carriage return can end a PowerShell line.
 
 **Revisit if** PowerShell changes how profiles or dot-sourced files are decoded, or users
 need a portable profile line across machines with different plugin roots.
+
+## 35. Each plugin gets its own egg
+
+**Status** Active (2026-12-12)
+
+The name comes from a clutch of eggs. We tried a T. rex gripping a cursor,
+a mechanical C and a single hatchling. The hatchling gave us a way to show
+several plugins together and explain what happens on first use.
+
+The [First Use logo](brand/first-use.svg) shows lazy loading. One Rex plugin
+has hatched, a second peeks out, and the third is still in its package. Leave
+space between the eggs so each shell belongs to one dinosaur.
+
+The README displays the artwork at 520 px wide with a 12 px corner radius to
+echo the panes in Rex. The SVG embeds the original PNG and clips the outside
+of the panel. That adds about 1.7 MiB to the checkout, but keeps the pixel art
+intact and the corners transparent on light and dark pages without custom CSS.
+
+**Revisit if** the eggs become hard to distinguish at smaller sizes or the
+image slows down the README.
