@@ -19,6 +19,7 @@ local Git = require("clutch.manage.git")
 local Oplock = require("clutch.manage.oplock")
 local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
+local Script = require("clutch.script")
 local Spec = require("clutch.core.spec")
 local Util = require("clutch.core.util")
 local Win = require("clutch.core.win")
@@ -650,6 +651,28 @@ T.test("the default directories on Windows are Rex's own, and an XDG variable st
   end)
   on(false, { APPDATA = win.APPDATA, LOCALAPPDATA = win.LOCALAPPDATA, XDG_DATA_HOME = "/x/data" }, function()
     T.assert_eq(Config.stdpaths().data, "/x/data/rex", "those variables mean nothing elsewhere")
+  end)
+end)
+
+T.test("the script's default config file is the one in the directory setup() uses", function()
+  local win = { APPDATA = "C:\\Users\\me\\AppData\\Roaming", LOCALAPPDATA = "C:\\Users\\me\\AppData\\Local" }
+  on(true, win, function()
+    T.assert_eq(Script.config_path({}), "C:/Users/me/AppData/Roaming/rex/init.lua")
+    T.assert_eq(Util.dirname(Script.config_path({})), Config.build_defaults().config_dir)
+    T.assert_eq(Script.config_path({ config = "D:\\x\\my.lua" }), "D:/x/my.lua", "config= comes first")
+  end)
+  on(true, { APPDATA = win.APPDATA, XDG_CONFIG_HOME = "D:\\cfg" }, function()
+    T.assert_eq(Script.config_path({}), "D:/cfg/rex/init.lua", "an XDG variable still wins")
+  end)
+  on(true, { APPDATA = win.APPDATA, REX_CONFIG = "E:\\rex\\other.lua" }, function()
+    T.assert_eq(Script.config_path({}), "E:/rex/other.lua", "REX_CONFIG names the file itself")
+  end)
+  on(false, { APPDATA = win.APPDATA }, function()
+    T.assert_eq(
+      Script.config_path({}),
+      Util.join(Util.xdg("XDG_CONFIG_HOME", "/.config"), "rex", "init.lua"),
+      "APPDATA means nothing elsewhere"
+    )
   end)
 end)
 
