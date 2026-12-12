@@ -6,6 +6,21 @@ local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
 
 local M = {}
+local windows = require("clutch.core.platform").windows
+
+-- cmd records pid 0. Keep the actual hold by identity so we can close its
+-- stdin without notifying the lock module or targeting an unrelated process.
+local holders = setmetatable({}, { __mode = "v" })
+if windows then
+  local hold = Process.hold
+  Process.hold = function(argv, timeout, opts)
+    local line, h, err = hold(argv, timeout, opts)
+    if h and line == "ok 0" and opts and opts.env and opts.env.CLUTCH_ID then
+      holders[opts.env.CLUTCH_ID] = h
+    end
+    return line, h, err
+  end
+end
 
 --- A separate copy of the lock module with no hold of its own: what another process sees.
 local function other_process()
@@ -26,11 +41,19 @@ end
 --- lock right after the kill would sometimes find it busy.
 ---@param lock string the lock file (`Oplock.path()`)
 function M.kill_holder(lock)
-  local content = Fs.read_file(lock)
-  local pid = (content or ""):match("^%S+ (%d+)")
+  local content = assert(Fs.read_file(lock))
+  local id, pid = content:match("^(%S+) (%d+)")
   assert(pid, "the lock file names its holder: " .. tostring(content))
   local probe = other_process()
   assert(probe.path() == lock, "not the operation lock: " .. tostring(lock))
+  if windows then
+    assert(pid == "0")
+    local h = assert(holders[id], "missing test holder for " .. id)
+    h.close()
+    assert(not probe.held(), "holder did not release the Windows lock")
+    return
+  end
+  assert(tonumber(pid) > 1)
   local res = Process.exec({ "/bin/kill", "-KILL", pid }, { timeout = 5 })
   assert(res and res.ok, Util.inspect(res))
   for _ = 1, 250 do

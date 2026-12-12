@@ -52,14 +52,16 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 local tmp_root = require("helpers.tmp").root("promote")
 Fs.mkdir_p(tmp_root)
 
+local Host = require("helpers.host")
 local TestGit = require("helpers.git")
 TestGit.setup(tmp_root)
 
 --- A byte-exact snapshot of `path`: every entry's type, symlink target, and file contents.
 local function snapshot(path)
+  local shell, bin = Git.shell()
   local res = Process.exec(
-    { "/bin/sh", "-c", 'ls -ld "$1"; ls -lAR "$1"; find "$1" -type f -exec cat {} +', "sh", path },
-    { timeout = 5 }
+    { assert(shell), "-c", 'ls -ld "$1"; ls -lAR "$1"; find "$1" -type f -exec cat {} +', "sh", path },
+    { timeout = 5, env = bin and { PATH = bin .. ";" .. os.getenv("PATH") } or nil }
   )
   assert(res and res.ok, "snapshot failed for " .. path)
   -- `ls -l` shows types, sizes, mtimes, names, and link targets (`-A` skips `..`, which changes as
@@ -68,7 +70,7 @@ local function snapshot(path)
 end
 
 local function readlink(path)
-  local res = Process.exec({ "/usr/bin/readlink", path }, { timeout = 5 })
+  local res = Process.exec({ assert(Host.tool("readlink")), path }, { timeout = 5 })
   return res and res.ok and (res.stdout:gsub("\n$", "")) or nil
 end
 
@@ -107,10 +109,10 @@ local existing = {
     local target = dest .. "-target"
     Fs.mkdir_p(target)
     Fs.write_file(Util.join(target, "t.txt"), "target\n")
-    Process.exec({ "/bin/ln", "-s", target, dest }, { timeout = 5 })
+    Host.dir_link(target, dest)
   end,
   ["dangling symlink"] = function(dest)
-    Process.exec({ "/bin/ln", "-s", dest .. "-nowhere", dest }, { timeout = 5 })
+    Host.dir_link(dest .. "-nowhere", dest)
   end,
 }
 
@@ -143,7 +145,8 @@ test("rename_noreplace: a claim that gets filled in is left alone", function()
   -- fails with ENOTEMPTY, and neither directory may be removed.
   local base = Util.join(tmp_root, "filled")
   Fs.mkdir_p(base)
-  local src, dest = Util.join(base, ".staging-x"), Util.join(base, "x")
+  -- Across parents even Windows uses the claim and retry path.
+  local src, dest = Util.join(base, "other", ".staging-x"), Util.join(base, "x")
   make_src(src)
   local real_mkdir = Fs.mkdir
   Fs.mkdir = function(path)
@@ -167,7 +170,8 @@ test("rename_noreplace: works where rename refuses an existing directory (Go's o
   -- retry path runs under every interpreter, not only under Rex.
   local base = Util.join(tmp_root, "gorename")
   Fs.mkdir_p(base)
-  local src, dest = Util.join(base, ".staging-x"), Util.join(base, "x")
+  -- Across parents even Windows uses the claim and retry path.
+  local src, dest = Util.join(base, "other", ".staging-x"), Util.join(base, "x")
   make_src(src)
   local real_rename = os.rename
   local calls = 0

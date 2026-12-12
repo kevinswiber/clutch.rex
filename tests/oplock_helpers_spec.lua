@@ -50,9 +50,10 @@ end
 
 local kill_holder = require("helpers.oplock").kill_holder
 
-local installed = {}
+local windows = require("clutch.core.platform").windows
+local installed = windows and { "cmd" } or {}
 for _, name in ipairs({ "flock", "lockf", "perl" }) do
-  if Oplock.available(name) then
+  if not windows and Oplock.available(name) then
     installed[#installed + 1] = name
   else
     io.stderr:write("  SKIP  " .. name .. ": not installed\n")
@@ -67,7 +68,7 @@ for _, name in ipairs(installed) do
     local ok, err = A.acquire()
     assert_true(ok, err)
     local line = Fs.read_file(lock) or ""
-    assert_true(line:match("^%S+ %d+\n$"), "the holder recorded `<id> <pid>`: " .. line)
+    assert_true(line:match("^%S+ %d+\r?\n$"), "the holder recorded `<id> <pid>`: " .. line)
     assert_true(A.ensure(), "A holds it")
     assert_true(B.held(), "B sees it held")
     local ok2, err2 = B.acquire()
@@ -107,18 +108,26 @@ for _, a in ipairs(installed) do
   end
 end
 
-T.test("with no helper installed, acquire explains what's missing", function()
-  lock_setup("none")
-  local saved = package.loaded["clutch.manage.oplock"]
-  package.loaded["clutch.manage.oplock"] = nil
-  local copy = require("clutch.manage.oplock")
-  package.loaded["clutch.manage.oplock"] = saved
-  copy.set_helpers({ "no-such-lock-helper" })
-  local ok, err = copy.acquire()
-  assert_true(not ok)
-  assert_true(tostring(err):find("`flock`, `lockf`, or `perl`", 1, true), tostring(err))
-  assert_eq(copy.held(), false)
-end)
+if windows then
+  T.test("Windows needs no POSIX helper", function()
+    local copy = process_with("cmd")
+    copy.set_helpers({})
+    assert_eq(copy.helper().name, "cmd")
+  end)
+else
+  T.test("with no helper installed, acquire explains what's missing", function()
+    lock_setup("none")
+    local saved = package.loaded["clutch.manage.oplock"]
+    package.loaded["clutch.manage.oplock"] = nil
+    local copy = require("clutch.manage.oplock")
+    package.loaded["clutch.manage.oplock"] = saved
+    copy.set_helpers({ "no-such-lock-helper" })
+    local ok, err = copy.acquire()
+    assert_true(not ok)
+    assert_true(tostring(err):find("`flock`, `lockf`, or `perl`", 1, true), tostring(err))
+    assert_eq(copy.held(), false)
+  end)
+end
 
 ---------------------------------------------------------------------------
 -- Process.hold outside Rex (review 4). Inside Rex, `rex.exec.start` holds the helper instead.

@@ -11,6 +11,7 @@ package.path = root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;" .. pa
 package.path = root_dir .. "/tests/?.lua;" .. package.path
 
 local Fs = require("clutch.core.fs")
+local windows = require("clutch.core.platform").windows
 local Job = require("clutch.manage.job")
 local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
@@ -100,8 +101,8 @@ T.test("a nested start tells the child the directory its id was reserved in (rev
   Job.pin(pinned_dir)
   local ok, err = pcall(
     with_start,
-    function(a)
-      argv = a
+    function(a, opts)
+      argv = require("helpers.host").launch(a, opts)
       return { pid = 1 }, nil
     end,
     "/fake/rex",
@@ -136,7 +137,7 @@ end
 T.test("a run whose `rex do` exits before the script reports in is recorded as failed", function()
   setup("early_exit")
   local res
-  with_start(run_launcher, "/usr/bin/false", function()
+  with_start(run_launcher, assert(require("helpers.host").tool("false")), function()
     res = Job.start("sync")
   end)
   assert_true(res.started, Util.inspect(res))
@@ -251,12 +252,18 @@ T.test("abandoned reservations and runs are pruned separately (review 4)", funct
   local fresh_reservation = fake_run(5, nil)
   local old_reservation = fake_run(Job.CONFIRM_SECONDS + 10, nil)
   local dead = fake_run(Job.ABANDON_SECONDS + 10, "running")
-  Fs.write_file(Job.pid_path(dead), dead_pid() .. "\n")
+  if not windows then
+    Fs.write_file(Job.pid_path(dead), dead_pid() .. "\n")
+  end
   local exited = fake_run(Job.ABANDON_SECONDS + 10, "running", true)
   Job.prune_runs()
   assert_true(Fs.is_dir(Job.run_dir(fresh_reservation)), "a reservation about to record its status is kept")
   assert_true(not Fs.is_dir(Job.run_dir(old_reservation)), "a reservation that never recorded a status goes")
-  assert_true(not Fs.is_dir(Job.run_dir(dead)), "a run that never finished in a day and whose process is gone goes")
+  if windows then
+    assert_true(Fs.is_dir(Job.run_dir(dead)), "without a pid the run is kept")
+  else
+    assert_true(not Fs.is_dir(Job.run_dir(dead)), "a run that never finished in a day and whose process is gone goes")
+  end
   assert_true(Fs.is_dir(Job.run_dir(exited)), "a run with an exit record is final and within the limit")
 end)
 
@@ -308,6 +315,13 @@ end)
 
 T.test("an unfinished run whose process is alive, or unknown, is never pruned by age (review 5)", function()
   setup("prune_alive")
+  if windows then
+    local unknown = fake_run(Job.ABANDON_SECONDS * 3, "started")
+    Fs.write_file(Job.pid_path(unknown), "1234\n")
+    Job.prune_runs()
+    assert_true(Job.alive(1234) and Fs.is_dir(Job.run_dir(unknown)), "an unverified pid cannot prove exit")
+    return
+  end
   local pid = live_pid()
   local ok, err = pcall(function()
     assert_true(Job.alive(pid), "the sleeping process is alive")
@@ -364,67 +378,80 @@ local function with_fake_ps(name, body, fn)
   end
 end
 
-T.test("a ps that can't answer never proves a run's process gone (review 6)", function()
-  setup("prune_busybox")
-  local gone = dead_pid()
-  -- BusyBox's ps: no -p, a diagnostic on stderr, exit 1, nothing on stdout.
-  local busybox = "echo 'ps: unrecognized option: p' >&2\nexit 1"
-  -- A ps that lists nothing for any pid, without a word.
-  local silent = "exit 1"
-  -- A ps that answers for the pid asked about, but writes a warning.
-  local noisy = 'echo "ps: warning" >&2\nexit 1'
-  for _, case in ipairs({ { "busybox", busybox }, { "silent", silent }, { "noisy", noisy } }) do
-    with_fake_ps(case[1], case[2], function()
-      assert_true(Job.alive(gone), case[1] .. ": a ps that can't answer counts the process as alive")
-      local old = fake_run(Job.ABANDON_SECONDS * 3, "running")
-      Fs.write_file(Job.pid_path(old), gone .. "\n")
-      local latest = fake_run(0, "finished")
-      Job.publish(latest)
-      Job.prune_runs(latest)
-      assert_true(Fs.is_dir(Job.run_dir(old)), case[1] .. ": the day-old run keeps its status and log")
+if not windows then
+  T.test("a ps that can't answer never proves a run's process gone (review 6)", function()
+    setup("prune_busybox")
+    local gone = dead_pid()
+    -- BusyBox's ps: no -p, a diagnostic on stderr, exit 1, nothing on stdout.
+    local busybox = "echo 'ps: unrecognized option: p' >&2\nexit 1"
+    -- A ps that lists nothing for any pid, without a word.
+    local silent = "exit 1"
+    -- A ps that answers for the pid asked about, but writes a warning.
+    local noisy = 'echo "ps: warning" >&2\nexit 1'
+    for _, case in ipairs({ { "busybox", busybox }, { "silent", silent }, { "noisy", noisy } }) do
+      with_fake_ps(case[1], case[2], function()
+        assert_true(Job.alive(gone), case[1] .. ": a ps that can't answer counts the process as alive")
+        local old = fake_run(Job.ABANDON_SECONDS * 3, "running")
+        Fs.write_file(Job.pid_path(old), gone .. "\n")
+        local latest = fake_run(0, "finished")
+        Job.publish(latest)
+        Job.prune_runs(latest)
+        assert_true(Fs.is_dir(Job.run_dir(old)), case[1] .. ": the day-old run keeps its status and log")
+      end)
+    end
+    -- Without procfs, a ps that does answer (the system's) still tells the live from the gone.
+    with_fake_ps("real", 'PATH="${PATH#*:}" exec ps "$@"', function()
+      local pid = live_pid()
+      local alive_ok = Job.alive(pid)
+      Process.exec({ "kill", tostring(pid) }, { timeout = 5 })
+      assert_true(alive_ok, "a live process is alive")
+      -- BusyBox's ps (Alpine) has no -p: there, nothing proves the process gone without procfs.
+      local probe = Process.exec({ "/bin/sh", "-c", 'ps -p "$$" -o pid=' }, { timeout = 5 })
+      if probe and probe.ok then
+        assert_true(not Job.alive(gone), "an exited process is gone")
+      else
+        assert_true(Job.alive(gone), "a ps without -p proves nothing")
+      end
     end)
-  end
-  -- Without procfs, a ps that does answer (the system's) still tells the live from the gone.
-  with_fake_ps("real", 'PATH="${PATH#*:}" exec ps "$@"', function()
-    local pid = live_pid()
-    local alive_ok = Job.alive(pid)
-    Process.exec({ "kill", tostring(pid) }, { timeout = 5 })
-    assert_true(alive_ok, "a live process is alive")
-    -- BusyBox's ps (Alpine) has no -p: there, nothing proves the process gone without procfs.
-    local probe = Process.exec({ "/bin/sh", "-c", 'ps -p "$$" -o pid=' }, { timeout = 5 })
-    if probe and probe.ok then
-      assert_true(not Job.alive(gone), "an exited process is gone")
+    -- With procfs where there is one, or ps, an exited process is gone, so its old run is pruned.
+    assert_true(not Job.alive(gone), "an exited process is gone")
+    local old = fake_run(Job.ABANDON_SECONDS * 3, "running")
+    Fs.write_file(Job.pid_path(old), gone .. "\n")
+    Job.prune_runs()
+    assert_true(not Fs.is_dir(Job.run_dir(old)), "pruned once a trusted check says the process is gone")
+  end)
+
+  T.test("the launcher records the pid of the run's process (review 5)", function()
+    setup("launcher_pid")
+    local res
+    with_start(run_launcher, "/usr/bin/true", function()
+      res = Job.start("sync")
+    end)
+    assert_true(res.started, Util.inspect(res))
+    local raw = Fs.read_file(Job.pid_path(res.id))
+    assert_true(raw and tonumber(raw:match("^(%d+)")) ~= nil, "pid recorded: " .. tostring(raw))
+    assert_true(Fs.read_file(Job.exit_path(res.id)) == "0\n", "exit still recorded")
+    -- A run started by hand records the rex do process it runs in (only inside Rex).
+    local id = reserve()
+    Job.record_own_pid(id)
+    if type(rex) == "table" then
+      local own = Fs.read_file(Job.pid_path(id))
+      assert_true(own and Job.alive(assert(tonumber(own:match("^(%d+)")))), "the rex do process: " .. tostring(own))
     else
-      assert_true(Job.alive(gone), "a ps without -p proves nothing")
+      assert_eq(Fs.read_file(Job.pid_path(id)), nil, "not recorded outside Rex")
     end
   end)
-  -- With procfs where there is one, or ps, an exited process is gone, so its old run is pruned.
-  assert_true(not Job.alive(gone), "an exited process is gone")
-  local old = fake_run(Job.ABANDON_SECONDS * 3, "running")
-  Fs.write_file(Job.pid_path(old), gone .. "\n")
-  Job.prune_runs()
-  assert_true(not Fs.is_dir(Job.run_dir(old)), "pruned once a trusted check says the process is gone")
-end)
-
-T.test("the launcher records the pid of the run's process (review 5)", function()
-  setup("launcher_pid")
-  local res
-  with_start(run_launcher, "/usr/bin/true", function()
-    res = Job.start("sync")
+else
+  T.test("the Windows launcher records the exit without claiming a pid", function()
+    setup("launcher_exit")
+    local res
+    with_start(run_launcher, assert(require("helpers.host").tool("true")), function()
+      res = Job.start("sync")
+    end)
+    assert_true(res.started, Util.inspect(res))
+    assert_eq(Fs.read_file(Job.pid_path(res.id)), nil)
+    assert_eq(tonumber(Fs.read_file(Job.exit_path(res.id))), 0)
   end)
-  assert_true(res.started, Util.inspect(res))
-  local raw = Fs.read_file(Job.pid_path(res.id))
-  assert_true(raw and tonumber(raw:match("^(%d+)")) ~= nil, "pid recorded: " .. tostring(raw))
-  assert_true(Fs.read_file(Job.exit_path(res.id)) == "0\n", "exit still recorded")
-  -- A run started by hand records the rex do process it runs in (only inside Rex).
-  local id = reserve()
-  Job.record_own_pid(id)
-  if type(rex) == "table" then
-    local own = Fs.read_file(Job.pid_path(id))
-    assert_true(own and Job.alive(assert(tonumber(own:match("^(%d+)")))), "the rex do process: " .. tostring(own))
-  else
-    assert_eq(Fs.read_file(Job.pid_path(id)), nil, "not recorded outside Rex")
-  end
-end)
+end
 
 T.finish()

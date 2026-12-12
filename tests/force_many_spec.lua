@@ -26,10 +26,16 @@ T.test("recovery takes back more files than fit on one command line", function()
   local before = Git.head_commit(dir)
   -- 1,600 tiny files with ~800-byte paths: well over 1 MiB of `--cacheinfo` arguments.
   local deep = Util.join("d", ("'"):rep(200), ("'"):rep(190) .. "b", ("c"):rep(200))
+  local windows = require("clutch.core.platform").windows
+  -- Keep each checkout path short on Windows. The first 200 cacheinfo
+  -- arguments would still exceed CreateProcess's 32,767 UTF-16 units.
+  local count, width = 1600, 190
+  if windows then
+    deep, count, width = "d", 240, 106
+  end
   Fs.mkdir_p(Util.join(repo.work, deep))
-  local count = 1600
   for i = 1, count do
-    local f = assert(io.open(Util.join(repo.work, deep, ("f%05d"):format(i) .. ("x"):rep(190)), "wb"))
+    local f = assert(io.open(Util.join(repo.work, deep, ("f%05d"):format(i) .. ("x"):rep(width)), "wb"))
     f:write("x\n")
     f:close()
   end
@@ -38,7 +44,7 @@ T.test("recovery takes back more files than fit on one command line", function()
   local target = repo.head()
   Fs.write_file(Util.join(dir, "lua", name, "init.lua"), "return 'edit'\n")
   F.interrupted_update(dir)
-  local largest = 0
+  local largest, total = 0, 0
   F.patched(Git, "exec", function(exec)
     return function(args, ...)
       if args[3] == "--cacheinfo" then
@@ -48,13 +54,15 @@ T.test("recovery takes back more files than fit on one command line", function()
           size = size + #arg + 3 * quotes + 3
         end
         largest = math.max(largest, size)
+        total = total + size
       end
       return exec(args, ...)
     end
   end, function()
     F.assert_recovers(dir, before, target, name, before)
   end)
-  T.assert_true(largest > 0 and largest < 100 * 1024, "quoted command bytes: " .. largest)
+  T.assert_true(total > (windows and 32767 or 1024 * 1024), "fixture exceeds one command line")
+  T.assert_true(largest > 0 and largest < (windows and 32767 or 100 * 1024), "quoted command bytes: " .. largest)
 end)
 
 T.finish()

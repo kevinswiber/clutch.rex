@@ -46,6 +46,8 @@ T.test("after the config load, a module read runs the locked bytes or nothing", 
   })
   local extra = Util.join(dir, "lua", main, "extra.lua")
 
+  T.assert_eq(TestGit.run(dir, { "remote", "get-url", "origin" }), "file://" .. Util.join(T.tmp, "locked", "remote"))
+
   -- A staged edit: the index agrees with the file, but the locked commit doesn't.
   load()
   Fs.write_file(extra, "_G.__locked_ran = true\nreturn { v = 2 }\n")

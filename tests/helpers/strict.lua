@@ -146,23 +146,28 @@ function M.new(label)
       Fs.mkdir_p(path:match("^(.*)/[^/]+$"))
       Fs.write_file(path, content)
     end
-    for rel, target in pairs(opts.links or {}) do
-      local path = Util.join(work, rel)
-      Fs.mkdir_p(path:match("^(.*)/[^/]+$"))
-      local r = Process.exec({ "ln", "-s", target, path }, { timeout = 5 })
-      T.assert_true(r and r.ok, "ln -s " .. target .. " " .. path)
-    end
     TestGit.run(work, { "init", "-q", "-b", "main" })
     TestGit.run(work, { "add", "-A" })
+    for rel, target in pairs(opts.links or {}) do
+      TestGit.stage_link(work, rel, target)
+    end
     TestGit.run(work, { "commit", "-q", "-m", "init" })
     local spec = { { url = "file://" .. work, name = name, main = main, lazy = opts.lazy == true } }
     for _, extra in ipairs(opts.extra_specs or {}) do
       spec[#spec + 1] = extra
     end
-    clutch.setup(spec, T.options(base))
-    local inst = clutch.install()
-    T.assert_eq(#inst.failed, 0, Util.inspect(inst.failed))
-    local dir = Config.plugins[name].dir
+    -- Only the checkout and its pin matter here. Running the installer, build
+    -- tracking and shell sync inside each config check consumes its time budget.
+    local options = T.options(base)
+    local dir = Util.join(options.root, name)
+    TestGit.run(base, { "clone", "-q", spec[1].url, dir })
+    local sha = TestGit.run(dir, { "rev-parse", "HEAD" })
+    assert(
+      Fs.write_file(
+        options.lockfile,
+        assert(Util.json_encode({ [name] = { url = spec[1].url, commit = sha, branch = "main" } }))
+      )
+    )
     local strict = T.options(base, { security = { strict_lockfile = true } })
     local function load()
       for k in pairs(package.loaded) do

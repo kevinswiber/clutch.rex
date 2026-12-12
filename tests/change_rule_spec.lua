@@ -17,6 +17,7 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 
 local Builds = require("clutch.manage.builds")
 local Config = require("clutch.core.config")
+local TestLock = require("helpers.oplock")
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
 local Job = require("clutch.manage.job")
@@ -86,22 +87,6 @@ local function find(changes, name, list)
   end
 end
 
---- Kill the helper that holds the operation lock (what Rex does to a timed-out action's
---- commands), so a later acquisition retires the abandoned hold.
-local function kill_lock_helper()
-  local line = Fs.read_file(Oplock.path()) or ""
-  local pid = line:match("^%S+ (%d+)")
-  T.assert_true(pid, "the lock file names its helper: " .. line)
-  Process.exec({ "kill", pid }, { timeout = 5 })
-  for _ = 1, 100 do
-    local r = Process.exec({ "kill", "-0", pid }, { timeout = 5 })
-    if not (r and r.ok) then
-      return
-    end
-    Process.exec({ "sleep", "0.05" }, { timeout = 5 })
-  end
-end
-
 T.test("an operation abandoned while it held the lock doesn't make later ones look nested", function()
   local base = Util.join(T.tmp, "abandon")
   local opts = T.options(base)
@@ -133,7 +118,7 @@ T.test("an operation abandoned while it held the lock doesn't make later ones lo
     io.stderr:write("  SKIP  (this runtime can't yield across pcall)\n")
     return
   end
-  kill_lock_helper()
+  TestLock.kill_holder(Oplock.path())
   -- Two independent Cleans, each removing a directory and then failing late.
   for i = 1, 2 do
     local stray = Util.join(opts.root, "stray" .. i)
@@ -214,7 +199,21 @@ for _, mode in ipairs({ "api", "script" }) do
     Fs.write_file(Util.join(stray, "a.txt"), "x\n")
     local locked_dir = Util.join(stray, "z-locked")
     Fs.write_file(Util.join(locked_dir, "b.txt"), "x\n")
-    Process.exec({ "chmod", "555", locked_dir }, { timeout = 5 })
+    local release
+    if require("clutch.core.platform").windows then
+      -- Hold the file open without delete sharing while Clean removes its sibling.
+      local Win = require("clutch.core.win")
+      local argv, env = Win.command(Win.HOLD, { A = Util.join(locked_dir, "b.txt") }, { values = { ID = "busy" } })
+      assert(argv and type(env) == "table")
+      local line, h = Process.hold(argv, 10, { env = env })
+      assert(line == "ok 0" and h)
+      release = h.close
+    else
+      assert(Process.exec({ "chmod", "555", locked_dir }, { timeout = 5 }).ok)
+      release = function()
+        assert(Process.exec({ "chmod", "755", locked_dir }, { timeout = 5 }).ok)
+      end
+    end
     local res, code, reloads, last
     local ok, err = pcall(function()
       if mode == "api" then
@@ -223,7 +222,7 @@ for _, mode in ipairs({ "api", "script" }) do
         code, reloads, last = script("clean", config)
       end
     end)
-    Process.exec({ "chmod", "755", locked_dir }, { timeout = 5 })
+    release()
     T.assert_true(ok, tostring(err))
     T.assert_true(Fs.exists(Util.join(locked_dir, "b.txt")), "the protected file stayed")
     T.assert_true(not Fs.exists(Util.join(stray, "a.txt")), "the rest went")

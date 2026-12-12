@@ -14,7 +14,7 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
-local Process = require("clutch.core.process")
+local Host = require("helpers.host")
 local Util = require("clutch.core.util")
 local TestGit = require("helpers.git")
 local clutch = require("clutch")
@@ -60,8 +60,7 @@ T.test("a symlinked plugin is a local checkout: update, restore, check, and the 
   TestGit.run(T.tmp, { "clone", "-q", repo.url, ext })
   local ext_head = Git.head_commit(ext)
   Fs.mkdir_p(opts.root)
-  local res = Process.exec({ "ln", "-s", ext, Util.join(opts.root, "linked") }, { timeout = 5 })
-  T.assert_true(res and res.ok, "symlink")
+  Host.dir_link(ext, Util.join(opts.root, "linked"))
   repo.commit("x.txt", "x\n")
 
   local fork = "file://" .. Util.join(T.tmp, "elsewhere")
@@ -92,8 +91,7 @@ T.test("a dangling symlink in the plugin root is broken, not installed, and left
   Fs.mkdir_p(opts.root)
   local missing = Util.join(T.tmp, "dangling-target-missing")
   local link = Util.join(opts.root, "gone")
-  local res = Process.exec({ "ln", "-s", missing, link }, { timeout = 5 })
-  T.assert_true(res and res.ok, "symlink")
+  Host.dir_link(missing, link)
   T.load({ { url = "file://" .. Util.join(T.tmp, "nowhere"), name = "gone", opts = {} } }, opts, {})
   local p = Config.plugins.gone
   T.assert_eq(p._.installed, false, "a dangling symlink is not an installed plugin")

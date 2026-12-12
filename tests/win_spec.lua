@@ -598,6 +598,27 @@ T.test("the background run's line gives each argument a variable of its own", fu
   end)
 end)
 
+T.test("git sizes path batches for the current platform before the item limit", function()
+  -- Each item uses 256 bytes including quoting and the repeated flag.
+  local items = {}
+  local flag = #"--cacheinfo" + 3
+  for i = 1, 129 do
+    items[i] = ("x"):rep(256 - 3 - flag)
+  end
+  on(true, nil, function()
+    local ranges = Git.arg_ranges(items, flag)
+    T.assert_eq(#ranges, 3)
+    T.assert_eq(table.concat(ranges[1], "-"), "1-64")
+    T.assert_eq(table.concat(ranges[2], "-"), "65-128")
+    T.assert_eq(table.concat(ranges[3], "-"), "129-129")
+  end)
+  on(false, nil, function()
+    local ranges = Git.arg_ranges(items, flag)
+    T.assert_eq(#ranges, 1)
+    T.assert_eq(table.concat(ranges[1], "-"), "1-129")
+  end)
+end)
+
 T.test("git's hooks path is the null device of the system it runs on", function()
   on(false, nil, function()
     T.assert_eq(Git.no_hooks(), "/dev/null")

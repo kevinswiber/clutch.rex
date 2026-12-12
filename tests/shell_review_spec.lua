@@ -624,7 +624,7 @@ end)
 --- Whether `shell`, running `line` with `home` as its home directory, sources the loader that
 --- `Shell.loader_path` names. Nil when the shell isn't installed.
 local function sources(shell, line, home)
-  local bin = Process.which(shell)
+  local bin = require("helpers.host").tool(shell)
   if not bin then
     return nil
   end
@@ -636,13 +636,17 @@ end
 T.test("status: the line for a shell's startup file sources the loader where this config writes it", function()
   -- A root of its own, as `root = ...` or another XDG_DATA_HOME gives: the path as it is.
   local _, base = fixture("snippet", { ["shell/zsh/a.zsh"] = "echo a\n" })
-  local st = Shell.status()
-  for _, sh in ipairs(Shell.SHELLS) do
-    assert_eq(st.snippets[sh], "source " .. Shell.loader_path(sh))
-    assert_eq(st.snippets[sh], Shell.snippet(sh))
-    assert_eq(Shell.loader_path(sh), Util.join(base, "data", "shell", "init." .. sh))
-    assert_true(sources(sh, st.snippets[sh], base) ~= false, sh .. " loads its hooks with: " .. st.snippets[sh])
-  end
+  with(Platform, "home", function()
+    return Util.join(base, "other-home")
+  end, function()
+    local st = Shell.status()
+    for _, sh in ipairs(Shell.SHELLS) do
+      assert_eq(st.snippets[sh], "source " .. Shell.loader_path(sh))
+      assert_eq(st.snippets[sh], Shell.snippet(sh))
+      assert_eq(Shell.loader_path(sh), Util.join(base, "data", "shell", "init." .. sh))
+      assert_true(sources(sh, st.snippets[sh], base) ~= false, sh .. " loads its hooks with: " .. st.snippets[sh])
+    end
+  end)
 
   -- Under the home directory: written with $HOME, so the line works on another machine too.
   with(Platform, "home", function()
@@ -658,13 +662,24 @@ T.test("status: the line for a shell's startup file sources the loader where thi
   end)
 
   -- A path a shell would take apart is quoted for that shell, also under the home directory.
-  local odd = Util.join(T.tmp, "snippet odd", 'it\'s $HOME `x` "here"')
+  local leaf = 'it\'s $HOME `x` "here"'
+  if Platform.windows then
+    leaf = leaf:gsub('"', "")
+  end
+  local odd = Util.join(T.tmp, "snippet odd", leaf)
   fixture("snippet2", { ["shell/zsh/a.zsh"] = "echo a\n" }, nil, nil, { root = odd })
   -- (Written out by hand: joining paths would take the backslash for a separator.)
   local posix = "source '" .. T.tmp .. "/snippet odd/it'\\''s $HOME `x` \"here\"/shell/init."
+  if Platform.windows then
+    posix = posix:gsub('"', "")
+  end
   assert_eq(Shell.snippet("zsh"), posix .. "zsh'")
   assert_eq(Shell.snippet("bash"), posix .. "bash'")
-  assert_eq(Shell.snippet("fish"), "source '" .. T.tmp .. "/snippet odd/it\\'s $HOME `x` \"here\"/shell/init.fish'")
+  local fish = "source '" .. T.tmp .. "/snippet odd/it\\'s $HOME `x` \"here\"/shell/init.fish'"
+  if Platform.windows then
+    fish = fish:gsub('"', "")
+  end
+  assert_eq(Shell.snippet("fish"), fish)
   with(Platform, "home", function()
     return Util.join(T.tmp, "snippet odd")
   end, function()

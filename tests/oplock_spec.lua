@@ -229,7 +229,15 @@ T.test("an owner stops if its lock file was replaced behind its back", function(
   assert_true(Oplock.acquire())
   -- Something outside the protocol moves the lock file away; a third process then creates a
   -- new one and locks it.
-  assert_true(os.rename(lock, Util.join(root, "moved")))
+  local moved = Util.join(root, "moved")
+  if require("clutch.core.platform").windows then
+    -- cmd's handle prevents replacement until the helper exits. The owner
+    -- still believes it holds the lock when the replacement appears.
+    assert_true(not os.rename(lock, moved), "Windows must deny a rename while held")
+    assert_true(Oplock.ensure())
+    kill_holder(lock)
+  end
+  assert_true(os.rename(lock, moved))
   local C = other_process()
   local ok, err = C.acquire()
   assert_true(ok, err)

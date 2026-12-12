@@ -91,6 +91,8 @@ bash and fish. There is no PowerShell loader yet.
 Avoid Windows device names such as `nul`, `con`, `aux`, `prn`, `com1`–`com9` and `lpt1`–`lpt9`
 even with an extension. Plugin names cannot end in a dot.
 
+If Git checks out symlinks as plain files (`core.symlinks=false`), a forced update interrupted after adding a symlink can leave a plain file where recovery expects a link. Move the named file out of the checkout and retry the forced update.
+
 Some console programs may briefly open a window when Rex launches them. The floating
 pane controls only the viewer.
 
