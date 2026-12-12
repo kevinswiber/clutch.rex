@@ -131,6 +131,7 @@ test("spec: fragment merging, opts, optional, enabled, cond, dev", function()
   }, {
     root = Util.join(tmp_root, "plugins_spec_test"),
     config_dir = Util.join(tmp_root, "cfg_spec_test"),
+    state_dir = Util.join(tmp_root, "state"),
     lockfile = Util.join(tmp_root, "cfg_spec_test", "clutch-lock.json"),
     dev = { path = dev_root },
     actions = { enabled = false },
@@ -258,6 +259,7 @@ test("loader: priority order, dependencies, lazy require, register() fallback, a
   }, {
     root = Util.join(tmp_root, "root_loader"),
     config_dir = cfg_dir,
+    state_dir = Util.join(tmp_root, "state"),
     lockfile = Util.join(cfg_dir, "clutch-lock.json"),
     actions = { enabled = false },
   })
@@ -304,6 +306,7 @@ test("loader: load() reports a name no plugin has and loads the rest", function(
   }, {
     root = Util.join(tmp_root, "root_load_unknown"),
     config_dir = cfg_dir,
+    state_dir = Util.join(tmp_root, "state"),
     lockfile = Util.join(cfg_dir, "clutch-lock.json"),
     actions = { enabled = false },
   })
@@ -362,6 +365,7 @@ test("handlers: lazy action triggers plugin load before running", function()
   }, {
     root = Util.join(tmp_root, "root_handlers"),
     config_dir = Util.join(tmp_root, "cfg_handlers"),
+    state_dir = Util.join(tmp_root, "state"),
     lockfile = Util.join(tmp_root, "cfg_handlers", "clutch-lock.json"),
     actions = { enabled = false },
   })
@@ -407,6 +411,7 @@ test("pkg metadata: clutch.lua inside plugin repo merges optional base spec", fu
   }, {
     root = Util.join(tmp_root, "root_pkg"),
     config_dir = Util.join(tmp_root, "cfg_pkg"),
+    state_dir = Util.join(tmp_root, "state"),
     lockfile = Util.join(tmp_root, "cfg_pkg", "clutch-lock.json"),
     actions = { enabled = false },
   })
@@ -527,6 +532,7 @@ test("loader: rex/lua/ takes precedence over lua/ and the repo root, never mixed
   }, {
     root = Util.join(base, "root"),
     config_dir = cfg_dir,
+    state_dir = Util.join(tmp_root, "state"),
     lockfile = Util.join(cfg_dir, "clutch-lock.json"),
     actions = { enabled = false },
   })
@@ -552,6 +558,7 @@ test("hardening: owner/repo shorthand, dev.patterns fallback, and self-clean gua
   }, {
     root = Util.join(tmp_root, "root_shorthand"),
     config_dir = Util.join(tmp_root, "cfg_shorthand"),
+    state_dir = Util.join(tmp_root, "state"),
     lockfile = Util.join(tmp_root, "cfg_shorthand", "clutch-lock.json"),
     dev = {
       path = dev_root,
@@ -576,6 +583,7 @@ test("hardening: owner/repo shorthand, dev.patterns fallback, and self-clean gua
   clutch.setup({}, {
     root = fake_root,
     config_dir = Util.join(tmp_root, "cfg_self_guard"),
+    state_dir = Util.join(tmp_root, "state"),
     lockfile = Util.join(tmp_root, "cfg_self_guard", "clutch-lock.json"),
     actions = { enabled = false },
   })
@@ -607,6 +615,7 @@ test("hardening: owner/repo shorthand, dev.patterns fallback, and self-clean gua
   clutch.setup("plugins", {
     root = Util.join(tmp_root, "root_modular"),
     config_dir = mod_cfg,
+    state_dir = Util.join(tmp_root, "state"),
     lockfile = Util.join(mod_cfg, "clutch-lock.json"),
     actions = { enabled = false },
   })
@@ -652,6 +661,7 @@ test("security: sandboxed clutch.lua blocks globals/hooks and URL validator bloc
   clutch.setup({ { dir = evil_dir, name = "evil_pkg" } }, {
     root = Util.join(tmp_root, "root_evil"),
     config_dir = Util.join(tmp_root, "cfg_evil"),
+    state_dir = Util.join(tmp_root, "state"),
     lockfile = Util.join(tmp_root, "cfg_evil", "clutch-lock.json"),
     actions = { enabled = false },
   })

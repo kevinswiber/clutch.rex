@@ -67,6 +67,9 @@ end
 ---@type function? the main chunk of the config file that ran `M.startup`
 M._config_chunk = nil
 
+--- Whether `M.startup` has run to its end in this load of the config.
+M._started = false
+
 --- Whether this is a `rex do` script rather than a config load: Rex gives scripts `rex.args`
 --- (and `rex.after`, `rex.wait`, ...), which a config load doesn't have.
 ---@return boolean
@@ -123,6 +126,31 @@ function M.in_config_load()
     level = level + 1
   end
   return false
+end
+
+--- The directory of the files `Source.publish` has Rex read: one for each thing a config load
+--- did for plugins, named after the SHA-256 of what it did.
+---@return string
+function M.did_dir()
+  return Util.join(Config.options.state_dir, "config-load")
+end
+
+--- Give Rex what the config load did for plugins so far (`Source.did`), when there is something
+--- it doesn't have yet. Only under Rex and only while the config loads: the hash that this
+--- feeds is Rex's hash of that load, and a standalone Lua or a `rex do` script has none.
+local function publish_did()
+  if type(rex) ~= "table" or not Source.pending() or not M.in_config_load() then
+    return
+  end
+  local ok, err = Source.publish(M.did_dir())
+  if not ok then
+    Util.log(
+      "warn",
+      "Rex apps may keep their old keys after a plugin is installed or removed, until the config is reloaded "
+        .. "from the app: "
+        .. tostring(err)
+    )
+  end
 end
 
 ---@return boolean
@@ -705,6 +733,12 @@ function M.load(plugins, reason, opts)
       end
     end
   end
+
+  -- A load the config asks for after `setup()` returned is part of the config load too. Not
+  -- while startup runs (it tells Rex once, at its end) or inside another plugin's load.
+  if M._started and next(M._loading) == nil then
+    publish_did()
+  end
 end
 
 ---@param plugin table
@@ -726,6 +760,10 @@ end
 ---@param reason table
 ---@param start_ms number
 function M._finish_load(plugin, reason, start_ms)
+  -- A load runs the plugin's `config`, which may be a function in the spec that registers
+  -- actions and keys with no file of the plugin's read.
+  Source.did("load", plugin.name)
+
   -- Source `<dir>/plugin/*.lua`
   source_plugin_dir(plugin)
 
@@ -839,6 +877,7 @@ function M.startup()
   end)
   for _, plugin in ipairs(all) do
     if plugin._.cond ~= false and not plugin._.held_back and type(plugin.init) == "function" then
+      Source.did("init", plugin.name)
       Util.try(function()
         plugin.init(plugin)
       end, {
@@ -860,6 +899,10 @@ function M.startup()
       M.load(plugin, { start = "start" })
     end
   end
+
+  -- 4. Give Rex what all of that did, so its hash of the config changes when it does.
+  M._started = true
+  publish_did()
 end
 
 --- Deactivate a plugin and clear its loaded Lua modules from `package.loaded`.
@@ -921,6 +964,8 @@ function M.reset()
   M._loading = {}
   M._mod_owners = {}
   M._roots = {}
+  M._started = false
+  Source.reset()
 end
 
 return M

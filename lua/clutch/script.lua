@@ -12,10 +12,12 @@ local Clutch = require("clutch")
 local Config = require("clutch.core.config")
 local Git = require("clutch.manage.git")
 local Job = require("clutch.manage.job")
+local Loader = require("clutch.core.loader")
 local Manage = require("clutch.manage")
 local Oplock = require("clutch.manage.oplock")
 local Progress = require("clutch.manage.progress")
 local Report = require("clutch.report")
+local Source = require("clutch.core.source")
 local Util = require("clutch.core.util")
 local Watch = require("clutch.watch")
 
@@ -574,6 +576,10 @@ function M.reload()
   if type(rex) ~= "table" or type(rex.call) ~= "function" then
     return { reloaded = false, error = "not running under `rex do`" }
   end
+  -- Each config load leaves a small file for Rex to read, named after what it did for plugins
+  -- (`Source.publish`). The load that follows writes the one it needs; the rest go here, where
+  -- starting a command to list them costs nothing.
+  Source.prune(Loader.did_dir())
   local ok, res, err = pcall(rex.call, "server.config_reload", {})
   if not ok then
     return { reloaded = false, error = tostring(res) }
