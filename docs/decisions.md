@@ -2056,6 +2056,67 @@ can be done with it, the first being Details, which opens that plugin's status i
 traceback. Both views come from one answer of `clutch_status`. The price is one more step from
 **Plugins: Status** to a plugin's actions, which now start at **Plugins: Manage…**.
 
+Shell hooks are read in the pane (2026-12-11). Approving a hook lets a plugin run commands in
+every new shell, and the picker asked for that approval showing a file name and twelve digits of
+a SHA-256: nothing of what the hook runs. Now **Plugins: Shell Hooks** opens two reports. Its
+**Overview and Setup** lists every hook with its state, what waits for approval first, explains
+the states that occur, and ends with the line each shell's startup file needs, on a row of its
+own so it can be copied (in the picker it was a subtitle, cut off). A plugin's **Review Hooks**
+(`report=shell plugin=NAME`) shows each hook's state, file, SHA-256, and text with line numbers.
+The text goes through `Pane.reveal`: what `Pane.clean` would drop is written out instead
+(`\x1b[2K`, `\x0d`), and so are the characters that format text without showing (zero width,
+direction overrides, tags), with a count, because a dropped escape sequence or an unseen
+override is exactly what hides a command from a reader. A hook is cut at 400 lines, and the view
+says how many are left.
+
+What is approved must be what was read. `Shell.review` reads a hook once and takes both the text
+it shows and the SHA-256 it gives from those bytes: it writes them to a private copy under the
+state directory and hashes that, as the loaders' snapshots do (15). It first hashed the file
+before and after reading it and compared the two (external review, 2026-12-11: a file that says
+`first`, `second` while it is read, and `first` again passed that check with the digest of text
+that was never shown). The state it shows is worked out from the same digest.
+
+An approval is held to the last review of the plugin's hooks. The review records, per hook, the
+SHA-256 of what it showed; approving refuses a hook whose digest now differs ("changed since you
+read it"), a hook the review didn't show ("new since you read"), and a hook it couldn't read or
+hash ("not read"). A plugin whose hooks were never reviewed is approved as before: the check
+holds an approval to a review, it doesn't force one. Review, 2026-12-11: the first version
+approved a hook added after the review along with the ones that were read, and treated a record
+it couldn't parse, or a hook it couldn't hash while reviewing, as "never reviewed", so each of
+those let a changed hook through. Now only a record that isn't there means "never reviewed"; one
+that is there and can't be read or isn't a record refuses the approval until the hooks are read
+again. A review that finds no hooks is recorded as well, as an empty set, so a hook an update
+brings later is new since that review (second review round, 2026-12-11: no record was written
+for it, and the new hook was approved as one of a plugin never reviewed).
+
+The record is one file per plugin (`shell-reviewed/<name>.json` in the state directory), not a
+table in the server's Lua: the case it is for is an update that rewrites a hook between the
+reading and the approval, and an update ends by reloading the config, which starts a new Lua
+state (on a scratch server a record kept in memory was gone after `rex config reload`, and the
+changed hook was approved unread). One file per plugin, replaced whole, because a single file
+for all plugins is read, changed, and written back, so two reviews at once could lose one of
+their records. So Review Hooks is the one report that writes something. When the record can't be
+written, the view says so in red, and that server refuses to approve the plugin's hooks until a
+review of them is recorded. It first kept the unsaved record in memory and held approvals to
+that; second review round, 2026-12-11: the copy in memory then outranked a later review that
+another Lua state had recorded, and approved what that review hadn't shown. What a server
+remembers showing is no authorization; only the record is. The refusal itself is in memory, so
+it ends with the config reload: after that the earlier record applies, or none if there was
+none, in which case the hooks are approved as never reviewed. Closing that would need the
+failed write to leave something behind, which is what failed; and an approval needs the same
+directory to be writable for `shell-trust.json`.
+
+The overview's loader lines come from the configured loader paths (`Shell.snippet`), quoted for
+each shell. They were three fixed strings, right for the default root only, and wrong for fish
+whenever `XDG_DATA_HOME` was set (review, 2026-12-11). A loader under the home directory is
+written with `$HOME`, so the line still works on another machine.
+
+Approving and revoking stay in the palette, after **Review Hooks** in the plugin's picker. An
+approve key in the pane (read, then `a`) is one step shorter and would bind the approval to the
+text on screen without the record above, but it makes the report viewer the first view that
+changes something, from a `rex do` script that then needs a second way to say who is asking.
+Not built; see "Revisit if".
+
 A report can be longer than the pane, and a reader starts at the top, so the viewer draws the
 screen itself (`clutch.pane`): when the lines don't fit it shows a page and scrolls with the
 arrow keys, `j`/`k`, Space/`b`, Page Down/Up, `g`/`G`; `q` or Esc closes. It asks Rex for the
@@ -2089,8 +2150,11 @@ close than the run view, and nothing to build on when a view needs to act on a r
   the call waits on the client to relay it). Every function that opens the pane takes the
   action's context and answers with the pickers then. Not reproduced with a second server: this
   follows from the Rex docs ("Where Lua Runs") and decision 3's measurements.
-- Shell Hooks is still a picker, with the limits above, and so is every report when the pane
-  is off (Status is then the list of plugins, and Details a list of facts). Most of the icon
+- Every report is a picker when the pane is off (Status is then the list of plugins, Details a
+  list of facts, the shell overview the three loader lines, and Review Hooks a list of hook
+  files without their text: with `ui.pane = false`, or from a session on another Rex server,
+  `cmd=report report=shell plugin=NAME` in a terminal is the way to read a hook). Reading a hook
+  and approving it are two trips through the palette. Most of the icon
   names the pickers use are not among the 16 Rex documents; by its documentation such a row
   gets no icon and a warning (not observed: no app was attached to the scratch server).
 - A report is made inside an action, so it has the action's 30 seconds, as it had in the
@@ -2106,7 +2170,8 @@ close than the run view, and nothing to build on when a view needs to act on a r
   reads files.
 
 **Revisit if:** Rex adds a notification call or richer prompts (updating rows, long text, keys);
-a view in the pane wants to act on a row, as Shell Hooks would, or as Status would if choosing a
-plugin from its table turns out to be missed (`clutch.pane` reads keys and draws the screen
+a view in the pane wants to act on a row: approving a hook from the view it was read in, if the
+second trip through the palette turns out to be a nuisance, or choosing a plugin from the Status
+table if that turns out to be missed (`clutch.pane` reads keys and draws the screen
 already; it has no selection yet); or people want per-plugin progress, which needs the runner
 to report each job as it ends rather than in batch order.

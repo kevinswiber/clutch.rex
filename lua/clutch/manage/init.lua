@@ -2078,6 +2078,7 @@ function M.reload_config(opts)
 end
 
 M.shell_status = Shell.status
+M.shell_review = Shell.review
 M.shell_approve = Shell.approve
 M.shell_revoke = Shell.revoke
 M.shell_sync = Shell.sync_loaders

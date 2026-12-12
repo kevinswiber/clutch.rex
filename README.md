@@ -202,7 +202,7 @@ require("clutch").setup({ { import = "plugins" } }, {
 | **Plugins: Log** ² | `rex do clutch_log plugin=foo --json` | Recent commits of every plugin, or of one (`limit=N`: how many) |
 | **Plugins: Health Check** ² | `rex do clutch_health --json` | Diagnose git, specs, dirty repos, lockfile drift |
 | **Plugins: Verify Integrity** ² | `rex do clutch_verify --json` | Verify lockfile SHAs, allowed URLs, dirty trees, and signatures |
-| **Plugins: Shell Hooks** | `rex do clutch_shell --json` | Inspect, approve, revoke, or view snippets for plugin shell hooks |
+| **Plugins: Shell Hooks** | `rex do clutch_shell --json` | Read, approve, or revoke the shell hooks plugins ship. **Overview and Setup** and a plugin's **Review Hooks** open in [the floating pane](#the-floating-pane) (`action=review plugin=foo`: one plugin's hooks with their text) |
 | **Plugins: Startup Profile** ² | `rex do clutch_profile --json` | Inspect setup and per-plugin load timings |
 | **Plugins: Reload Rex Config** | `rex do clutch_reload --json` | Run `rex config reload` |
 
@@ -220,13 +220,16 @@ A ² report opens in the same pane: every line in full and wrapped to the pane, 
 
 **Plugins: Status** is one row per plugin: its state, its name, and what it is checked out at, with `pinned`, `dirty`, and its load time where they apply. Plugins that failed to load, are missing, or are held back come first, each with what is wrong under it and, for an unfinished checkout, how to finish it. A plugin stays held back until the config reloads, also once its build has run or its checkout is whole again; Status then says that a reload is all it needs. **Plugins: Manage… > Manage a Plugin…** is where you choose one plugin and what to do with it; its **Details** opens that plugin's status in the pane: why it loaded and how long that took, its commit and the locked one, where it comes from and where it is, what it requires, its last build, and a load error in full with Lua's traceback.
 
+**Plugins: Shell Hooks** is where you choose what to do about the [shell hooks](#shell-hooks) plugins ship, and what there is to read opens in the pane. **Overview and Setup** lists every hook with its state (those that wait for your approval first), says what each state means for your shells, and ends with the line each shell's startup file needs, to select and copy. Choose a plugin and then **Review Hooks** to read what its hooks run before you approve them: each hook with its state, its file, its SHA-256, and its text with line numbers. Characters that don't show are written out, so that nothing in a hook goes unseen: an escape sequence as `\x1b[2K`, a carriage return as `\x0d`, a right-to-left override as `\u{202e}`, a zero-width space as `\u{200b}`; the view says how many there were. A hook longer than 400 lines is cut there, with how many lines are left to read in the file.
+
 Both views run in any terminal too, as plain text. `cmd=watch` returns when the run ends (exit status 1 when it failed). `cmd=report` asks the running Rex server for the report, so it shows what Rex has loaded, and exits with status 1 when the report found something wrong:
 
 ```sh
 rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=watch          # the latest run
 rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=watch job=ID   # one run, by the id in its log's path
-rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=report report=health   # or status, verify, profile, log, clean
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=report report=health   # or status, verify, profile, log, clean, shell
 rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=report report=status plugin=NAME   # one plugin in detail
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=report report=shell plugin=NAME    # one plugin's shell hooks, to read
 ```
 
 A **Plugins:** action manages the Rex server that loaded your config, whichever session is focused. In Rex for Mac and Rex for Windows that is the app's own server, also while you work in a session on another host. When the session is on another server, the background run finds its server through `$REX_SERVER`, else the CLI's default; a server you started yourself on a custom `--listen`, without `REX_SERVER` set in its environment, isn't found then (the same holds for runs started while the config loads).
@@ -329,11 +332,17 @@ Exceptions:
 
 ## Shell hooks
 
-Plugins that ship shell integration (`shell/zsh/*.zsh`, `shell/bash/*.bash`, `shell/fish/conf.d/*.fish`) are **never enabled silently**. Add one static loader line once to your shell rc:
+Plugins that ship shell integration (`shell/zsh/*.zsh`, `shell/bash/*.bash`, `shell/fish/conf.d/*.fish`) are **never enabled silently**. Add one loader line once to your shell's startup file. **Plugins: Shell Hooks > Overview and Setup** shows the line for your configuration, to copy; with the default `root` and no `XDG_DATA_HOME` it is:
 
-- **zsh** (`~/.zshrc`): `source "${XDG_DATA_HOME:-$HOME/.local/share}/rex/clutch/shell/init.zsh"`
-- **bash** (`~/.bashrc`): `source "${XDG_DATA_HOME:-$HOME/.local/share}/rex/clutch/shell/init.bash"`
-- **fish** (`config.fish`): `source "$HOME/.local/share/rex/clutch/shell/init.fish"`
+- **zsh** (`~/.zshrc`): `source "$HOME/.local/share/rex/clutch/shell/init.zsh"`
+- **bash** (`~/.bashrc`): `source "$HOME/.local/share/rex/clutch/shell/init.bash"`
+- **fish** (`~/.config/fish/config.fish`): `source "$HOME/.local/share/rex/clutch/shell/init.fish"`
+
+The loaders are in `shell/` under the plugin root, so with `root` set, or with `XDG_DATA_HOME`, the line names that directory instead.
+
+Read a plugin's hooks before you approve them: in **Plugins: Shell Hooks**, choose the plugin and then **Review Hooks** (see [The floating pane](#the-floating-pane)). Review Hooks records what it showed you (in `shell-reviewed/` in the state directory), and from then on an approval covers the hooks of that record, as it has them, and nothing else. It fails, and tells you to read them again, if a hook changed since (an update ran meanwhile, say), if the plugin has a hook that wasn't there when you read them (also when it had none then), or if a hook couldn't be read or its SHA-256 computed. The SHA-256 shown beside a hook is of exactly the text shown. Hooks of a plugin you never opened in Review Hooks are approved as they are.
+
+The one case this doesn't cover: the record couldn't be written (a full disk, say). The view then says so in red, and approving that plugin's hooks fails, but only until the Rex config reloads. After a reload an approval is held to the last review that was recorded; if none ever was, the plugin counts as never reviewed and its hooks are approved as they are. So when the view says it couldn't record what you read, open **Review Hooks** again, and approve once it shows no such error.
 
 Approve hooks in **Plugins: Shell Hooks** after an install or update brings them in (**Plugins: Last Background Run** and the script's output list hooks that wait for approval; SHA-256 pinned in `~/.local/state/rex/clutch/shell-trust.json`, automatically paused if an update modifies the hook), or opt in/out declaratively in your plugin spec (`shell = true`, `shell = false`, or `shell = { zsh = true, fish = true, bash = false }`).
 
@@ -361,6 +370,7 @@ Approving, revoking, and regenerating the loaders hold the same lock as install 
 | `~/.local/share/rex/clutch/shell/` | Generated shell hook loaders, and snapshots of approved hooks under `hooks/` |
 | `~/.config/rex/clutch-lock.json` | Lockfile |
 | `~/.local/state/rex/clutch/` | Shell hook approvals and other state |
+| `~/.local/state/rex/clutch/shell-reviewed/` | One file per plugin: the SHA-256 of each of its shell hooks as **Review Hooks** last showed it, which an approval is held to |
 | `~/.local/state/rex/clutch/builds.json` | Which commit each plugin's `build` last ran for, and whether it worked |
 | `~/.local/state/rex/clutch/jobs/` | One directory per run under `runs/` (the newest 20 finished runs, plus any run whose process is still going) with its status, log, and process id, and `last.json` naming the latest run |
 

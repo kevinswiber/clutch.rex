@@ -360,7 +360,7 @@ end
 
 --- Open the report viewer (`clutch.report`) for report `name` in the floating pane. The viewer
 --- asks this server's actions for the report, so nothing is computed here.
----@param name string `status`, `health`, `verify`, `profile`, `log`, or `clean`
+---@param name string `status`, `health`, `verify`, `profile`, `log`, `clean`, or `shell`
 ---@param args? {plugin?: string, limit?: number}
 ---@param ctx? RexContext the context of the action that opens it (see `open_pane`)
 ---@return boolean opened
@@ -507,7 +507,7 @@ function M.show_job(ctx)
     items[#items + 1] = { id = "item:" .. i, title = line.title, subtitle = line.subtitle, icon = line.icon }
   end
   if pick("Plugins: Last Background Run", items) == "shell" then
-    M.show_shell()
+    M.show_shell(ctx)
   end
 end
 
@@ -552,13 +552,49 @@ function M.show_plugins(ctx)
   end
 end
 
-function M.show_shell()
+--- The line each shell's startup file needs, as picker rows: what the Shell Hooks overview
+--- shows when the pane can't open.
+function M.show_shell_snippets()
+  local st = Manage.shell_status()
+  M.show_report("Shell Hook Loader Snippets", {
+    { title = "zsh (~/.zshrc)", subtitle = st.snippets.zsh, icon = "terminal" },
+    { title = "bash (~/.bashrc)", subtitle = st.snippets.bash, icon = "terminal" },
+    { title = "fish (config.fish)", subtitle = st.snippets.fish, icon = "terminal" },
+  }, false)
+end
+
+--- One plugin's hook files, as picker rows (state, path, the start of its SHA-256): what
+--- Review Hooks shows when the pane can't open. Their text isn't shown here.
+---@param name string
+function M.show_shell_files(name)
+  local lines = {}
+  for _, p in ipairs(Manage.shell_status({ plugins = name }).plugins or {}) do
+    for _, sh in ipairs({ "zsh", "bash", "fish" }) do
+      for _, h in ipairs(p.shells[sh] or {}) do
+        lines[#lines + 1] = {
+          title = "[" .. sh .. "] " .. h.rel .. " — " .. h.state,
+          subtitle = h.path .. (h.sha256 and (" · sha256:" .. h.sha256:sub(1, 12)) or ""),
+          icon = "document",
+        }
+      end
+    end
+  end
+  if #lines == 0 then
+    lines[1] = { title = name .. " has no shell hooks", icon = "document" }
+  end
+  M.show_report("Shell Hooks: " .. name, lines, false)
+end
+
+--- Choose what to do about shell hooks: read the overview, or pick a plugin and review,
+--- approve, or revoke its hooks. What there is to read opens in the pane (`M.report`).
+---@param ctx? RexContext the context of the action showing this (see `open_pane`)
+function M.show_shell(ctx)
   local st = Manage.shell_status()
   local items = {
     {
-      id = "snippets",
-      title = "Setup Snippets (zsh / bash / fish)",
-      subtitle = "One line to add once to your shell rc file",
+      id = "overview",
+      title = "Overview and Setup",
+      subtitle = "Every hook's state, and the line to add to your shell's startup file",
       icon = "terminal",
     },
   }
@@ -572,74 +608,64 @@ function M.show_shell()
         summary_parts[#summary_parts + 1] = sh .. ":" .. hooks[1].state
       end
     end
-    local icon = (#(p.changed or {}) > 0 or #(p.pending or {}) > 0) and "exclamationmark.triangle" or "checkmark.circle"
     items[#items + 1] = {
       id = "plugin:" .. p.name,
       title = p.name,
       subtitle = table.concat(summary_parts, " · "),
-      icon = icon,
+      icon = "package",
+      detail = (#(p.changed or {}) > 0 or #(p.pending or {}) > 0) and "needs approval" or nil,
     }
   end
   if #(st.plugins or {}) == 0 then
     items[#items + 1] = {
       id = "none",
       title = "No installed plugins ship shell hooks",
-      icon = "info.circle",
+      icon = "document",
     }
   end
 
   local choice = pick("Plugins: Shell Hooks", items, "Manage plugin shell hooks")
-  if choice == "snippets" then
-    M.show_report("Shell Hook Loader Snippets", {
-      { title = "zsh (~/.zshrc)", subtitle = st.snippets.zsh, icon = "terminal" },
-      { title = "bash (~/.bashrc)", subtitle = st.snippets.bash, icon = "terminal" },
-      { title = "fish (config.fish)", subtitle = st.snippets.fish, icon = "terminal" },
-    }, false)
+  if choice == "overview" then
+    M.report("shell", nil, ctx)
   elseif choice and choice:sub(1, 7) == "plugin:" then
     local name = choice:sub(8)
-    local p = by_name[name]
-    if p then
-      local detail_items = {
+    if by_name[name] then
+      local act = pick("Shell Hooks: " .. name, {
+        {
+          id = "review",
+          title = "Review Hooks",
+          subtitle = "Read what each hook runs before you approve it",
+          icon = "document",
+        },
         {
           id = "approve",
-          title = "Approve & Enable All Hooks",
-          subtitle = "SHA-256 pin and regenerate init.*",
-          icon = "checkmark.shield",
+          title = "Approve All Hooks",
+          subtitle = "Your shells load them from now on, as they are now (pinned by SHA-256)",
         },
         {
           id = "revoke",
           title = "Revoke Approval",
-          subtitle = "Remove from shell-trust.json and init.*",
-          icon = "xmark.circle",
+          subtitle = "New shells stop loading them",
         },
-      }
-      for _, sh in ipairs({ "zsh", "bash", "fish" }) do
-        for _, h in ipairs(p.shells[sh] or {}) do
-          detail_items[#detail_items + 1] = {
-            id = "file:" .. sh .. ":" .. h.rel,
-            title = "[" .. sh .. "] " .. h.rel .. " — " .. h.state,
-            subtitle = h.path .. (h.sha256 and (" · sha256:" .. h.sha256:sub(1, 12)) or ""),
-            icon = "doc.text",
-          }
-        end
-      end
-      local act = pick("Shell Hooks: " .. name, detail_items)
-      if act == "approve" then
+      })
+      if act == "review" then
+        M.report("shell", { plugin = name }, ctx)
+      elseif act == "approve" then
         local ok, err = Manage.shell_approve(name)
         M.show_report("Shell Hooks: " .. name, {
           {
-            title = ok and "Approved shell hooks" or "Failed to approve",
+            title = ok and "Approved shell hooks" or "Not approved",
             subtitle = ok and ("Updated " .. st.loader_dir .. "/init.*") or err,
-            icon = ok and "checkmark.circle" or "exclamationmark.triangle",
+            icon = "document",
           },
         }, false)
       elseif act == "revoke" then
         local ok, err = Manage.shell_revoke(name)
         M.show_report("Shell Hooks: " .. name, {
           {
-            title = ok and "Revoked shell hook approval" or "Failed to revoke",
+            title = ok and "Revoked shell hook approval" or "Not revoked",
             subtitle = ok and ("Updated " .. st.loader_dir .. "/init.*") or err,
-            icon = ok and "checkmark.circle" or "exclamationmark.triangle",
+            icon = "document",
           },
         }, false)
       end
@@ -753,7 +779,7 @@ end
 
 --- Show a read-only report: in the floating pane (`M.open_report`), where it can be read in
 --- full, scrolled, and copied; in a picker when the pane can't open.
----@param name "status"|"health"|"verify"|"profile"|"log"|"clean"
+---@param name "status"|"health"|"verify"|"profile"|"log"|"clean"|"shell"
 ---@param args? {plugin?: string, limit?: number}
 ---@param ctx? RexContext the context of the action showing this (see `open_pane`)
 function M.report(name, args, ctx)
@@ -777,6 +803,12 @@ function M.report(name, args, ctx)
     M.show_log(args.plugin, args.limit)
   elseif name == "clean" then
     M.show_clean_result(Manage.clean({ dry_run = true }))
+  elseif name == "shell" then
+    if args.plugin then
+      M.show_shell_files(args.plugin)
+    else
+      M.show_shell_snippets()
+    end
   end
 end
 
@@ -888,7 +920,7 @@ function M.show_home(ctx)
   elseif choice == "verify" then
     M.report("verify", nil, ctx)
   elseif choice == "shell" then
-    M.show_shell()
+    M.show_shell(ctx)
   elseif choice == "profile" then
     M.report("profile", nil, ctx)
   elseif choice == "reload" then
