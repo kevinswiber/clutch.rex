@@ -1,7 +1,8 @@
 -- The report viewer: `rex do <clutch.rex>/bin/clutch.lua cmd=report report=NAME [plugin=NAME]`.
 --
 -- Shows one read-only report: status (every plugin, or one in detail), health, verify, profile,
--- log, or clean (what Clean Unused would remove). The report itself is made by the Rex server, where the loaded plugins, their load
+-- log, clean (what Clean Unused would remove), or shell (every shell hook's state, or one
+-- plugin's hooks to read before approving them). The report itself is made by the Rex server, where the loaded plugins, their load
 -- errors, and their timings are: the viewer asks the report's action for it (`rex.invoke`,
 -- which a script may use for the config's actions) and turns the answer into lines. So it needs
 -- a server whose config set clutch.rex up with its actions on, and it never changes anything.
@@ -609,6 +610,222 @@ local function status(res, args)
   return status_table(res)
 end
 
+--- A shell hook's state: how it ranks (what needs you first), its color, and what it means for
+--- your shells.
+local HOOK_STATES = {
+  error = { 1, "red", "its SHA-256 couldn't be computed, so whether it changed is unknown" },
+  changed = { 2, "yellow", "it differs from what you approved: your shells don't load it until you approve it again" },
+  pending = { 3, "yellow", "not approved yet: your shells don't load it" },
+  approved = { 4, "green", "your shells load a copy of what you approved" },
+  enabled = { 5, "green", "`shell` in your config turns it on: loaded as it is, without approval" },
+  disabled = { 6, "dim", "`shell` in your config turns it off: never loaded" },
+}
+
+---@param state any
+---@return {[1]: integer, [2]: string, [3]: string}
+local function hook_state(state)
+  return HOOK_STATES[state] or { 7, "plain", "" }
+end
+
+--- Where each shell reads its startup commands from.
+local STARTUP_FILES = { zsh = "~/.zshrc", bash = "~/.bashrc", fish = "~/.config/fish/config.fish" }
+
+--- The label of a hook in state `state`.
+---@param state any
+---@return string
+local function hook_label(state)
+  return state == "error" and "ERROR" or one_line(state)
+end
+
+--- Shell Hooks: every plugin's hooks and whether your shells load them, what each state there
+--- means, and the line that makes a shell load the approved ones.
+---@param res table `Manage.shell_status()`
+---@return table view a `ClutchPaneView` without its title
+local function shell_overview(res)
+  local hooks, width = {}, 0
+  for _, p in ipairs(list(res.plugins)) do
+    local name = Pane.clean(one_line(p.name))
+    for _, sh in ipairs({ "zsh", "bash", "fish" }) do
+      for _, h in ipairs(list(type(p.shells) == "table" and p.shells[sh] or nil)) do
+        hooks[#hooks + 1] =
+          { at = #hooks + 1, name = name, shell = sh, rel = one_line(h.rel), state = h.state, error = h.error }
+        width = math.max(width, Pane.width(name))
+      end
+    end
+  end
+  width = math.min(width, NAME_COLUMNS)
+  local indent = 13 + width + 2
+  table.sort(hooks, function(a, b)
+    local ra, rb = hook_state(a.state)[1], hook_state(b.state)[1]
+    if ra ~= rb then
+      return ra < rb
+    end
+    return a.at < b.at
+  end)
+
+  local items, seen, order = {}, {}, {}
+  local waiting, errors = 0, 0
+  for _, h in ipairs(hooks) do
+    local text = pad(h.name, width) .. "  " .. ("%-4s  %s"):format(h.shell, h.rel)
+    items[#items + 1] = { text = row(hook_label(h.state), text), label = hook_state(h.state)[2], indent = indent }
+    if h.error then
+      items[#items + 1] = { text = string.rep(" ", 13) .. one_line(h.error), indent = 13 }
+    end
+    waiting = waiting + ((h.state == "pending" or h.state == "changed") and 1 or 0)
+    errors = errors + (h.state == "error" and 1 or 0)
+    if not seen[h.state] and HOOK_STATES[h.state] then
+      seen[h.state] = true
+      order[#order + 1] = h.state
+    end
+  end
+  if #hooks == 0 then
+    items[#items + 1] = { text = "  No installed plugin has shell hooks", style = "dim" }
+  else
+    -- What the states in the table mean.
+    items[#items + 1] = ""
+    for _, state in ipairs(order) do
+      items[#items + 1] = { text = row(hook_label(state), HOOK_STATES[state][3]), label = "dim", style = "dim" }
+    end
+  end
+
+  -- The line to copy sits on a row of its own, so that it is one row in most panes.
+  local snippets = type(res.snippets) == "table" and res.snippets or {}
+  local lines = {}
+  for _, sh in ipairs({ "zsh", "bash", "fish" }) do
+    if type(snippets[sh]) == "string" then
+      lines[#lines + 1] = { text = "  " .. sh .. " (" .. STARTUP_FILES[sh] .. ")", style = "dim" }
+      lines[#lines + 1] = { text = "    " .. one_line(snippets[sh]), indent = 4 }
+    end
+  end
+  if #lines > 0 then
+    items[#items + 1] = ""
+    items[#items + 1] = { text = "  A shell loads its hooks once its startup file has this line:", style = "bold" }
+    for _, line in ipairs(lines) do
+      items[#items + 1] = line
+    end
+  end
+
+  local view = { items = items }
+  if errors > 0 then
+    view.mark, view.headline = "fail", count(errors, "hook") .. " couldn't be checked"
+  elseif waiting > 0 then
+    view.mark = "warn"
+    view.headline = count(waiting, "hook waits", "hooks wait")
+      .. " for approval: choose its plugin in Plugins: Shell Hooks to read and approve it"
+  elseif #hooks > 0 then
+    view.mark, view.headline = "ok", count(#hooks, "hook") .. ", none waiting for approval"
+  end
+  return view
+end
+
+--- Shell Hooks of one plugin: each hook with its state, where it is, its SHA-256, and its text
+--- with line numbers, to read before approving it.
+---@param res table `Manage.shell_review(name)`
+---@param name string
+---@return table view a `ClutchPaneView` without its title
+local function shell_review(res, name)
+  local items = {}
+  ---@param text string
+  ---@param style? string
+  local function under(text, style)
+    items[#items + 1] = { text = string.rep(" ", 13) .. text, style = style, indent = 13 }
+  end
+  local waiting, errors = 0, 0
+  for i, h in ipairs(list(res.hooks)) do
+    if i > 1 then
+      items[#items + 1] = ""
+    end
+    local state = hook_state(h.state)
+    items[#items + 1] = {
+      text = row(hook_label(h.state), ("%-4s  %s"):format(one_line(h.shell), one_line(h.rel))),
+      label = state[2],
+    }
+    if state[3] ~= "" then
+      under(state[3], "dim")
+    end
+    items[#items + 1] = { text = row("file", one_line(h.path)), label = "dim" }
+    if h.sha256 then
+      items[#items + 1] = { text = row("sha256", one_line(h.sha256)), label = "dim" }
+    end
+    waiting = waiting + ((h.state == "pending" or h.state == "changed") and 1 or 0)
+    if h.error or h.unreadable then
+      errors = errors + 1
+      items[#items + 1] = {
+        text = row("ERROR", one_line(h.error or ("could not read it: " .. tostring(h.unreadable)))),
+        label = "red",
+      }
+    end
+    if type(h.hidden) == "number" and h.hidden > 0 then
+      items[#items + 1] = {
+        text = row(
+          "warning",
+          count(h.hidden, "character that doesn't show is", "characters that don't show are")
+            .. " written out here, as \\x1b or \\u{202e}"
+        ),
+        label = "yellow",
+      }
+    end
+    local lines = list(h.lines)
+    for n, line in ipairs(lines) do
+      items[#items + 1] = { text = ("  %10d %s"):format(n, tostring(line)), label = "dim" }
+    end
+    if not h.unreadable and #lines == 0 then
+      under("(empty)", "dim")
+    end
+    if type(h.more) == "number" and h.more > 0 then
+      items[#items + 1] = {
+        text = row("warning", count(h.more, "more line") .. " not shown: read the rest in the file"),
+        label = "yellow",
+      }
+    end
+  end
+
+  if #list(res.hooks) == 0 then
+    items[#items + 1] = { text = "  " .. one_line(name) .. " has no shell hooks, or isn't installed", style = "dim" }
+  end
+  -- An approval is held to what this view showed. When that couldn't be written down, say so.
+  if res.unrecorded then
+    items[#items + 1] = ""
+    items[#items + 1] = {
+      text = row(
+        "ERROR",
+        "what you read here couldn't be recorded ("
+          .. one_line(res.unrecorded)
+          .. "), so these hooks can't be approved until it can"
+      ),
+      label = "red",
+    }
+  end
+
+  local view = { items = items }
+  if errors > 0 then
+    view.mark = "fail"
+    view.headline = count(errors, "hook") .. " couldn't be read or checked: open this again, then approve"
+  elseif res.unrecorded then
+    view.mark, view.headline = "fail", "Couldn't record what you read: open this again, then approve"
+  elseif waiting > 0 then
+    view.mark = "warn"
+    view.headline = count(waiting, "hook waits", "hooks wait")
+      .. " for approval: Plugins: Shell Hooks > "
+      .. one_line(name)
+      .. " > Approve"
+  elseif #list(res.hooks) > 0 then
+    view.mark, view.headline = "ok", "Nothing waits for approval"
+  end
+  return view
+end
+
+--- Shell Hooks: every hook's state, or one plugin's hooks to read.
+---@param res table
+---@param args table
+---@return table view a `ClutchPaneView` without its title
+local function shell(res, args)
+  if args.plugin then
+    return shell_review(res, args.plugin)
+  end
+  return shell_overview(res)
+end
+
 ---@param name string
 ---@return fun(args: table): string
 local function titled(name)
@@ -668,6 +885,16 @@ M.REPORTS = {
     end,
     view = log,
   },
+  shell = {
+    title = titled("Shell Hooks"),
+    action = "clutch_shell",
+    working = "Reading shell hooks",
+    args = function(args)
+      -- One plugin: its hooks with their text. All of them: only their states.
+      return args.plugin and { action = "review", plugin = args.plugin } or {}
+    end,
+    view = shell,
+  },
   clean = {
     title = titled("Clean Unused (dry run)"),
     action = "clutch_clean",
@@ -680,7 +907,7 @@ M.REPORTS = {
 }
 
 --- The reports' names, in the order the usage text lists them.
-M.NAMES = { "status", "health", "verify", "profile", "log", "clean" }
+M.NAMES = { "status", "health", "verify", "profile", "log", "clean", "shell" }
 
 --- Ask the server to run one of the config's actions.
 ---@param name string

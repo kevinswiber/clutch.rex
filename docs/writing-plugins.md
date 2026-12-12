@@ -112,6 +112,8 @@ return {
 
 ## Shell Hooks
 
+Users can read your hooks before they approve them (**Plugins: Shell Hooks > your plugin > Review Hooks**), with every character that doesn't show written out (`\x1b`, `\u{200b}`) and counted as a warning. Keep hooks short and plain: printable text and tabs, no raw control characters (write an escape the way your shell spells it, such as `$'\e'` or `\033`), and at most 400 lines, since the view stops there.
+
 Hooks under `shell/zsh/*.zsh`, `shell/bash/*.bash`, and `shell/fish/(conf.d/)?*.fish` (or the paths your `clutch.lua` names in `shell`) run only after the user approves them. An approved hook is sourced from a copy that clutch.rex keeps under its own data directory (`shell/hooks/<sha256>.<shell>`), not from your repository, so inside the hook `$0`, `${BASH_SOURCE[0]}`, and `status filename` name that copy. Don't locate sibling files relative to the hook; anything else it sources hasn't been approved by the user anyway. Hook paths may not contain control characters.
 
 ## Build Hooks

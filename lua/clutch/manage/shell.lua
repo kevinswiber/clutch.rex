@@ -20,6 +20,52 @@ function M.trust_path()
   return Util.join(Config.options.state_dir, "shell-trust.json")
 end
 
+--- Where `M.review` keeps what it needs: one record per plugin, and the copies it hashes.
+---@return string
+function M.reviewed_dir()
+  return Util.join(Config.options.state_dir, "shell-reviewed")
+end
+
+--- Where `M.review` records what it showed of `plugin_name`'s hooks. Plugin names are validated
+--- (`Spec.validate_name`) and never start with `.`, so a record can't leave the directory or be
+--- taken for one of its `.tmp-*` directories.
+---@param plugin_name string
+---@return string
+function M.reviewed_path(plugin_name)
+  return Util.join(M.reviewed_dir(), plugin_name .. ".json")
+end
+
+--- Characters that mean nothing special to zsh, bash, or fish, bare or inside double quotes.
+local PLAIN_PATH = "^[%w%._%-/+:@,=]+$"
+
+--- The line that makes `sh` load its hooks, for its startup file: it sources the loader where
+--- this configuration writes it (`M.loader_path`), so it is right for any `root`. A loader
+--- under the home directory is written with `$HOME`, so the line works on another machine with
+--- the same layout; any other path is written out, quoted for `sh` when it needs it.
+---@param sh "zsh"|"bash"|"fish"
+---@return string
+function M.snippet(sh)
+  local path = Util.norm(M.loader_path(sh))
+  local home = Util.norm(Platform.home())
+  if home ~= "" and home ~= "/" and path:sub(1, #home + 1) == home .. "/" then
+    local rest = path:sub(#home + 1)
+    if rest:find(PLAIN_PATH) then
+      return 'source "$HOME' .. rest .. '"'
+    end
+  end
+  if path:find(PLAIN_PATH) then
+    return "source " .. path
+  end
+  if sh == "fish" then
+    -- In fish's single quotes a backslash escapes a quote (and itself, but a normalized path
+    -- has none).
+    return "source '" .. path:gsub("'", "\\'") .. "'"
+  end
+  -- In a POSIX shell's single quotes nothing is special: a quote ends them, `\'` is one, and
+  -- they start again.
+  return "source '" .. path:gsub("'", "'\\''") .. "'"
+end
+
 ---@param shell_name "zsh"|"bash"|"fish"
 ---@return string
 function M.loader_path(shell_name)
@@ -180,6 +226,26 @@ local function spec_shell_pref(plugin, sh)
   return nil
 end
 
+--- A hook's state: what `shell` in the spec says (`pref`), else how the approved digest
+--- (`stored`) compares with the hook's (`digest`). Only two digests that were both computed and
+--- differ show drift; a hook that couldn't be hashed is an I/O error, not a changed hook.
+---@param pref boolean?
+---@param stored any
+---@param digest string?
+---@return "disabled"|"enabled"|"pending"|"error"|"approved"|"changed"
+local function hook_state(pref, stored, digest)
+  if pref == false then
+    return "disabled"
+  elseif pref == true then
+    return "enabled"
+  elseif not stored then
+    return "pending"
+  elseif not digest then
+    return "error"
+  end
+  return stored == digest and "approved" or "changed"
+end
+
 --- Compute shell hook status across all configured plugins.
 ---@param opts? ClutchPluginSelection
 ---@return table
@@ -227,28 +293,15 @@ function M.status(opts)
 
             for _, h in ipairs(hooks) do
               local digest = M.sha256(h.path)
-              local state, herr
-              if pref == false then
-                state = "disabled"
-              elseif pref == true then
-                state = "enabled"
-              else
-                local stored = trusted_sh[h.rel]
-                if not stored then
-                  state = "pending"
-                  plugin_pending[#plugin_pending + 1] = sh
-                elseif not digest then
-                  -- Only two digests that were both computed and differ show drift; a hook
-                  -- we couldn't hash is an I/O error, not a changed hook.
-                  state = "error"
-                  herr = "could not compute the SHA-256 of " .. h.path
-                  errors[#errors + 1] = { name = name, shell = sh, rel = h.rel, error = herr }
-                elseif stored == digest then
-                  state = "approved"
-                else
-                  state = "changed"
-                  plugin_changed[#plugin_changed + 1] = sh
-                end
+              local state = hook_state(pref, trusted_sh[h.rel], digest)
+              local herr
+              if state == "pending" then
+                plugin_pending[#plugin_pending + 1] = sh
+              elseif state == "error" then
+                herr = "could not compute the SHA-256 of " .. h.path
+                errors[#errors + 1] = { name = name, shell = sh, rel = h.rel, error = herr }
+              elseif state == "changed" then
+                plugin_changed[#plugin_changed + 1] = sh
               end
               hook_entries[#hook_entries + 1] = {
                 rel = h.rel,
@@ -288,9 +341,9 @@ function M.status(opts)
       fish = M.loader_path("fish"),
     },
     snippets = {
-      zsh = 'source "${XDG_DATA_HOME:-$HOME/.local/share}/rex/clutch/shell/init.zsh"',
-      bash = 'source "${XDG_DATA_HOME:-$HOME/.local/share}/rex/clutch/shell/init.bash"',
-      fish = 'source "$HOME/.local/share/rex/clutch/shell/init.fish"',
+      zsh = M.snippet("zsh"),
+      bash = M.snippet("bash"),
+      fish = M.snippet("fish"),
     },
     plugins = plugins,
     pending = pending,
@@ -298,6 +351,210 @@ function M.status(opts)
     -- Approved hooks whose digest couldn't be computed: their state is unknown.
     errors = errors,
   }
+end
+
+--- The most lines of one hook `M.review` returns.
+M.REVIEW_LINES = 400
+
+--- Plugins whose last review in this Lua state couldn't be recorded, and why. An approval of
+--- such a plugin is refused: what was last shown is not what the record on disk says, if there
+--- is one, and a copy kept here is no substitute for it (another Lua state may have recorded a
+--- later review since). The next review that is recorded clears it.
+---@type table<string, string>
+local unrecorded = {}
+
+--- What `M.review` last showed of `plugin_name`'s hooks: `shell:rel` to the SHA-256 of the text
+--- shown, or `""` for a hook whose text or digest it couldn't get (no text has that digest). An
+--- empty table is a review that found no hooks.
+---
+--- Nothing when the plugin's hooks were never reviewed. Nothing and why when they were and the
+--- record can't be relied on: the last review here couldn't be recorded, or the record is there
+--- and can't be read or isn't one. That is not the same: `approve_unlocked` approves in the
+--- first case and refuses in the second.
+---@param plugin_name string
+---@return table<string, string>? hooks
+---@return string? err
+local function load_reviewed(plugin_name)
+  if unrecorded[plugin_name] then
+    return nil, "the last time they were read it couldn't be recorded: " .. unrecorded[plugin_name]
+  end
+  local path = M.reviewed_path(plugin_name)
+  local content, err, missing = Fs.read_all(path)
+  if not content then
+    if missing then
+      return nil, nil
+    end
+    return nil, tostring(err)
+  end
+  local decoded = Util.json_decode(content)
+  if type(decoded) ~= "table" or decoded.version ~= 1 or type(decoded.hooks) ~= "table" then
+    return nil, path .. " is not a record of reviewed hooks"
+  end
+  local hooks = {}
+  for key, digest in pairs(decoded.hooks) do
+    if type(key) ~= "string" or type(digest) ~= "string" then
+      return nil, path .. " is not a record of reviewed hooks"
+    end
+    hooks[key] = digest
+  end
+  return hooks, nil
+end
+
+--- Record what a review showed of `plugin_name`'s hooks, in place of what an earlier one did.
+--- One file per plugin, replaced whole (written beside it, then renamed): reviews of different
+--- plugins never touch each other's record, and of two reviews of one plugin the later record
+--- stands, complete. A review that found no hooks is recorded too, as an empty set: only a
+--- plugin that was never reviewed has no record. When the record can't be saved, approvals of
+--- the plugin are refused here until one is (`unrecorded`).
+---@param plugin_name string
+---@param hooks table<string, string>
+---@return boolean ok
+---@return string? err
+local function save_reviewed(plugin_name, hooks)
+  local encoded, err = Util.json_encode({ version = 1, hooks = hooks }, { indent = true })
+  local ok = false
+  if encoded then
+    ok, err = Fs.write_file(M.reviewed_path(plugin_name), encoded .. "\n")
+  end
+  unrecorded[plugin_name] = not ok and tostring(err or "could not encode it") or nil
+  return ok, unrecorded[plugin_name]
+end
+
+--- A private directory for the copies a review hashes, made with `mkdir` (which fails if
+--- anything is there). Directories a review that died left behind are removed first: a name
+--- carries the time it was made.
+---@return string? dir
+---@return string? err
+local function reserve_scratch()
+  local dir = M.reviewed_dir()
+  local made, merr = Fs.mkdir_p(dir)
+  if not made then
+    return nil, tostring(merr)
+  end
+  local now = os.time()
+  for _, entry in ipairs(Fs.list_dir(dir)) do
+    local at = entry.type == "directory" and tonumber(entry.name:match("^%.tmp%-(%d+)%-%d+$"))
+    if at and now - at > 3600 then
+      Fs.rm_rf(entry.path)
+    end
+  end
+  local err
+  for _ = 1, 5 do
+    local candidate = Util.join(dir, (".tmp-%d-%d"):format(now, math.random(100000, 999999)))
+    local ok
+    ok, err = Fs.mkdir(candidate)
+    if ok then
+      return candidate, nil
+    end
+  end
+  return nil, ("could not reserve a directory in %s: %s"):format(dir, tostring(err))
+end
+
+--- The SHA-256 of `content` itself: of a private copy (`copy`) that holds exactly these bytes.
+--- Hashing the file they were read from would give the digest of whatever is there by then.
+---@param content string
+---@param copy string
+---@return string? digest
+---@return string? err
+local function digest_of(content, copy)
+  local f, oerr = io.open(copy, "wb")
+  if not f then
+    return nil, tostring(oerr)
+  end
+  local wrote, werr = f:write(content)
+  local closed, cerr = f:close()
+  if not wrote or not closed then
+    return nil, tostring(werr or cerr)
+  end
+  if Fs.read_all(copy) ~= content then
+    return nil, "the copy to hash doesn't hold what was read"
+  end
+  local digest = M.sha256(copy)
+  if not digest then
+    return nil, "no SHA-256 from shasum or sha256sum"
+  end
+  return digest, nil
+end
+
+--- A plugin's shell hooks to read before approving them: each hook's state and its text. The
+--- text is made safe to print and nothing in it is left unseen (`Pane.reveal`): `hidden` counts
+--- what had to be written out. `more` is how many lines past `M.REVIEW_LINES` are left out.
+---
+--- An approval pins a SHA-256, so each hook is read once, and both its text and its `sha256`
+--- come from those bytes (`digest_of`): the digest is never of anything but what is shown. The
+--- state is worked out from that digest too. A hook that can't be read has `unreadable`; one
+--- whose digest can't be computed has `error`, and its text all the same.
+---
+--- What was shown is recorded (`save_reviewed`), and an approval is held to it: see
+--- `approve_unlocked`. So this is the one report that writes something. `unrecorded` says why
+--- when the record couldn't be saved; approvals of the plugin are then refused until a review
+--- is recorded. A plugin that isn't configured, installed, or enabled (`cond`) has no hooks to
+--- review and gets no record.
+---@param plugin_name string
+---@return {name: string, loader_dir: string, hooks: table[], unrecorded?: string}
+function M.review(plugin_name)
+  local Pane = require("clutch.pane")
+  local review = { name = plugin_name, loader_dir = M.loader_dir(), hooks = {} }
+  local plugin = Config.plugins[plugin_name]
+  if not plugin or not plugin._.installed or plugin._.cond == false then
+    return review
+  end
+  local discovered = M.discover(plugin)
+  local trust = M.load_trust()
+  local shown = {}
+  local scratch, scratch_err
+  for _, sh in ipairs(M.SHELLS) do
+    local pref = spec_shell_pref(plugin, sh)
+    local stored = trust[plugin_name] and trust[plugin_name][sh] or {}
+    for _, h in ipairs(discovered[sh] or {}) do
+      local hook = { shell = sh, rel = h.rel, path = h.path }
+      local text, err = Fs.read_all(h.path)
+      if not text then
+        hook.unreadable = tostring(err or "could not read it")
+      else
+        if not scratch and not scratch_err then
+          scratch, scratch_err = reserve_scratch()
+        end
+        local derr = scratch_err
+        if scratch then
+          hook.sha256, derr = digest_of(text, Util.join(scratch, tostring(#review.hooks + 1)))
+        end
+        if not hook.sha256 then
+          hook.error = ("could not compute the SHA-256 of this text (%s), so an approval can't be held to it"):format(
+            tostring(derr)
+          )
+        end
+        local lines, hidden, count = {}, 0, 0
+        -- A last line without a newline is a line; the end of a file that ends in one is not.
+        if text ~= "" and text:sub(-1) ~= "\n" then
+          text = text .. "\n"
+        end
+        for line in text:gmatch("([^\n]*)\n") do
+          count = count + 1
+          if count <= M.REVIEW_LINES then
+            local visible, written = Pane.reveal(line)
+            lines[count] = visible
+            hidden = hidden + written
+          end
+        end
+        hook.lines = lines
+        hook.hidden = hidden
+        hook.more = math.max(0, count - M.REVIEW_LINES)
+      end
+      hook.state = hook_state(pref, stored[h.rel], hook.sha256)
+      shown[sh .. ":" .. h.rel] = hook.sha256 or ""
+      review.hooks[#review.hooks + 1] = hook
+    end
+  end
+  if scratch then
+    Fs.rm_rf(scratch)
+  end
+  -- Also when there are no hooks: a hook that turns up later is then new since this review.
+  local ok, err = save_reviewed(plugin_name, shown)
+  if not ok then
+    review.unrecorded = err
+  end
+  return review
 end
 
 --- Query whether a plugin's shell hooks are currently active (`enabled` or `approved`).
@@ -638,6 +895,17 @@ local function approve_unlocked(plugin_name, shell_name)
   local discovered = M.discover(plugin)
   local trust = M.load_trust()
   trust[plugin_name] = trust[plugin_name] or {}
+  -- An approval is held to the last review of this plugin's hooks, if there was one: it covers
+  -- the hooks that review showed, as it showed them. Hooks of a plugin that was never reviewed
+  -- are approved as they are.
+  local read, read_err = load_reviewed(plugin_name)
+  if read_err then
+    return false,
+      ("Can't tell what you read of %s's hooks (%s): read them again in Review Hooks, then approve them"):format(
+        plugin_name,
+        read_err
+      )
+  end
 
   local shells = shell_name and { shell_name } or M.SHELLS
   local count = 0
@@ -649,6 +917,21 @@ local function approve_unlocked(plugin_name, shell_name)
         local digest = M.sha256(h.path)
         if not digest then
           return false, "Could not compute SHA-256 for " .. h.path
+        end
+        local seen = read and (read[sh .. ":" .. h.rel] or false)
+        if seen == false then
+          return false,
+            ("New since you read %s's hooks (%s): read them again in Review Hooks, then approve them"):format(
+              plugin_name,
+              h.rel
+            )
+        elseif seen == "" then
+          return false,
+            ("Not read (%s): Review Hooks couldn't read it or compute its SHA-256. Read it again there, then approve it"):format(
+              h.rel
+            )
+        elseif seen and seen ~= digest then
+          return false, ("Changed since you read it (%s): read it again in Review Hooks, then approve it"):format(h.rel)
         end
         trust[plugin_name][sh][h.rel] = digest
         count = count + 1

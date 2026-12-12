@@ -78,17 +78,33 @@ local LABELS = {
   OK = GREEN,
 }
 
---- `line` with nothing in it that could drive a terminal: no control characters (C0 and DEL;
---- tabs stay), no C1 controls (U+0080 to U+009F, which some terminals take as the start of an
---- escape sequence, as they take the bare bytes 0x80 to 0x9F), and no byte that isn't part of a
---- well-formed UTF-8 character. What is left is printable text.
+--- Whether the character with code point `cp` formats text without showing: zero width, a
+--- direction override, a line separator, a tag. A reader can't see these, and in code they can
+--- change what it means or the order it appears in.
+---@param cp integer
+---@return boolean
+local function formats(cp)
+  return cp == 0xAD
+    or cp == 0x61C
+    or cp == 0x180E
+    or (cp >= 0x200B and cp <= 0x200F)
+    or (cp >= 0x2028 and cp <= 0x202E)
+    or (cp >= 0x2060 and cp <= 0x206F)
+    or cp == 0xFEFF
+    or (cp >= 0xE0000 and cp <= 0xE007F)
+end
+
+--- `line` with `hidden(bytes, code)` in place of everything that doesn't show as text: a control
+--- character (C0 and DEL; tabs stay), a byte that isn't part of a well-formed UTF-8 character
+--- (for these `bytes` is the one byte and `code` nil), a C1 control (U+0080 to U+009F, which
+--- some terminals take as the start of an escape sequence, as they take the bare bytes 0x80 to
+--- 0x9F), and with `invisible` a character that formats text without showing (for these `bytes`
+--- is the character and `code` its code point).
 ---@param line string
+---@param hidden fun(bytes: string, code: integer?): string
+---@param invisible? boolean
 ---@return string
-function M.clean(line)
-  if not line:find("[^\32-\126]") then
-    -- Printable ASCII only: nothing to drop.
-    return line
-  end
+local function scan(line, hidden, invisible)
   local out = {}
   local i, n = 1, #line
   while i <= n do
@@ -96,12 +112,15 @@ function M.clean(line)
     if b < 128 then
       if b == 9 or (b >= 32 and b ~= 127) then
         out[#out + 1] = string.char(b)
+      else
+        out[#out + 1] = hidden(string.char(b), nil)
       end
       i = i + 1
     else
       -- How long the character is by its first byte; 0 for a byte that can't start one.
       local len = (b >= 194 and b < 224 and 2) or (b >= 224 and b < 240 and 3) or (b >= 240 and b < 245 and 4) or 0
       local ok = len > 0 and i + len - 1 <= n
+      local code = len == 2 and (b - 192) or len == 3 and (b - 224) or (b - 240)
       if ok then
         for j = i + 1, i + len - 1 do
           local c = line:byte(j)
@@ -109,33 +128,84 @@ function M.clean(line)
             ok = false
             break
           end
+          code = code * 64 + (c - 128)
         end
       end
       if ok then
-        -- Not an overlong form, a surrogate, or past U+10FFFF; and not a C1 control.
+        -- Not an overlong form, a surrogate, or past U+10FFFF.
         local b2 = line:byte(i + 1)
-        if
-          (b == 224 and b2 < 160)
-          or (b == 237 and b2 > 159)
-          or (b == 240 and b2 < 144)
-          or (b == 244 and b2 > 143)
-          or (b == 194 and b2 < 160)
-        then
+        if (b == 224 and b2 < 160) or (b == 237 and b2 > 159) or (b == 240 and b2 < 144) or (b == 244 and b2 > 143) then
           ok = false
         end
       end
-      if ok then
-        out[#out + 1] = line:sub(i, i + len - 1)
-        i = i + len
-      elseif len == 2 and b == 194 and i < n and line:byte(i + 1) >= 128 and line:byte(i + 1) < 160 then
-        -- A C1 control goes whole, so its second byte isn't looked at again.
-        i = i + 2
-      else
+      if not ok then
+        out[#out + 1] = hidden(string.char(b), nil)
         i = i + 1
+      else
+        local char = line:sub(i, i + len - 1)
+        if code < 160 or (invisible and formats(code)) then
+          out[#out + 1] = hidden(char, code)
+        else
+          out[#out + 1] = char
+        end
+        i = i + len
       end
     end
   end
   return table.concat(out)
+end
+
+local function nothing()
+  return ""
+end
+
+--- `line` with nothing in it that could drive a terminal: no control characters (C0 and DEL;
+--- tabs stay), no C1 controls, and no byte that isn't part of a well-formed UTF-8 character
+--- (see `scan`). What is left is printable text.
+---@param line string
+---@return string
+function M.clean(line)
+  if not line:find("[^\32-\126]") then
+    -- Printable ASCII only: nothing to drop.
+    return line
+  end
+  return scan(line, nothing)
+end
+
+--- `line` for someone who has to see all of it (a shell hook, read before it is approved):
+--- what `M.clean` would drop is written out instead, `\x1b` for a byte and `\u{9b}` for a
+--- character, and so are the characters that format text without showing (`\u{202e}`). Tabs
+--- become spaces up to the next multiple of eight columns, so the line is as wide as it is
+--- counted. The result is clean. Also returns how many things were written out.
+---@param line string
+---@return string text
+---@return integer written_out
+function M.reveal(line)
+  if not line:find("[^\32-\126]") then
+    return line, 0
+  end
+  local count = 0
+  local text = scan(line, function(bytes, code)
+    count = count + 1
+    if code then
+      return ("\\u{%x}"):format(code)
+    end
+    return ("\\x%02x"):format(bytes:byte())
+  end, true)
+  if text:find("\t", 1, true) then
+    local out, column = {}, 0
+    for piece, tab in text:gmatch("([^\t]*)(\t?)") do
+      out[#out + 1] = piece
+      column = column + M.width(piece)
+      if tab ~= "" then
+        local stop = 8 - column % 8
+        out[#out + 1] = string.rep(" ", stop)
+        column = column + stop
+      end
+    end
+    text = table.concat(out)
+  end
+  return text, count
 end
 
 --- Whether `line` is laid out as a summary line: two spaces, a label of ten columns, a space.

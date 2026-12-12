@@ -216,7 +216,7 @@ function M.register()
   rex.action({
     name = "clutch_shell",
     title = "Plugins: Shell Hooks",
-    description = "Inspect, approve, revoke, or sync managed shell hook loaders (zsh, bash, fish).",
+    description = "Read, approve, or revoke the shell hooks plugins ship (zsh, bash, fish).",
     category = category,
     keywords = "plugins clutch shell hooks zsh bash fish",
     args = { action = "string?", plugin = "string?", shell = "string?" },
@@ -236,9 +236,16 @@ function M.register()
         return Manage.shell_status({ plugins = args.plugin })
       elseif act == "sync" then
         return Manage.shell_sync()
+      elseif act == "review" then
+        -- One plugin's hooks with their text: what the report viewer shows (`report=shell
+        -- plugin=NAME`), so they can be read before they are approved.
+        if type(args.plugin) ~= "string" or args.plugin == "" then
+          error("action=review needs plugin=NAME", 0)
+        end
+        return Manage.shell_review(args.plugin)
       end
       if UI.is_interactive(ctx) then
-        UI.show_shell()
+        UI.show_shell(ctx)
         return
       end
       return Manage.shell_status({ plugins = args and args.plugin or nil })
