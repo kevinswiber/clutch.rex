@@ -18,14 +18,6 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
 
-# Remove each exception as its fixture becomes portable. New tests run by default.
-PENDING = {
-    "build_load", "build", "change_rule", "checkout_recovery", "force_finish",
-    "force_gitdir", "force_many", "force_recovery_paths", "force_txn", "git",
-    "hold_back_load", "job_server", "job", "oplock_helpers", "oplock", "promote",
-    "script_reload", "script", "self_update_swap", "shell_review", "shell_sync",
-    "state", "strict_read_lazy", "strict_read_locked", "trust",
-}
 # These run only under standalone Lua or explicitly skip Windows.
 OTHER_RUNTIMES = {"action_timeout", "bootstrap", "fs_mkdir", "hold_handshake"}
 
@@ -35,7 +27,7 @@ def suite(files):
     if files:
         names = {Path(f).name for f in files}
     else:
-        excluded = {name + "_spec.lua" for name in PENDING | OTHER_RUNTIMES}
+        excluded = {name + "_spec.lua" for name in OTHER_RUNTIMES}
         stale = excluded - specs.keys()
         if stale:
             raise SystemExit(f"Stale Windows exclusions: {sorted(stale)}")
@@ -145,7 +137,7 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--list", action="store_true", help="show the selected files without running Rex")
-    parser.add_argument("files", nargs="*", help="spec files, including pending fixtures if named")
+    parser.add_argument("files", nargs="*", help="spec files to run instead of the default selection")
     args = parser.parse_args()
     cases = suite(args.files)
     if args.list:

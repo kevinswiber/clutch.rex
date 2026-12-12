@@ -35,11 +35,7 @@ local function getenv(name)
 end
 
 -- Child processes run elsewhere, so make root_dir absolute.
-if root_dir:sub(1, 1) ~= "/" then
-  local res = assert(Process.exec({ "pwd" }, { timeout = 5 }))
-  root_dir = Util.trim(res.stdout) .. "/" .. root_dir:gsub("^%./?", "")
-  root_dir = root_dir:gsub("/$", "")
-end
+root_dir = require("helpers.host").root(root_dir)
 
 --- What another server answers `server.status` with: an address that only means something on
 --- its own machine.
@@ -77,8 +73,8 @@ local function with_server(answer, fn)
   local started, asked = {}, {}
   local saved_backend, saved_find = Process._backend, Process.find_rex_cli
   Process._backend = {
-    start = function(argv)
-      started[#started + 1] = argv
+    start = function(argv, opts)
+      started[#started + 1] = require("helpers.host").launch(argv, opts)
       return { pid = 1 }, nil
     end,
   }

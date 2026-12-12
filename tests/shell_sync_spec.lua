@@ -18,6 +18,7 @@ local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."
 package.path = root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;" .. package.path
 package.path = root_dir .. "/tests/?.lua;" .. package.path
 
+local TestLock = require("helpers.oplock")
 local Fs = require("clutch.core.fs")
 local Shell = require("clutch.manage.shell")
 local Util = require("clutch.core.util")
@@ -318,7 +319,7 @@ end
 
 --- Kill the helper that holds the operation lock now, as if it were killed from outside.
 local function kill_holder()
-  require("helpers.oplock").kill_holder(require("clutch.manage.oplock").path())
+  TestLock.kill_holder(require("clutch.manage.oplock").path())
 end
 
 T.test("an owner that lost the lock after publishing loaders doesn't prune the new owner's snapshots", function()

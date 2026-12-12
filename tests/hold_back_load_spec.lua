@@ -45,7 +45,7 @@ T.test("the hold-back check tells the kinds of .git apart without starting a pro
     { plugin("unsearchable", "unsearchable"), Git.GIT_UNREADABLE or "held back" },
   }
   local unsearchable = Util.join(base, "unsearchable", ".git")
-  assert(Process.exec({ "/bin/chmod", "a-x", unsearchable }).ok)
+  local restore = require("helpers.host").restrict(unsearchable, "a-x", "a+x")
   local started = 0
   local exec = Process.exec
   Process.exec = function(...)
@@ -58,7 +58,7 @@ T.test("the hold-back check tells the kinds of .git apart without starting a pro
     end
   end)
   Process.exec = exec
-  assert(Process.exec({ "/bin/chmod", "a+x", unsearchable }).ok)
+  restore()
   if not ok then
     error(err, 0)
   end

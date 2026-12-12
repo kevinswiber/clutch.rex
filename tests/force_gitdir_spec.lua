@@ -16,7 +16,6 @@ local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
 local Loader = require("clutch.core.loader")
-local Process = require("clutch.core.process")
 local TestGit = require("helpers.git")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
@@ -50,7 +49,7 @@ T.test("a checkout whose .git can be searched but not listed loads and updates",
   local spec, opts = { { url = repo.url, name = "gs", opts = {} } }, Config.options
   local target = repo.commit("x.txt", "x\n")
   local git = Util.join(dir, ".git")
-  assert(Process.exec({ "/bin/chmod", "300", git }).ok)
+  local restore = require("helpers.host").restrict(git, "300", "755")
   local ok, err = pcall(function()
     T.assert_eq(Git.git_kind(dir), "dir")
     T.assert_eq(Git.incomplete_reason(Config.plugins.gs), nil, "not held back")
@@ -61,7 +60,7 @@ T.test("a checkout whose .git can be searched but not listed loads and updates",
     T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
     T.assert_eq(Git.head_commit(dir), target, "updated")
   end)
-  assert(Process.exec({ "/bin/chmod", "755", git }).ok)
+  restore()
   if not ok then
     error(err, 0)
   end
@@ -74,17 +73,23 @@ T.test("a managed checkout whose .git can't be searched is held back", function(
   Fs.write_file(file, "return 'edit'\n")
   F.interrupted_update(dir)
   local git = Util.join(dir, ".git")
-  assert(Process.exec({ "/bin/chmod", "a-x", git }).ok)
+  local restore = require("helpers.host").restrict(git, "a-x", "a+x")
   local ok, err = pcall(function()
     local reason, detail = Git.incomplete_reason(plugin)
     T.assert_eq(reason, Git.GIT_UNREADABLE)
-    T.assert_true(detail and detail:lower():find("permission denied", 1, true), tostring(detail))
+    -- Reading the directory itself on Windows can return a system-specific
+    -- error instead of the error from opening HEAD.
+    if require("clutch.core.platform").windows then
+      T.assert_true(detail and detail:find(git, 1, true), tostring(detail))
+    else
+      T.assert_true(detail and detail:lower():find("permission denied", 1, true), tostring(detail))
+    end
     plugin._.held_back = nil
     T.assert_true(Loader.held_back_now(plugin), "the loader holds it back")
     local res = clutch.update()
     T.assert_eq(#res.failed, 1, Util.inspect(res))
   end)
-  assert(Process.exec({ "/bin/chmod", "a+x", git }).ok)
+  restore()
   if not ok then
     error(err, 0)
   end

@@ -156,7 +156,12 @@ T.test("fresh install and ordinary update accept a successful checkout with a di
       if args[1] == "checkout" and res and res.ok then
         -- Expire Git's stat cache so comparison really invokes the clean conversion.
         local path = Util.join(opts.cwd, "asset")
-        assert(require("clutch.core.process").exec({ "touch", "-t", "200101010000", path }).ok)
+        assert(require("clutch.core.process").exec({
+          assert(require("helpers.host").tool("touch")),
+          "-t",
+          "200101010000",
+          path,
+        }).ok)
         T.assert_eq(TestGit.run(opts.cwd, { "diff", "--name-only" }), "asset")
         count = count + 1
       end

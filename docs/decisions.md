@@ -507,7 +507,7 @@ Revisited 2026-12-10: by then the budget was 2 seconds per file and 19 more file
 off only to fit it (2729335), some repeating their partner's install and update. Its trigger
 happened: `tests/run.sh` now starts a scratch Rex server and runs every file not marked
 `-- clutch-test: config-load` as a `rex do` script, with no time limit (7445640). Only the
-config-load files (`strict_load`, `strict_read`, `strict_read_lazy`, `build_load`, `clutch_spec`,
+config-load files (at the time, `strict_load`, `strict_read`, `strict_read_lazy`, `build_load`, `clutch_spec`,
 `script_spec`) keep the 2-second budget and stay split for it. The rest were merged back into one
 file per topic, with repeated setup run once, and should stay under about 15 seconds each so a
 failed file is quick to rerun.
@@ -1116,8 +1116,11 @@ untracked), and a merge in progress.
   including plugin metadata and startup modules. Other build outputs can stay. A successful
   checkout confirms its commit directly. Comparing the index and working tree is necessary
   only on a later repair that did not itself complete a checkout.
-  Path batches reserve up to 64 KiB for arguments after shell quoting, including embedded
-  apostrophes and repeated `--cacheinfo` options.
+  Path batches reserve up to 64 KiB on Unix and 16 KiB on Windows for arguments after
+  quoting, including embedded apostrophes and repeated `--cacheinfo` options. On Windows
+  the first 200 entries of a 240-file recovery exceeded the
+  [CreateProcessW command line limit](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw).
+  The smaller byte budget leaves room for the executable and fixed flags.
 - Operation lock lost, the next owner moved HEAD and left its own mark or record: the
   stale run's cleanup leaves it (invariant 3), so the plugin stays held back for the
   current owner's failure.
@@ -2310,10 +2313,10 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   argument quoted by the C rules in a variable of its own, hands the program its arguments
   exactly (spaces, `&`, `%`, `^`, `!`, a closing backslash, quotes) and records its exit status.
 - **Cost.** Starting `cmd` for one line takes 15 to 25 ms.
-- **The suite.** After the split in decision 31, all 43 files selected from the 72 specs
-  passed under Rex on Windows ARM64. Four files require another runtime or skip Windows.
-  The other 25 have fixtures that use POSIX tools such as `ln`, `chmod` and `bash`, or make
-  assumptions about paths such as the temp directory being outside the home directory.
+- **The suite.** Before the first hosted run (decision 31), 43 of 72 specs ran and passed
+  under Rex on Windows ARM64. Four files require another runtime or skip Windows.
+  The other 25 used POSIX tools or assumed that the temp directory lay outside the home
+  directory. Decision 31 describes how their fixtures now work on Windows.
 - **End to end**, on a scratch server whose directories are named `clutch wr & e2e`: the
   **Plugins: Sync** action started a background run that cloned a plugin from GitHub, built it
   with `ls` and `cp` in Git's `sh`, wrote the lockfile and the build record, recorded exit
@@ -2629,8 +2632,7 @@ turns up where a name opens a directory that the listing spells differently for 
 
 **Status:** Active (2026-12-11)
 
-**Goal:** Exercise the native Windows runtime on every pull request while the remaining
-POSIX fixtures are being ported.
+**Goal:** Exercise the native Windows runtime on every pull request.
 
 **Decision:** Run a separate Windows job with the SHA-256-checked CLI zip from the Rex
 release manifest. A download failure fails the job. Git Bash can rewrite paths and arguments,
@@ -2670,11 +2672,23 @@ still hasn't exited after 15 seconds, the runner uses its child process handle t
 and reap that server and reports failure.
 
 **Trade-offs:** The Windows job takes longer than a parallel run. It runs new files by default
-and reports a failure for any selected file that fails. The runner lists the fixtures still
-awaiting a port in `PENDING` and separately excludes tests for other runtimes. Naming a file
+and reports a failure for any selected file that fails. The only file exclusions are the standalone
+bootstrap and action timeout tests, the Unix mkdir probe and the Unix lock handshake. Naming a file
 explicitly runs it even when excluded. Failed runs keep their logs and fixtures for inspection.
 
-**Revisit if:** the last pending fixture is ported, or Windows CI needs parallel workers.
+**Fixture portability:** Split the lazy read and build tests by fixture too. Prepare the
+checkout and its pin directly for strict reads. Keep `install.missing` in a config check
+and run script operations under `rex do`. These changes keep unrelated management work
+out of the timed config load.
+
+Directory link tests use junctions on Windows. Git fixtures stage mode 120000 in the
+index so Git can check links out in its native representation, including plain files
+containing link targets with `core.symlinks=false`. Shell tests use Git's tools to avoid
+starting WSL. Tests inject failed reads and directory listings at `io.open` and `Win.list`
+on Windows and use Unix modes elsewhere. A held file blocks deletion in the partial Clean test. Windows lock
+loss tests close the fixture helper's stdin by handle because its lock file has no PID.
+
+**Revisit if:** Windows CI needs parallel workers, or Windows has native background PID tracking.
 
 ## 32. What clutch.rex loads and does for plugins goes into Rex's hash through its module searcher
 

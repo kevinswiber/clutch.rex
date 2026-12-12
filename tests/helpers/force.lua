@@ -38,18 +38,17 @@ function M.new(T)
 
   --- Commit a symlink `rel` -> `to` in `repo`.
   function F.commit_link(repo, rel, to)
-    local path = Util.join(repo.work, rel)
-    Fs.mkdir_p(Util.dirname(path))
-    os.remove(path)
-    assert(Process.exec({ "/bin/ln", "-s", to, path }).ok)
-    TestGit.run(repo.work, { "add", "-A" })
+    TestGit.stage_link(repo.work, rel, to)
     TestGit.run(repo.work, { "commit", "-q", "-m", "link " .. rel })
     return repo.head()
   end
 
-  --- The target of the symlink at `path`, or nil when it isn't one.
+  --- Read the checked-out link target, including Git for Windows' plain-file representation.
   function F.readlink(path)
-    local res = Process.exec({ "/usr/bin/readlink", path })
+    if require("clutch.core.platform").windows and not Fs.is_symlink(path) then
+      return Fs.read_file(path)
+    end
+    local res = Process.exec({ assert(require("helpers.host").tool("readlink")), path })
     if not res or not res.ok then
       return nil
     end

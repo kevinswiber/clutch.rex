@@ -159,6 +159,15 @@ local function lifecycle(base)
   return L
 end
 
+T.test("a staged link survives a later commit that adds the whole work tree", function()
+  local repo = T.make_repo("linkstage", "linkstage")
+  TestGit.stage_link(repo.work, "alias", "lua/linkstage/init.lua")
+  run_git(repo.work, { "commit", "-q", "-m", "add link" })
+  assert_eq(run_git(repo.work, { "status", "--porcelain" }), "", "clean after committing the link")
+  repo.commit("other", "unrelated change")
+  assert_true(run_git(repo.work, { "ls-tree", "HEAD", "alias" }):match("^120000 "))
+end)
+
 T.test("git lifecycle: install, build, lockfile, check, update, pin, semver, restore, clean", function()
   local L = lifecycle(Util.join(tmp_root, "lifecycle"))
   local repo_a, repo_b = L.repo_a, L.repo_b

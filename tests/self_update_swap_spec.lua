@@ -13,6 +13,7 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 
 local Config = require("clutch.core.config")
 local Fixture = require("helpers.me_fixture")
+local TestLock = require("helpers.oplock")
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
 local Process = require("clutch.core.process")
@@ -66,7 +67,8 @@ TestGit.run(up.work, { "config", "uploadpack.allowFilter", "true" })
 
 --- Every file under `dir` (including .git) with its content, as one string.
 local function snapshot(dir)
-  local res = assert(Process.exec({ "/usr/bin/find", dir, "-type", "f" }, { timeout = 10 }))
+  local res =
+    assert(Process.exec({ assert(require("helpers.host").tool("find")), dir, "-type", "f" }, { timeout = 10 }))
   local files = {}
   for line in res.stdout:gmatch("[^\n]+") do
     files[#files + 1] = line
@@ -206,6 +208,9 @@ test("a swap that loses the lock halfway leaves the backup for the next owner (r
     local ok, err = real_rename(from, to)
     if ok and from == me_dir and Util.basename(to):sub(1, #Me.OLD_PREFIX) == Me.OLD_PREFIX then
       lost = true
+      if require("clutch.core.platform").windows then
+        TestLock.kill_holder(Oplock.path())
+      end
       local f = assert(io.open(Oplock.path(), "w"))
       f:write("someone-else 1\n")
       f:close()

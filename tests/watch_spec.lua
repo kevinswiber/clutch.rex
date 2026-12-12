@@ -1133,10 +1133,6 @@ T.test("job: pruning keeps a run it can't read or can't remove, and its claim", 
 end)
 
 T.test("job: a run that lost the lock can't unseat the run that holds it now", function()
-  if Platform.windows then
-    io.stderr:write("  SKIP  (a holder is killed with /bin/kill)\n")
-    return
-  end
   setup("lost")
   local install = make_run(status("install"), "")
   local update = make_run(status("update"), "")
@@ -1146,7 +1142,7 @@ T.test("job: a run that lost the lock can't unseat the run that holds it now", f
     assert_eq(blocker(), install)
     local lost = held_line()
 
-    -- The Install's helper is killed: it has lost the lock and hasn't noticed. An Update
+    -- The Install's helper exits: it has lost the lock and hasn't noticed. An Update
     -- takes the lock and claims its own hold.
     kill_holder(Oplock.path())
     assert_true(B.acquire(), "the Update takes the lock")

@@ -1043,16 +1043,18 @@ end
 --- How many paths, and how many bytes of them, go on one command line. The byte budget keeps
 --- each command far below the system's limits whatever the path lengths: 1 MiB of arguments
 --- and environment on macOS, and, outside Rex, where the command runs as one `sh -c` string,
---- Linux's 128 KiB for a single argument.
+--- Linux's 128 KiB for a single argument. Windows starts git directly. Keep path
+--- bytes near half of CreateProcessW's 32,767 UTF-16 units, leaving room for
+--- the executable, fixed arguments and quoting (UTF-8 bytes bound UTF-16 units).
 local PATH_BATCH = 200
-local ARG_BYTES = 64 * 1024
 
 --- Split `items` (strings, with optional additional argument bytes per item) into runs that each fit one command
---- line: at most `PATH_BATCH` items and `ARG_BYTES` bytes. Returns `{first, last}` index pairs.
+--- line: at most `PATH_BATCH` items and 16 KiB on Windows or 64 KiB elsewhere. Returns `{first, last}` index pairs.
 ---@param items any[]
 ---@param extra_bytes? integer quoted bytes for a per-item flag
 ---@return integer[][]
-local function arg_ranges(items, extra_bytes)
+function M.arg_ranges(items, extra_bytes)
+  local budget = Platform.windows and 16 * 1024 or 64 * 1024
   local ranges, first, bytes = {}, 1, 0
   for i = 1, #items do
     -- The plain-Lua backend wraps each argument in single quotes. An embedded
@@ -1060,7 +1062,7 @@ local function arg_ranges(items, extra_bytes)
     local item = items[i]
     local _, quotes = item:gsub("'", "")
     local n = #item + 3 * quotes + 3 + (extra_bytes or 0)
-    if i > first and (i - first >= PATH_BATCH or bytes + n > ARG_BYTES) then
+    if i > first and (i - first >= PATH_BATCH or bytes + n > budget) then
       ranges[#ranges + 1] = { first, i - 1 }
       first, bytes = i, 0
     end
@@ -1148,7 +1150,7 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
 
   --- Run `prefix` followed by `paths`, a batch of paths at a time.
   local function batched(prefix, paths, extra)
-    for _, r in ipairs(arg_ranges(paths)) do
+    for _, r in ipairs(M.arg_ranges(paths)) do
       local args = {}
       Util.list_extend(args, prefix)
       for i = r[1], r[2] do
@@ -1166,7 +1168,7 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
   --- as `dir/`), as a set.
   local function others(paths)
     local listed = {}
-    for _, r in ipairs(arg_ranges(paths)) do
+    for _, r in ipairs(M.arg_ranges(paths)) do
       local args = { "--literal-pathspecs", "ls-files", "--others", "-z", "--" }
       for i = r[1], r[2] do
         args[#args + 1] = paths[i]
@@ -1186,7 +1188,7 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
   --- conversion), in order. With `write`, the objects are written too (`-w`).
   local function raw_hashes(files, write)
     local hashes = {}
-    for _, r in ipairs(arg_ranges(files)) do
+    for _, r in ipairs(M.arg_ranges(files)) do
       local first, last = r[1], r[2]
       local args = { "hash-object", "--no-filters", "--" }
       if write then
@@ -1332,7 +1334,7 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
         infos[i] = e.mode .. "," .. e.blob .. "," .. e.path
       end
       -- Batched like the paths: one `--cacheinfo` per entry.
-      for _, r in ipairs(arg_ranges(infos, #"--cacheinfo" + 3)) do
+      for _, r in ipairs(M.arg_ranges(infos, #"--cacheinfo" + 3)) do
         local args = { "update-index", "--add" }
         for i = r[1], r[2] do
           args[#args + 1] = "--cacheinfo"
@@ -1917,7 +1919,7 @@ local function ignored_obstruction(dir, sha)
       end
     end
   end
-  for _, range in ipairs(arg_ranges(roots)) do
+  for _, range in ipairs(M.arg_ranges(roots)) do
     local args = { "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--" }
     for i = range[1], range[2] do
       args[#args + 1] = roots[i]
@@ -2007,7 +2009,7 @@ local function check_abandoned_files(dir, mark, content, head)
             .. "or move the checkout aside and reinstall. Git reported %s"
           ):format(target, dir, tostring(why))
       end
-      for _, range in ipairs(arg_ranges(paths)) do
+      for _, range in ipairs(M.arg_ranges(paths)) do
         local batch = {}
         for i = range[1], range[2] do
           batch[#batch + 1] = paths[i]

@@ -31,11 +31,7 @@ local T = require("helpers.build").new("script_reload")
 io.stderr:write("Running clutch.rex script reload tests in " .. _VERSION .. "...\n")
 
 -- Child processes run elsewhere, so make root_dir absolute.
-if root_dir:sub(1, 1) ~= "/" then
-  local res = assert(Process.exec({ "pwd" }, { timeout = 5 }))
-  root_dir = Util.trim(res.stdout) .. "/" .. root_dir:gsub("^%./?", "")
-  root_dir = root_dir:gsub("/$", "")
-end
+root_dir = require("helpers.host").root(root_dir)
 
 --- A Rex config that sets clutch.rex up under `base` with `specs_lua`, then runs `after_lua`.
 local function make_config(base, specs_lua, after_lua)
@@ -67,7 +63,7 @@ local function with_fake_start(fn)
   local saved_backend, saved_find = Process._backend, Process.find_rex_cli
   Process._backend = {
     start = function(argv, o)
-      started[#started + 1] = { argv = argv, opts = o }
+      started[#started + 1] = { argv = require("helpers.host").launch(argv, o), opts = o }
       return { pid = 1 }, nil
     end,
   }

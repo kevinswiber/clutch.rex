@@ -232,7 +232,7 @@ test("shell loaders source a snapshot of the approved bytes, not the live hook",
   }
   local ran = 0
   for sh, argv in pairs(runners) do
-    local bin = Process.which(sh)
+    local bin = require("helpers.host").tool(sh)
     if bin then
       local cmd = { bin }
       for _, a in ipairs(argv) do

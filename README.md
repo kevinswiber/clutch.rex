@@ -438,7 +438,9 @@ On Windows, run `python tests/run-windows.py` with Python 3.9 or newer, Git for 
 and `rex.exe` on PATH. Use `--list` to see the Windows CI selection, or name files to run them
 individually, for example `python tests/run-windows.py tests/win_fs_spec.lua`.
 The runner starts a private Rex server on a unique named pipe. It prints the scratch directory
-on failure so you can inspect the log and fixtures. Some fixtures still need POSIX tools.
+on failure so you can inspect the log and fixtures. Tests use the tools bundled with Git
+for Windows. The Windows suite leaves out the standalone bootstrap and action timeout tests
+and the Unix-specific mkdir and lock handshake tests.
 
 On macOS and Linux:
 

@@ -18,8 +18,14 @@ class WindowsRunnerTest(unittest.TestCase):
         self.assertEqual(len(cases), len(set(cases)))
         self.assertEqual(cases, sorted(cases))
         for name in ("strict_load", "strict_load_files", "strict_load_status",
-                     "strict_read", "strict_read_active"):
+                     "strict_read", "strict_read_active", "strict_read_lazy", "strict_read_nested",
+                     "strict_read_plugin", "build_load", "build_auto", "install_missing"):
             self.assertIn(("config", f"tests/{name}_spec.lua"), cases)
+        specs = {p.name for p in runner["TESTS"].glob("*_spec.lua")}
+        self.assertEqual(specs - {Path(path).name for _, path in cases}, {
+            "action_timeout_spec.lua", "bootstrap_spec.lua", "fs_mkdir_spec.lua", "hold_handshake_spec.lua",
+        })
+        self.assertIn(("do", "tests/script_spec.lua"), cases)
         self.assertIn(("do", "tests/win_fs_spec.lua"), cases)
         self.assertIn(("do", "tests/shell_hooks_spec.lua"), cases)
         self.assertEqual(runner["suite"](["shell_review_spec.lua"]),

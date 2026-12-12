@@ -107,6 +107,18 @@ function M.run(dir, args)
   return Util.trim(res.stdout)
 end
 
+-- Stage a real mode-120000 entry without requiring Windows symlink privileges.
+-- With core.symlinks=false Git checks it out as a file containing the target.
+function M.stage_link(work, rel, target)
+  local path = Util.join(work, rel)
+  os.remove(path)
+  assert(Fs.write_file(path, target))
+  local blob = M.run(work, { "hash-object", "-w", "--no-filters", rel })
+  M.run(work, { "update-index", "--add", "--cacheinfo", "120000," .. blob .. "," .. rel })
+  -- Match the work tree to the index so a later git add -A preserves the link.
+  M.run(work, { "checkout-index", "--force", "--", rel })
+end
+
 local import_seq = 0
 
 --- Add commits to branch `main` of the bare repo `dir` with a single `git fast-import`, rather
@@ -161,7 +173,7 @@ function M.import(dir, commits)
   local f = assert(io.open(stream_path, "wb"))
   f:write(table.concat(out))
   f:close()
-  local argv = { "/bin/sh", "-c", 'exec "$@" < "$0"', stream_path }
+  local argv = { assert(require("clutch.manage.git").shell()), "-c", 'exec "$@" < "$0"', stream_path }
   for _, a in ipairs(M.argv({ "fast-import", "--quiet", "--export-marks=" .. marks_path })) do
     argv[#argv + 1] = a
   end

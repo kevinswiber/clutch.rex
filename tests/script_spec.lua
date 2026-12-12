@@ -1,8 +1,6 @@
 -- Tests for bin/clutch.lua (lua/clutch/script.lua) and background runs (lua/clutch/manage/job.lua).
 --
--- clutch-test: config-load (tests/run.sh runs this file with `rex config check`; see AGENTS.md)
---
---   rex config check tests/script_spec.lua
+--   tests/run.sh rex tests/script_spec.lua
 --   luajit tests/script_spec.lua
 --   lua5.4 tests/script_spec.lua
 --
@@ -18,12 +16,10 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Job = require("clutch.manage.job")
-local Process = require("clutch.core.process")
 local Script = require("clutch.script")
 local Util = require("clutch.core.util")
 local Server = require("helpers.server")
 local TestGit = require("helpers.git")
-local clutch = require("clutch")
 local marks = _G --[[@as table<string, any>]] -- markers set by plugin code that tests load
 
 local passed, failed, skipped = 0, 0, 0
@@ -66,11 +62,7 @@ local function skip(name, why)
 end
 
 -- Child processes run elsewhere, so make root_dir absolute.
-if root_dir:sub(1, 1) ~= "/" then
-  local res = assert(Process.exec({ "pwd" }, { timeout = 5 }))
-  root_dir = Util.trim(res.stdout) .. "/" .. root_dir:gsub("^%./?", "")
-  root_dir = root_dir:gsub("/$", "")
-end
+root_dir = require("helpers.host").root(root_dir)
 
 math.randomseed(os.time() + math.floor((os.clock() * 1000000) % 1000000))
 local tmp_root = require("helpers.tmp").root("script")
@@ -259,76 +251,6 @@ test("job: argv for background runs", function()
   )
   assert_true(Job.script_path():find("/bin/clutch.lua$"), Job.script_path())
   assert_true(Fs.is_file(Job.script_path()), "bin/clutch.lua exists at " .. Job.script_path())
-end)
-
-test("install.missing: starts one background install, never waits, guards against loops", function()
-  local base = Util.join(tmp_root, "missing")
-  local url_a = make_plugin(Util.join(base, "src", "a.rex"), "a")
-  local url_b = make_plugin(Util.join(base, "src", "b.rex"), "b")
-  local opts = {
-    root = Util.join(base, "data"),
-    lockfile = Util.join(base, "lock.json"),
-    state_dir = Util.join(base, "state"),
-    install = { missing = true },
-  }
-
-  local started = {}
-  local saved_backend, saved_find = Process._backend, Process.find_rex_cli
-  Process._backend = {
-    start = function(argv, o)
-      started[#started + 1] = { argv = argv, opts = o }
-      return { pid = 1 }, nil
-    end,
-  }
-  Process.find_rex_cli = function()
-    return "/fake/rex"
-  end
-  local ok, err = pcall(function()
-    clutch.setup({ { url = url_a, name = "a.rex" } }, opts)
-    assert_eq(#started, 1, "first load starts a background install")
-    local s = started[1]
-    assert_eq(s.opts.detach, true, "detached")
-    local line = table.concat(s.argv, " ")
-    assert_true(line:find("/fake/rex --autostart=false", 1, true), line)
-    assert_true(line:find("cmd=install", 1, true) and line:find("reload=true", 1, true), line)
-    assert_true(line:find(Job.log_path(Job.last().id), 1, true), "output goes to the run's log: " .. line)
-    assert_eq(s.opts.env.REX_CLUTCH_NO_INSTALL, "1")
-    assert_true(not Fs.is_dir(Util.join(opts.root, "a.rex")), "setup did not clone")
-    assert_eq(Job.last().state, "started")
-
-    clutch.setup({ { url = url_a, name = "a.rex" } }, opts)
-    assert_eq(#started, 1, "same missing set right after: no second launch (reload loop guard)")
-
-    clutch.setup({ { url = url_a, name = "a.rex" }, { url = url_b, name = "b.rex" } }, opts)
-    assert_eq(#started, 2, "a different missing set launches again")
-
-    -- An operation in progress (lock held) also suppresses the launch.
-    -- Another process holds it: a separate copy of the lock module, with its own helper.
-    local saved_oplock = package.loaded["clutch.manage.oplock"]
-    package.loaded["clutch.manage.oplock"] = nil
-    local other = require("clutch.manage.oplock")
-    package.loaded["clutch.manage.oplock"] = saved_oplock
-    assert_true(other.acquire(), "another process takes the lock")
-    Fs.write_file(Util.join(opts.state_dir, "jobs", "install-missing"), "0\nold\n")
-    clutch.setup({ { url = url_a, name = "a.rex" } }, opts)
-    assert_eq(#started, 2, "lock held: no launch")
-    local res = Job.start("sync")
-    assert_eq(res.started, false)
-    assert_true(res.busy, "busy reported")
-    other.release()
-
-    -- Off by default.
-    Fs.write_file(Util.join(opts.state_dir, "jobs", "install-missing"), "0\nold\n")
-    clutch.setup(
-      { { url = url_a, name = "a.rex" } },
-      { root = opts.root, lockfile = opts.lockfile, state_dir = opts.state_dir }
-    )
-    assert_eq(#started, 2, "install.missing defaults to false")
-  end)
-  Process._backend, Process.find_rex_cli = saved_backend, saved_find
-  if not ok then
-    error(err, 0)
-  end
 end)
 
 ---------------------------------------------------------------------------

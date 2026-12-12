@@ -21,13 +21,25 @@ local F = require("helpers.force").new(T)
 
 io.stderr:write("Running clutch.rex force recovery path tests in " .. _VERSION .. "...\n")
 
+-- With core.symlinks=false, Git materializes a plain file containing the
+-- target. Recovery requires a matching kind too, so first verify the refusal
+-- and move that file aside as instructed before checking the retry.
+local function written_link(dir, name)
+  local path = Util.join(dir, "link.lua")
+  T.assert_eq(F.readlink(path), "lua/" .. name .. "/init.lua")
+  if not Fs.is_symlink(path) then
+    T.assert_eq(require("helpers.git").run(dir, { "config", "--bool", "core.symlinks" }), "false")
+    F.assert_left(dir, name, "link.lua")
+  end
+end
+
 T.test("an added symlink", function()
   local dir = F.crash_case("al", {
     change = function(repo)
       return F.commit_link(repo, "link.lua", "lua/al/init.lua")
     end,
     written = function(dir)
-      T.assert_eq(F.readlink(Util.join(dir, "link.lua")), "lua/al/init.lua")
+      written_link(dir, "al")
     end,
   })
   T.assert_eq(F.readlink(Util.join(dir, "link.lua")), "lua/al/init.lua")
@@ -39,7 +51,7 @@ T.test("an added symlink, after upstream pointed it elsewhere", function()
       return F.commit_link(repo, "link.lua", "lua/am/init.lua")
     end,
     written = function(dir)
-      T.assert_eq(F.readlink(Util.join(dir, "link.lua")), "lua/am/init.lua")
+      written_link(dir, "am")
     end,
     move_on = function(repo)
       return F.commit_link(repo, "link.lua", "README")

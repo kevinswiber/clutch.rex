@@ -59,7 +59,12 @@ for _, kind in ipairs({ "file", "symlink" }) do
       Fs.write_file(incoming, "same bytes\n")
     else
       F.commit_link(repo, "incoming.txt", "lua/" .. name .. "/init.lua")
-      require("clutch.core.process").exec({ "/bin/ln", "-s", "lua/" .. name .. "/init.lua", incoming })
+      local target = "lua/" .. name .. "/init.lua"
+      if require("clutch.core.platform").windows then
+        assert(Fs.write_file(incoming, target))
+      else
+        assert(require("clutch.core.process").exec({ "/bin/ln", "-s", target, incoming }).ok)
+      end
     end
     Fs.write_file(file, "return 'edit'\n")
     local res = clutch.update({ force = true })

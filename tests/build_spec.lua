@@ -152,9 +152,10 @@ T.test("cmd=build builds only what needs it; a changed build spec needs a build;
   T.assert_true(text:find("2 already built for their commit", 1, true), text)
 
   -- gamma's build step changes: it needs a build and is held back; beta still loads.
+  local shell = Util.norm(assert(require("clutch.manage.git").shell()))
   local spec2 = {
     spec[1],
-    { url = repo_g.url, name = "gamma", opts = {}, build = { "/bin/sh", "-c", "true" } },
+    { url = repo_g.url, name = "gamma", opts = {}, build = { shell, "-c", "true" } },
   }
   T.load(spec2, opts, { "beta", "gamma" })
   T.assert_true(marks.__beta, "beta loads")
@@ -164,7 +165,7 @@ T.test("cmd=build builds only what needs it; a changed build spec needs a build;
   res = clutch.build()
   T.assert_eq(table.concat(res.built, ","), "gamma", "builds only gamma")
   T.assert_eq(counts.beta, 1, "beta not rebuilt")
-  T.assert_eq(T.records(opts).gamma.build, 'argv: "/bin/sh" "-c" "true"')
+  T.assert_eq(T.records(opts).gamma.build, 'argv: "' .. shell .. '" "-c" "true"')
   T.load(spec2, opts, { "beta", "gamma" })
   T.assert_true(marks.__gamma, "gamma loads after its build")
 

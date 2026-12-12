@@ -16,7 +16,6 @@ local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
 local Loader = require("clutch.core.loader")
-local Process = require("clutch.core.process")
 local TestGit = require("helpers.git")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
@@ -67,9 +66,9 @@ end
 
 --- Run `body` with `path` unreadable (mode 000), restoring its mode afterwards.
 local function unreadable(path, body)
-  assert(Process.exec({ "/bin/chmod", "000", path }).ok)
+  local restore = require("helpers.host").restrict(path, "000", "644")
   local ok, err = pcall(body)
-  assert(Process.exec({ "/bin/chmod", "644", path }).ok)
+  restore()
   if not ok then
     error(err, 0)
   end
