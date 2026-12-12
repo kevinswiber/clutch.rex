@@ -653,8 +653,8 @@ checkout change itself is still reported, so the config is still reloaded.
 **Trade-offs:**
 - Inside a hook, `$0`, `${BASH_SOURCE[0]}`, and `status filename` name the copy, so a hook can't
   find sibling files next to itself (documented for plugin authors).
-- Hooks enabled with `shell = true` aren't hashed, so they are still sourced from the plugin
-  directory; the user opted into whatever the plugin ships.
+- For zsh, bash and fish, `shell = true` opts into whatever the plugin ships. Those hooks
+  are sourced directly from the plugin directory. PowerShell refreshes a checked copy on sync (decision 34).
 - Anyone who can write to `<root>/shell/` can still change what runs, as they could edit the
   loaders before.
 - Approve and revoke fail while any operation (a background sync, say) runs, instead of waiting.
@@ -2111,8 +2111,9 @@ directory to be writable for `shell-trust.json`.
 
 The overview's loader lines come from the configured loader paths (`Shell.snippet`), quoted for
 each shell. They were three fixed strings, right for the default root only, and wrong for fish
-whenever `XDG_DATA_HOME` was set (review, 2026-12-11). A loader under the home directory is
-written with `$HOME`, so the line still works on another machine.
+whenever `XDG_DATA_HOME` was set (review, 2026-12-11). For zsh, bash and fish a loader
+under the home directory is written with `$HOME`, so the line still works on another machine.
+PowerShell uses the absolute path (decision 34).
 
 Approving and revoking stay in the palette, after **Review Hooks** in the plugin's picker. An
 approve key in the pane (read, then `a`) is one step shorter and would bind the approval to the
@@ -2423,7 +2424,7 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   `rex.exec` and `rex.exec.start` have no option for `CREATE_NO_WINDOW` as of snapshot
   3157. We leave process creation to Rex so it keeps the pipes, exit status and lifetime
   of the actual command. Revisit when Rex supports hidden console processes.
-- The shell hook loaders are still the zsh, bash, and fish ones. There is none for PowerShell.
+- Decision 34 adds a PowerShell loader alongside zsh, bash and fish.
 - Windows now has a separate bootstrap with an inline reload (decision 33).
 - Not checked: a Windows in another language (the texts for a missing file are learned at
   startup from two names that can't exist, and a listing's link tag is read by shape), paths
@@ -2440,7 +2441,7 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   config load on Windows wasn't measured.
 
 **Revisit if:** Rex's Lua gains file operations (each of these would be a call in place of a
-process), Windows users ask for PowerShell hooks, or a Windows installation behaves differently
+process) or a Windows installation behaves differently
 from the systems tested here.
 
 ## 29. `Fs.mkdir` doesn't trust the uutils `mkdir`
@@ -2903,3 +2904,43 @@ same one-day age threshold and protection for the latest run as on Unix.
 
 **Revisit if:** Rex supplies process identity and liveness to Lua, or provides a first-run
 installation mechanism.
+
+## 34. PowerShell hooks run from encoding-checked snapshots
+
+**Approve All Hooks** pins the current files for all shells, including PowerShell.
+The spec setting `shell = true` trusts future changes for all shells as well.
+This includes existing configurations. A user can opt into just PowerShell with
+`shell = { powershell = true }`. Either form of `false` disables the corresponding hooks.
+For an opt-in, each sync takes a fresh snapshot without writing a permanent approval.
+Reading the checkout directly would let an edit change the encoding after the check.
+Discovery, review, approval, revocation and pruning use the same records and operation
+lock as the other shells (decision 15).
+
+Users add one dot-source line from `Shell.snippet` to each profile they choose. The line
+names the configured loader by absolute path and doubles embedded apostrophes. PowerShell
+also treats curly quotes as delimiters. For paths with non-ASCII or control characters,
+the snippet encodes those bytes and literal percent signs and decodes them at runtime.
+This keeps the line ASCII even in a profile read with a legacy code page. Moving the root
+requires copying the line again.
+
+The generated `init.ps1` dot-sources `hooks/<sha256>.ps1` relative to `$PSScriptRoot`
+so functions stay in the profile's scope. It checks the literal snapshot path with
+`Test-Path`. The profile line for an encoded path still needs `[Uri]::UnescapeDataString`,
+which a restricted host may disallow. The loader respects the host's script policy.
+
+**Encoding is part of approval.** Review Hooks reads UTF-8. On the Windows ARM64 VM,
+Windows PowerShell 5.1 used the system code page for an unmarked script. In Windows-1252
+the second byte of UTF-8 `Ò` (0x92) becomes a closing quote, so text inside a string in
+Review Hooks can become a separate command. PowerShell 7 and 5.1 both read UTF-8 with
+a BOM correctly. The two versions can share a loader, so every PowerShell hook requires ASCII or
+valid UTF-8 with a BOM on every platform. A fresh approval validates and hashes a
+private copy of the bytes it read, even without a review. Sync also checks the bytes
+before publishing a snapshot, so an old pin cannot re-enable an unsafe script.
+
+Only the generated loader gets an added BOM. Rewriting snapshots would change the
+approved bytes. Review Hooks notes one leading BOM and CRLF line endings after hashing
+the original bytes. An embedded BOM or a lone carriage return stays visible and counts
+toward the warning, since a lone carriage return can end a PowerShell line.
+
+**Revisit if** PowerShell changes how profiles or dot-sourced files are decoded, or users
+need a portable profile line across machines with different plugin roots.

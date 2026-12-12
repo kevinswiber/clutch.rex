@@ -2,6 +2,7 @@ local Config = require("clutch.core.config")
 local Job = require("clutch.manage.job")
 local Manage = require("clutch.manage")
 local Pane = require("clutch.pane")
+local Shell = require("clutch.manage.shell")
 local Platform = require("clutch.core.platform")
 
 ---@class ClutchUI
@@ -558,6 +559,7 @@ function M.show_shell_snippets()
     { title = "zsh (~/.zshrc)", subtitle = st.snippets.zsh, icon = "terminal" },
     { title = "bash (~/.bashrc)", subtitle = st.snippets.bash, icon = "terminal" },
     { title = "fish (config.fish)", subtitle = st.snippets.fish, icon = "terminal" },
+    { title = "PowerShell ($PROFILE)", subtitle = st.snippets.powershell, icon = "terminal" },
   })
 end
 
@@ -567,7 +569,7 @@ end
 function M.show_shell_files(name)
   local lines = {}
   for _, p in ipairs(Manage.shell_status({ plugins = name }).plugins or {}) do
-    for _, sh in ipairs({ "zsh", "bash", "fish" }) do
+    for _, sh in ipairs(Shell.SHELLS) do
       for _, h in ipairs(p.shells[sh] or {}) do
         lines[#lines + 1] = {
           title = "[" .. sh .. "] " .. h.rel .. " — " .. h.state,
@@ -600,7 +602,7 @@ function M.show_shell(ctx)
   for _, p in ipairs(st.plugins or {}) do
     by_name[p.name] = p
     local summary_parts = {}
-    for _, sh in ipairs({ "zsh", "bash", "fish" }) do
+    for _, sh in ipairs(Shell.SHELLS) do
       local hooks = p.shells[sh]
       if hooks and #hooks > 0 then
         summary_parts[#summary_parts + 1] = sh .. ":" .. hooks[1].state

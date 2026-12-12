@@ -628,7 +628,9 @@ local function hook_state(state)
 end
 
 --- Where each shell reads its startup commands from.
-local STARTUP_FILES = { zsh = "~/.zshrc", bash = "~/.bashrc", fish = "~/.config/fish/config.fish" }
+local SHELLS = { "zsh", "bash", "fish", "powershell" }
+local STARTUP_FILES =
+  { zsh = "~/.zshrc", bash = "~/.bashrc", fish = "~/.config/fish/config.fish", powershell = "$PROFILE" }
 
 --- The label of a hook in state `state`.
 ---@param state any
@@ -645,7 +647,7 @@ local function shell_overview(res)
   local hooks, width = {}, 0
   for _, p in ipairs(list(res.plugins)) do
     local name = Pane.clean(one_line(p.name))
-    for _, sh in ipairs({ "zsh", "bash", "fish" }) do
+    for _, sh in ipairs(SHELLS) do
       for _, h in ipairs(list(type(p.shells) == "table" and p.shells[sh] or nil)) do
         hooks[#hooks + 1] =
           { at = #hooks + 1, name = name, shell = sh, rel = one_line(h.rel), state = h.state, error = h.error }
@@ -691,7 +693,7 @@ local function shell_overview(res)
   -- The line to copy sits on a row of its own, so that it is one row in most panes.
   local snippets = type(res.snippets) == "table" and res.snippets or {}
   local lines = {}
-  for _, sh in ipairs({ "zsh", "bash", "fish" }) do
+  for _, sh in ipairs(SHELLS) do
     if type(snippets[sh]) == "string" then
       lines[#lines + 1] = { text = "  " .. sh .. " (" .. STARTUP_FILES[sh] .. ")", style = "dim" }
       lines[#lines + 1] = { text = "    " .. one_line(snippets[sh]), indent = 4 }
@@ -730,7 +732,7 @@ local function shell_review(res, name)
   local function under(text, style)
     items[#items + 1] = { text = string.rep(" ", 13) .. text, style = style, indent = 13 }
   end
-  local waiting, errors = 0, 0
+  local waiting, errors, encoding = 0, 0, false
   for i, h in ipairs(list(res.hooks)) do
     if i > 1 then
       items[#items + 1] = ""
@@ -748,12 +750,16 @@ local function shell_review(res, name)
       items[#items + 1] = { text = row("sha256", one_line(h.sha256)), label = "dim" }
     end
     waiting = waiting + ((h.state == "pending" or h.state == "changed") and 1 or 0)
+    encoding = encoding or h.encoding_error ~= nil
     if h.error or h.unreadable then
       errors = errors + 1
       items[#items + 1] = {
         text = row("ERROR", one_line(h.error or ("could not read it: " .. tostring(h.unreadable)))),
         label = "red",
       }
+    end
+    if h.format then
+      items[#items + 1] = { text = row("format", one_line(h.format)), label = "dim" }
     end
     if type(h.hidden) == "number" and h.hidden > 0 then
       items[#items + 1] = {
@@ -798,7 +804,9 @@ local function shell_review(res, name)
   end
 
   local view = { items = items }
-  if errors > 0 then
+  if encoding then
+    view.mark, view.headline = "fail", "Fix the PowerShell script encoding and review again before approval"
+  elseif errors > 0 then
     view.mark = "fail"
     view.headline = count(errors, "hook") .. " couldn't be read or checked: open this again, then approve"
   elseif res.unrecorded then

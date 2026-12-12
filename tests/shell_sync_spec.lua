@@ -29,7 +29,7 @@ io.stderr:write("Running clutch.rex shell loader tests in " .. _VERSION .. "...\
 
 local assert_eq, assert_true = T.assert_eq, T.assert_true
 
---- A local plugin with one hook per shell, set up and loaded as `shplug`.
+--- A local plugin with one hook per POSIX-style loader, set up and loaded as `shplug`.
 local function fixture(name)
   local base = Util.join(T.tmp, name)
   local dir = Util.join(base, "plug")
@@ -335,7 +335,7 @@ T.test("an owner that lost the lock after publishing loaders doesn't prune the n
   local fired, b_ok, b_err = false, nil, nil
   local unpatch = patch(Fs, "write_file", function(orig, path, content)
     local ok, err = orig(path, content)
-    if not fired and path == Shell.loader_path("fish") then
+    if not fired and path == Shell.loader_path(Shell.SHELLS[#Shell.SHELLS]) then
       fired = true
       kill_holder()
       for sh, hook in pairs(hooks) do

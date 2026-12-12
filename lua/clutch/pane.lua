@@ -155,6 +155,20 @@ local function scan(line, hidden, invisible)
   return table.concat(out)
 end
 
+--- Check the same UTF-8 boundaries as reveal, including bytes past the review line limit.
+---@param text string
+---@return boolean
+function M.valid_utf8(text)
+  local valid = true
+  scan(text, function(bytes, code)
+    if not code and bytes:byte() >= 128 then
+      valid = false
+    end
+    return ""
+  end)
+  return valid
+end
+
 local function nothing()
   return ""
 end

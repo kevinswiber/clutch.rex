@@ -143,7 +143,7 @@ return {
 | `actions` | list or function | Rex actions to register (Command Palette and `rex do`) |
 | `keys` | list or function | Key bindings: `{ "cmd+shift+t", "action_name", args = {...} }` |
 | `settings` / `modes` | table or function | Rex settings and key modes |
-| `shell` | boolean or table | Opt in or out of the plugin's shell hooks (see [Shell hooks](#shell-hooks)) |
+| `shell` | boolean or table | Configure the plugin's shell hooks (see [Shell hooks](#shell-hooks)) |
 | `verify_signature` | boolean | Require signed commits or tags for this plugin |
 
 When several specs name the same plugin, they merge: `opts`, `settings`, and `modes` deep-merge, `keys`, `actions`, and `dependencies` combine, and other fields take the last value.
@@ -349,11 +349,13 @@ Exceptions:
 
 ## Shell hooks
 
-Plugins that ship shell integration (`shell/zsh/*.zsh`, `shell/bash/*.bash`, `shell/fish/conf.d/*.fish`) are **never enabled silently**. Add one loader line once to your shell's startup file. **Plugins: Shell Hooks > Overview and Setup** shows the line for your configuration, to copy; with the default `root` and no `XDG_DATA_HOME` it is:
+Plugins that ship shell integration (`shell/zsh/*.zsh`, `shell/bash/*.bash`, `shell/fish/conf.d/*.fish`, `shell/powershell/*.ps1`) are **never enabled silently**. Add one loader line once to your shell's startup file. **Plugins: Shell Hooks > Overview and Setup** shows the line for your configuration, to copy; with the default `root` and no `XDG_DATA_HOME` it is:
 
 - **zsh** (`~/.zshrc`): `source "$HOME/.local/share/rex/clutch/shell/init.zsh"`
 - **bash** (`~/.bashrc`): `source "$HOME/.local/share/rex/clutch/shell/init.bash"`
 - **fish** (`~/.config/fish/config.fish`): `source "$HOME/.local/share/rex/clutch/shell/init.fish"`
+
+For **PowerShell 7** or **Windows PowerShell 5.1**, copy the PowerShell line from **Overview and Setup** into `$PROFILE` for each host you use. It dot-sources `init.ps1` so hook functions stay available in new sessions. clutch.rex never edits your profile. See [PowerShell setup](docs/windows.md#powershell-hooks).
 
 The loaders are in `shell/` under the plugin root, so with `root` set, or with `XDG_DATA_HOME`, the line names that directory instead.
 
@@ -361,9 +363,15 @@ Read a plugin's hooks before you approve them: in **Plugins: Shell Hooks**, choo
 
 The one case this doesn't cover: the record couldn't be written (a full disk, say). The view then says so in red, and approving that plugin's hooks fails, but only until the Rex config reloads. After a reload an approval is held to the last review that was recorded; if none ever was, the plugin counts as never reviewed and its hooks are approved as they are. So when the view says it couldn't record what you read, open **Review Hooks** again, and approve once it shows no such error.
 
-Approve hooks in **Plugins: Shell Hooks** after an install or update brings them in (**Plugins: Last Background Run** and the script's output list hooks that wait for approval; SHA-256 pinned in `~/.local/state/rex/clutch/shell-trust.json`, automatically paused if an update modifies the hook), or opt in/out declaratively in your plugin spec (`shell = true`, `shell = false`, or `shell = { zsh = true, fish = true, bash = false }`).
+Approve hooks in **Plugins: Shell Hooks** after an install or update brings them in (**Plugins: Last Background Run** and the script's output list hooks that wait for approval; SHA-256 pinned in `~/.local/state/rex/clutch/shell-trust.json`, automatically paused if an update modifies the hook), or disable hooks in your plugin spec with `shell = false` or, for one shell, `shell = { powershell = false }`.
 
-An approved hook isn't sourced from the plugin's checkout. When clutch.rex writes the loaders, it copies each approved hook to `~/.local/share/rex/clutch/shell/hooks/<sha256>.<shell>`, checks the copy's SHA-256 against your approval, and sources the copy, so the loader runs exactly the bytes you approved even if the hook file is edited afterwards. A hook that changed since approval is left out until you approve it again. If a hook or its copy can't be hashed or written, the loaders are left as they were and the operation fails with the error; an approved hook is never dropped because it couldn't be read. Hooks enabled with `shell = true` aren't pinned to a hash and are sourced from the plugin directly.
+**Approve All Hooks** pins the current hooks for every shell, including PowerShell. To approve just the PowerShell hooks after reviewing them, run `rex do clutch_shell action=approve plugin=NAME shell=powershell`.
+
+Set `shell = true` to trust all of a plugin's current and future hooks, or `shell = { powershell = true }` to trust just its PowerShell hooks. These settings take precedence over saved approvals. PowerShell refreshes its checked copy whenever loaders sync. Enabled zsh, bash and fish hooks run directly from the checkout. Remove the setting to return to pinning or use `false` to turn hooks off.
+
+PowerShell scripts must be ASCII or valid UTF-8 with a byte order mark (BOM). Windows PowerShell 5.1 can interpret unmarked non-ASCII text as different commands. **Review Hooks** reports an encoding problem and approval refuses the script on every system. A leading UTF-8 BOM and CRLF line endings appear as format notes. A lone carriage return still appears as `\x0d` with a warning.
+
+An approved hook isn't sourced from the plugin's checkout. When clutch.rex writes the loaders, it copies each approved hook to `~/.local/share/rex/clutch/shell/hooks/<sha256>.<extension>`, checks the copy's SHA-256 against your approval, and sources the copy, so the loader runs exactly the bytes you approved even if the hook file is edited afterwards. A hook that changed since approval is left out until you approve it again. If a hook or its copy can't be hashed or written, the loaders are left as they were and the operation fails with the error; an approved hook is never dropped because it couldn't be read.
 
 Approving, revoking, and regenerating the loaders hold the same lock as install and update (see "One operation at a time" under [Security](#security)), so they never interleave with an operation that is writing the loaders. While an operation runs, they fail with "another clutch.rex operation is running"; try again when it finishes. If a hook's snapshot or a loader can't be written, the approval or revocation is reported as failed and the previous loaders and snapshots stay in place.
 
@@ -371,7 +379,7 @@ Approving, revoking, and regenerating the loaders hold the same lock as install 
 
 - **`clutch.lua` sandboxing:** Plugin self-metadata runs in an empty Lua sandbox (no globals, no bytecode) with an explicit allowlist (`name`, `main`, `dependencies`, `opts`, `shell`). Plugins cannot inject `build`, `init`, `config`, `settings`, `keys`, or `actions`. The same rules apply to every dependency it declares, at any depth: those specs are filtered by the same allowlist, never override your own spec for the same plugin, and can't configure clutch.rex itself.
 - **Plugin names:** A plugin's `name` (explicit, derived from its URL, or set by its own `clutch.lua`) must be a single directory name of letters, digits, `.`, `_`, and `-`. Names starting with `.`, ending in `.cloning`, or reserved by clutch.rex (`shell`, `clutch.rex`) are rejected, so no spec can place a plugin outside the plugin root. Letter case doesn't make a name another name (see [Letter case in names](#letter-case-in-names)): the reserved names are reserved in any case, two plugins whose names differ only in case are an error, and **Clean** never removes a directory that may be a configured plugin's under another spelling. A spec whose repo is named `clutch.rex` configures clutch.rex itself (see [Updating clutch.rex](#updating-clutchrex)); a plugin's `clutch.lua` can't.
-- **Shell hooks:** Loaders source snapshots of the approved bytes, named by their SHA-256, never a plugin's live hook file (see [Shell hooks](#shell-hooks)). Hook paths with control characters are refused, and the labels in loader comments are percent-encoded.
+- **Shell hooks:** Approvals pin SHA-256 snapshots. A spec opt-in trusts future changes too (see [Shell hooks](#shell-hooks)). Hook paths with control characters are refused, and the labels in loader comments are percent-encoded.
 - **Git hardening:** All git commands run with `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.ext.allow=never` (on Windows the hooks path is `NUL`: Git for Windows reads `/dev/null` as the directory `\dev\null` of the current drive and runs hooks it finds there); `http://` and `git://` URLs are rejected by default (`security.allow_insecure_urls = false`).
 - **Line endings:** All git commands also run with `-c core.autocrlf=false`, so plugin files are checked out byte for byte as committed, whatever your git configuration says, and a shell hook has the same SHA-256 on every machine. A plugin's own `.gitattributes` still applies. A checkout whose files git wrote with CRLF under `core.autocrlf=true` counts as having uncommitted changes; an update with `force=true` rewrites it.
 - **Staged installs:** A plugin is cloned, checked out at its locked or configured revision, and signature-checked in a hidden `.staging-*` directory under the plugin root, then moved into place. The move never replaces or deletes anything already at the plugin's directory (a directory, even an empty one, a file, or a symlink): that install fails with `<dir> already exists; not replacing it` instead. A clone that fails any step leaves nothing behind, so an unverified or wrong-revision checkout is never loaded. On macOS and Linux the move claims the plugin's directory with a `mkdir` that only one caller can win; on Ubuntu 25.10 and later, whose own `mkdir` doesn't guarantee that, clutch.rex uses GNU's (`gnumkdir`) or perl's, both of which Ubuntu installs. On Windows the move is a rename that the system refuses when the name is taken. Leftover staging directories from an interrupted install or update are removed by the next install or update. clutch.rex's own updates are staged the same way (see [Updating clutch.rex](#updating-clutchrex)).
@@ -407,7 +415,7 @@ my-plugin.rex/
 │   └── my_plugin/
 │       └── init.lua        -- exposes M.setup(opts)
 ├── plugin/                 -- optional *.lua run when the plugin loads
-└── shell/                  -- optional zsh, bash, and fish hooks
+└── shell/                  -- optional zsh, bash, fish and PowerShell hooks
 ```
 
 A single `my_plugin.lua` at the repo root also works. A repo that also ships Neovim code under `lua/` can put its Rex modules in `rex/lua/` instead; when `rex/lua/` exists, clutch.rex loads modules only from there. clutch.rex strips `.rex` and `rex-` from the repo name to guess `main`.

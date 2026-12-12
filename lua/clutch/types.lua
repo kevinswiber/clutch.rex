@@ -61,5 +61,5 @@
 ---@field actions? ClutchActionSpec[]|fun(plugin: table, actions: ClutchActionSpec[]): ClutchActionSpec[]?
 ---@field settings? table|fun(plugin: table, settings: table): table?
 ---@field modes? table<string, table>|fun(plugin: table, modes: table): table?
----@field shell? boolean|{zsh?: boolean, bash?: boolean, fish?: boolean}
+---@field shell? boolean|{zsh?: boolean, bash?: boolean, fish?: boolean, powershell?: boolean}
 ---@field verify_signature? boolean

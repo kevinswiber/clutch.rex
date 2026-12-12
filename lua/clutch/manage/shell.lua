@@ -9,7 +9,14 @@ local Win = require("clutch.core.win")
 ---@class ClutchManageShell
 local M = {}
 
-M.SHELLS = { "zsh", "bash", "fish" }
+---@alias ClutchShellName "zsh"|"bash"|"fish"|"powershell"
+
+---@type ClutchShellName[]
+M.SHELLS = { "zsh", "bash", "fish", "powershell" }
+
+local function extension(sh)
+  return sh == "powershell" and "ps1" or sh
+end
 
 ---@return string
 function M.loader_dir()
@@ -41,12 +48,24 @@ local PLAIN_PATH = "^[%w%._%-/+:@,=]+$"
 
 --- The line that makes `sh` load its hooks, for its startup file: it sources the loader where
 --- this configuration writes it (`M.loader_path`), so it is right for any `root`. A loader
---- under the home directory is written with `$HOME`, so the line works on another machine with
+--- for zsh, bash or fish under the home directory is written with `$HOME`, so the line works on another machine with
 --- the same layout; any other path is written out, quoted for `sh` when it needs it.
----@param sh "zsh"|"bash"|"fish"
+---@param sh ClutchShellName
 ---@return string
 function M.snippet(sh)
   local path = Util.norm(M.loader_path(sh))
+  if sh == "powershell" then
+    -- Keep the profile line ASCII even for a profile read in the local code page
+    -- by Windows PowerShell 5.1. Curly quotes are string delimiters in PowerShell.
+    local quoted = path:gsub("'", "''")
+    if quoted:find("[^ -~]") then
+      quoted = quoted:gsub("[%%\128-\255%c]", function(c)
+        return ("%%%02X"):format(c:byte())
+      end)
+      return ". ([Uri]::UnescapeDataString('" .. quoted .. "'))"
+    end
+    return ". '" .. quoted .. "'"
+  end
   local home = Util.norm(Platform.home())
   if home ~= "" and home ~= "/" and path:sub(1, #home + 1) == home .. "/" then
     local rest = path:sub(#home + 1)
@@ -67,10 +86,10 @@ function M.snippet(sh)
   return "source '" .. path:gsub("'", "'\\''") .. "'"
 end
 
----@param shell_name "zsh"|"bash"|"fish"
+---@param shell_name ClutchShellName
 ---@return string
 function M.loader_path(shell_name)
-  return Util.join(M.loader_dir(), "init." .. shell_name)
+  return Util.join(M.loader_dir(), "init." .. extension(shell_name))
 end
 
 --- SHA-256 of the file at `path`, in hex, with whichever tool the system has (`shasum`,
@@ -131,14 +150,14 @@ end
 
 --- Discover shell hook files inside an installed plugin directory.
 ---@param plugin table
----@return table<"zsh"|"bash"|"fish", {rel: string, path: string}[]>
+---@return table<ClutchShellName, {rel: string, path: string}[]>
 function M.discover(plugin)
-  local found = { zsh = {}, bash = {}, fish = {} }
+  local found = { zsh = {}, bash = {}, fish = {}, powershell = {} }
   if not plugin or not plugin.dir or plugin.virtual or not plugin._.installed then
     return found
   end
 
-  local seen = { zsh = {}, bash = {}, fish = {} }
+  local seen = { zsh = {}, bash = {}, fish = {}, powershell = {} }
   local function add(sh, rel, abs_path)
     if not is_safe_rel_path(rel) then
       return
@@ -160,11 +179,12 @@ function M.discover(plugin)
     end
   end
 
-  -- 2. Standard directory conventions: shell/zsh/*.zsh, shell/bash/*.bash, shell/fish/(conf.d/)?*.fish
+  -- 2. Standard directory conventions.
   if Fs.is_dir(Util.join(plugin.dir, "shell")) then
     local conventions = {
       zsh = { { dir = Util.join(plugin.dir, "shell", "zsh"), pat = "*.zsh" } },
       bash = { { dir = Util.join(plugin.dir, "shell", "bash"), pat = "*.bash" } },
+      powershell = { { dir = Util.join(plugin.dir, "shell", "powershell"), pat = "*.ps1" } },
       fish = {
         { dir = Util.join(plugin.dir, "shell", "fish", "conf.d"), pat = "*.fish" },
         { dir = Util.join(plugin.dir, "shell", "fish"), pat = "*.fish" },
@@ -215,19 +235,15 @@ function M.save_trust(trust)
 end
 
 ---@param plugin table
----@param sh "zsh"|"bash"|"fish"
----@return boolean|nil explicit true/false from user spec, or nil if unspecified
+---@param sh ClutchShellName
+---@return boolean|nil true opts into updates, false disables, nil requires approval
 local function spec_shell_pref(plugin, sh)
-  if plugin.shell == true then
-    return true
-  elseif plugin.shell == false then
-    return false
-  elseif type(plugin.shell) == "table" then
-    if plugin.shell[sh] == true then
-      return true
-    elseif plugin.shell[sh] == false then
-      return false
-    end
+  local pref = plugin.shell
+  if type(pref) == "table" then
+    pref = pref[sh]
+  end
+  if type(pref) == "boolean" then
+    return pref
   end
   return nil
 end
@@ -250,6 +266,25 @@ local function hook_state(pref, stored, digest)
     return "error"
   end
   return stored == digest and "approved" or "changed"
+end
+
+local BOM = "\239\187\191"
+
+-- Review reads UTF-8. Windows PowerShell 5.1 reads unmarked scripts in the system
+-- code page, where a continuation byte can become a closing quote.
+---@param text string
+---@return string? reason
+local function encoding_error(text)
+  if not text:find("[\128-\255]") then
+    return nil
+  end
+  if text:sub(1, 3) ~= BOM then
+    return "non-ASCII text without a UTF-8 BOM. Windows PowerShell reads it in the system code page"
+  end
+  if not require("clutch.pane").valid_utf8(text) then
+    return "invalid UTF-8 after the UTF-8 BOM"
+  end
+  return nil
 end
 
 --- Compute shell hook status across all configured plugins.
@@ -301,6 +336,15 @@ function M.status(opts)
               local digest = M.sha256(h.path)
               local state = hook_state(pref, trusted_sh[h.rel], digest)
               local herr
+              if sh == "powershell" and (state == "approved" or state == "enabled") then
+                local text = Fs.read_all(h.path)
+                herr = text and encoding_error(text)
+                if not text or not digest then
+                  state = "error"
+                elseif herr then
+                  state = "changed"
+                end
+              end
               if state == "pending" then
                 plugin_pending[#plugin_pending + 1] = sh
               elseif state == "error" then
@@ -339,18 +383,14 @@ function M.status(opts)
     end
   end
 
+  local loaders, snippets = {}, {}
+  for _, sh in ipairs(M.SHELLS) do
+    loaders[sh], snippets[sh] = M.loader_path(sh), M.snippet(sh)
+  end
   return {
     loader_dir = M.loader_dir(),
-    loaders = {
-      zsh = M.loader_path("zsh"),
-      bash = M.loader_path("bash"),
-      fish = M.loader_path("fish"),
-    },
-    snippets = {
-      zsh = M.snippet("zsh"),
-      bash = M.snippet("bash"),
-      fish = M.snippet("fish"),
-    },
+    loaders = loaders,
+    snippets = snippets,
     plugins = plugins,
     pending = pending,
     changed = changed,
@@ -482,6 +522,28 @@ local function digest_of(content, copy)
   return digest, nil
 end
 
+-- Validate and hash the same bytes even when the user approves without a review.
+local function approval_digest(sh, path)
+  if sh ~= "powershell" then
+    return M.sha256(path), "Could not compute SHA-256"
+  end
+  local text, err = Fs.read_all(path)
+  if not text then
+    return nil, err
+  end
+  local reason = encoding_error(text)
+  if reason then
+    return nil, reason
+  end
+  local dir, why = reserve_scratch()
+  if not dir then
+    return nil, why
+  end
+  local digest, derr = digest_of(text, Util.join(dir, "hook"))
+  Fs.rm_rf(dir)
+  return digest, derr
+end
+
 --- A plugin's shell hooks to read before approving them: each hook's state and its text. The
 --- text is made safe to print and nothing in it is left unseen (`Pane.reveal`): `hidden` counts
 --- what had to be written out. `more` is how many lines past `M.REVIEW_LINES` are left out.
@@ -530,6 +592,24 @@ function M.review(plugin_name)
             tostring(derr)
           )
         end
+        if sh == "powershell" then
+          hook.encoding_error = encoding_error(text)
+          hook.error = hook.encoding_error or hook.error
+          -- Hash the original bytes above. Only the displayed copy loses the
+          -- leading BOM and paired CRs, before any final newline is added.
+          local notes = {}
+          if text:sub(1, 3) == BOM then
+            notes[#notes + 1] = "UTF-8 BOM"
+            text = text:sub(4)
+          end
+          if text:find("\r\n", 1, true) then
+            notes[#notes + 1] = "CRLF line endings"
+            text = text:gsub("\r\n", "\n")
+          end
+          if #notes > 0 then
+            hook.format = table.concat(notes, ", ")
+          end
+        end
         local lines, hidden, count = {}, 0, 0
         -- A last line without a newline is a line; the end of a file that ends in one is not.
         if text ~= "" and text:sub(-1) ~= "\n" then
@@ -548,6 +628,9 @@ function M.review(plugin_name)
         hook.more = math.max(0, count - M.REVIEW_LINES)
       end
       hook.state = hook_state(pref, stored[h.rel], hook.sha256)
+      if hook.encoding_error and (hook.state == "approved" or hook.state == "enabled") then
+        hook.state = "changed"
+      end
       shown[sh .. ":" .. h.rel] = hook.sha256 or ""
       review.hooks[#review.hooks + 1] = hook
     end
@@ -565,7 +648,7 @@ end
 
 --- Query whether a plugin's shell hooks are currently active (`enabled` or `approved`).
 ---@param plugin_name string
----@param shell_name? "zsh"|"bash"|"fish"
+---@param shell_name? ClutchShellName
 ---@return boolean active
 ---@return "enabled"|"approved"|"pending"|"changed"|"disabled"|"error"|"none" state
 ---@return table? entry
@@ -645,7 +728,7 @@ end
 --- when the hook couldn't be read or the snapshot couldn't be reserved, written, or renamed into
 --- place. An error is not drift: the caller must not publish loaders without this hook.
 ---@param path string
----@param sh "zsh"|"bash"|"fish"
+---@param sh ClutchShellName
 ---@param digest string
 ---@return string? snapshot
 ---@return "changed"|"error"|nil why
@@ -654,6 +737,9 @@ local function snapshot(path, sh, digest)
   local content, rerr = Fs.read_file(path)
   if not content then
     return nil, "error", ("could not read %s: %s"):format(path, tostring(rerr))
+  end
+  if sh == "powershell" and encoding_error(content) then
+    return nil, "changed", nil
   end
   local dir = M.hooks_dir()
   -- `mkdir -p` would recreate the plugin root if another process removed it after this run
@@ -699,7 +785,7 @@ local function snapshot(path, sh, digest)
     Fs.rm_rf(reserved)
     return nil, "changed", nil
   end
-  local final = Util.join(dir, digest .. "." .. sh)
+  local final = Util.join(dir, digest .. "." .. extension(sh))
   Oplock.ensure()
   local renamed, nerr = os.rename(tmp, final)
   Fs.rm_rf(reserved)
@@ -726,17 +812,18 @@ local function prune_snapshots(keep)
   end
 end
 
---- Regenerate managed `<root>/shell/init.{zsh,bash,fish}` from enabled and approved hooks.
+--- Regenerate managed `<root>/shell/init.{zsh,bash,fish,ps1}` from enabled and approved hooks.
 ---
 --- An approved hook is sourced from a snapshot of the bytes that were approved (see `snapshot`),
 --- never from the plugin's checkout, so editing the hook after approval can't change what runs.
---- A hook enabled with `shell = true` isn't pinned to a hash, so it is sourced from the plugin.
+--- With `shell = true` PowerShell refreshes its snapshot at every sync so the bytes we
+--- checked for encoding are the ones it runs. The other shells read the checkout directly.
 ---
 --- Call only while holding the operation lock (`M.sync_loaders` takes it).
 ---@return table status `error` is set when a loader couldn't be written
 local function sync_unlocked()
   local st = M.status()
-  local active = { zsh = {}, bash = {}, fish = {} }
+  local active = { zsh = {}, bash = {}, fish = {}, powershell = {} }
   local trust = M.load_trust()
   local keep = {}
   local snapshot_errors = {}
@@ -745,15 +832,18 @@ local function sync_unlocked()
     for _, sh in ipairs(M.SHELLS) do
       for _, h in ipairs(p.shells[sh] or {}) do
         local source
-        if h.state == "enabled" then
+        if h.state == "enabled" and sh ~= "powershell" then
           source = h.path
         elseif h.state == "error" then
           snapshot_errors[#snapshot_errors + 1] = h.error
-        elseif h.state == "approved" then
-          local approved = trust[p.name] and trust[p.name][sh] and trust[p.name][sh][h.rel]
+        elseif h.state == "approved" or h.state == "enabled" then
+          local digest = h.sha256
+          if h.state == "approved" then
+            digest = trust[p.name] and trust[p.name][sh] and trust[p.name][sh][h.rel]
+          end
           local why, serr
-          if type(approved) == "string" then
-            source, why, serr = snapshot(h.path, sh, approved)
+          if type(digest) == "string" then
+            source, why, serr = snapshot(h.path, sh, digest)
           end
           if source then
             keep[Util.norm(source)] = true
@@ -841,6 +931,17 @@ local function sync_unlocked()
   end
   publish("fish", fish_lines)
 
+  -- Windows PowerShell 5.1 needs a UTF-8 BOM. Only the loader gets one: the
+  -- snapshot must keep exactly the bytes the user approved. Dot-source in the
+  -- profile's scope so functions survive after the loader returns.
+  local ps_lines = { BOM .. header }
+  for _, item in ipairs(active.powershell) do
+    local path = "($PSScriptRoot + '/hooks/" .. Util.basename(item.path) .. "')"
+    ps_lines[#ps_lines + 1] = comment(item)
+    ps_lines[#ps_lines + 1] = "if (Test-Path -LiteralPath " .. path .. " -PathType Leaf) { . " .. path .. " }"
+  end
+  publish("powershell", ps_lines)
+
   -- Prune only once every loader points at this run's snapshots: a loader we failed to write
   -- still sources the snapshots of an earlier run.
   if #errors > 0 then
@@ -888,7 +989,7 @@ local function apply(what)
 end
 
 ---@param plugin_name string
----@param shell_name? "zsh"|"bash"|"fish"
+---@param shell_name? ClutchShellName
 ---@return boolean ok
 ---@return string? err
 local function approve_unlocked(plugin_name, shell_name)
@@ -921,9 +1022,9 @@ local function approve_unlocked(plugin_name, shell_name)
     if #hooks > 0 then
       trust[plugin_name][sh] = trust[plugin_name][sh] or {}
       for _, h in ipairs(hooks) do
-        local digest = M.sha256(h.path)
+        local digest, why = approval_digest(sh, h.path)
         if not digest then
-          return false, "Could not compute SHA-256 for " .. h.path
+          return false, h.path .. ": " .. tostring(why)
         end
         local seen = read and (read[sh .. ":" .. h.rel] or false)
         if seen == false then
@@ -958,7 +1059,7 @@ end
 --- Approve and SHA-256-pin shell hooks for a plugin (all shells or one specific shell), and
 --- regenerate the loaders. Holds the operation lock; fails if another operation is running.
 ---@param plugin_name string
----@param shell_name? "zsh"|"bash"|"fish"
+---@param shell_name? ClutchShellName
 ---@return boolean ok
 ---@return string? err
 function M.approve(plugin_name, shell_name)
@@ -971,7 +1072,7 @@ end
 --- loaders. Holds the operation lock; fails if another operation is running, since that
 --- operation could otherwise publish loaders from the trust it read before the revocation.
 ---@param plugin_name string
----@param shell_name? "zsh"|"bash"|"fish"
+---@param shell_name? ClutchShellName
 ---@return boolean ok
 ---@return string? err
 function M.revoke(plugin_name, shell_name)

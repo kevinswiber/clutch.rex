@@ -18,7 +18,7 @@ my-plugin.rex/
 │       ├── init.lua          # main module exposing M.setup(opts)
 │       └── helpers.lua       # require("my_plugin.helpers")
 ├── plugin/                   # optional: *.lua auto-sourced when the plugin loads
-├── shell/                    # optional: zsh/bash/fish hooks
+├── shell/                    # optional: zsh/bash/fish/PowerShell hooks
 └── tests/                    # optional: test suite
 ```
 
@@ -113,9 +113,17 @@ return {
 
 ## Shell Hooks
 
-Users can read your hooks before they approve them (**Plugins: Shell Hooks > your plugin > Review Hooks**), with every character that doesn't show written out (`\x1b`, `\u{200b}`) and counted as a warning. Keep hooks short and plain: printable text and tabs, no raw control characters (write an escape the way your shell spells it, such as `$'\e'` or `\033`), and at most 400 lines, since the view stops there.
+Users can read your hooks before they approve them (**Plugins: Shell Hooks > your plugin > Review Hooks**), with hidden characters written out (`\x1b`, `\u{200b}`) and counted as warnings. For PowerShell, a leading UTF-8 BOM and CRLF line endings appear as format notes. A lone carriage return still triggers a warning. Keep hooks short and plain: printable text and tabs, no raw control characters (write an escape the way your shell spells it, such as `$'\e'` or `\033`), and at most 400 lines, since the view stops there.
 
-Hooks under `shell/zsh/*.zsh`, `shell/bash/*.bash`, and `shell/fish/(conf.d/)?*.fish` (or the paths your `clutch.lua` names in `shell`) run only after the user approves them. An approved hook is sourced from a copy that clutch.rex keeps under its own data directory (`shell/hooks/<sha256>.<shell>`), not from your repository, so inside the hook `$0`, `${BASH_SOURCE[0]}`, and `status filename` name that copy. Don't locate sibling files relative to the hook; anything else it sources hasn't been approved by the user anyway. Hook paths may not contain control characters.
+Hooks under `shell/zsh/*.zsh`, `shell/bash/*.bash`, `shell/fish/(conf.d/)?*.fish` and `shell/powershell/*.ps1` (or the paths your `clutch.lua` names in `shell`) need approval by default. Users can opt into future changes with `shell = true` or a per-shell setting. In that case zsh, bash and fish read the checkout directly and PowerShell gets a fresh snapshot on sync. An approved hook is sourced from a copy that clutch.rex keeps under its own data directory (`shell/hooks/<sha256>.<extension>`), not from your repository, so inside the hook `$0`, `${BASH_SOURCE[0]}`, and `status filename` name that copy. Don't locate sibling files relative to the hook; anything else it sources hasn't been approved by the user anyway. Hook paths may not contain control characters.
+
+Put a PowerShell hook in `shell/powershell/` with a `.ps1` extension or declare a relative path in the plugin's `clutch.lua` as shown here.
+
+```lua
+return { shell = { powershell = "hooks/init.ps1" } }
+```
+
+The loader dot-sources the approved script in the profile's scope. Define functions there and avoid changing the caller's working directory or preferences. Inside the hook, `$PSScriptRoot` is the snapshots directory. Save scripts containing non-ASCII characters as UTF-8 with a BOM. ASCII scripts need no BOM. Approval enforces this on every platform because Windows PowerShell 5.1 can parse unmarked scripts differently from the text a user reviewed. clutch.rex preserves the approved bytes exactly.
 
 ## Build Hooks
 
