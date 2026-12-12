@@ -34,19 +34,20 @@ function M.register()
   rex.action({
     name = "clutch_status",
     title = "Plugins: Status",
-    description = "Inspect installed, loaded, lazy, and cleanable Rex plugins.",
+    description = "List every plugin: loaded, lazy, missing, or broken, and what it is checked out at.",
     category = category,
     keywords = "plugins clutch status list",
     run = function(ctx)
       if UI.is_interactive(ctx) then
-        UI.show_status(ctx)
+        UI.report("status", nil, ctx)
         return
       end
       return Manage.status()
     end,
   })
 
-  -- The read-only reports (health, verify, profile, log, a clean dry run) answer with their data.
+  -- The read-only reports (status, health, verify, profile, log, a clean dry run) answer with
+  -- their data.
   -- Started from the palette or a key they open the report viewer instead (`UI.report`), which
   -- asks the same action for that data from its pane: there `ctx.origin` is "api", so the action
   -- answers. Keep it that way: an action that opened a pane for every caller would loop.

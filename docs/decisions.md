@@ -2033,8 +2033,8 @@ the status line: `q` or Ctrl-C closes the view while the run works, any key once
 returns when the run ends. When the pane can't open (`ui.pane = false`, no session, an older
 Rex), the pickers answer as before.
 
-The read-only reports follow (Health Check, Verify Integrity, Startup Profile, Log, and the
-Clean Unused dry run): from the palette or a key, each opens the pane running
+The read-only reports follow (Status, Health Check, Verify Integrity, Startup Profile, Log, and
+the Clean Unused dry run): from the palette or a key, each opens the pane running
 `bin/clutch.lua cmd=report report=NAME pane=true` (`clutch.report`). The report has to be made
 where the loaded plugins, their load errors, and their timings are, in the server; so the
 viewer asks the report's own action for it with `rex.invoke`, which a script may use for the
@@ -2044,6 +2044,17 @@ the palette's (open the pane) the way it already told scripts from people. The p
 once and says what it is doing while the action works; nothing is computed in the action that
 opened it. The lines are wrapped to the pane under their own text, problems first, with one
 line at the end that says what they come to.
+
+Status is a report too (2026-12-11). It was a picker that did two jobs: a list of plugins to
+read, each row's state cut to one subtitle, and the way to choose a plugin, whose own picker
+mixed things to do (Update, Restore, Build) with rows that only said something (its directory,
+its error). Now **Plugins: Status** is a table in the pane: state, name, and what the plugin is
+checked out at, problems first with what is wrong under them. Choosing stays in the palette:
+**Plugins: Manage… > Manage a Plugin…** lists the plugins, and a plugin's picker holds only what
+can be done with it, the first being Details, which opens that plugin's status in the pane
+(`report=status plugin=NAME`): every fact on a line of its own, and a load error with its
+traceback. Both views come from one answer of `clutch_status`. The price is one more step from
+**Plugins: Status** to a plugin's actions, which now start at **Plugins: Manage…**.
 
 A report can be longer than the pane, and a reader starts at the top, so the viewer draws the
 screen itself (`clutch.pane`): when the lines don't fit it shows a page and scrolls with the
@@ -2078,10 +2089,10 @@ close than the run view, and nothing to build on when a view needs to act on a r
   the call waits on the client to relay it). Every function that opens the pane takes the
   action's context and answers with the pickers then. Not reproduced with a second server: this
   follows from the Rex docs ("Where Lua Runs") and decision 3's measurements.
-- Status and Shell Hooks are still pickers, with the limits above, and so is every report when
-  the pane is off. Most of the icon names the pickers use are not among the 16 Rex documents; by
-  its documentation such a row gets no icon and a warning (not observed: no app was attached to
-  the scratch server).
+- Shell Hooks is still a picker, with the limits above, and so is every report when the pane
+  is off (Status is then the list of plugins, and Details a list of facts). Most of the icon
+  names the pickers use are not among the 16 Rex documents; by its documentation such a row
+  gets no icon and a warning (not observed: no app was attached to the scratch server).
 - A report is made inside an action, so it has the action's 30 seconds, as it had in the
   picker; the pane shows no progress meanwhile, only what it is waiting for.
 - A report needs clutch.rex's actions (`actions.enabled`); with them off there is no palette
@@ -2095,6 +2106,7 @@ close than the run view, and nothing to build on when a view needs to act on a r
   reads files.
 
 **Revisit if:** Rex adds a notification call or richer prompts (updating rows, long text, keys);
-a view in the pane wants to act on a row, as Status and Shell Hooks would (`clutch.pane` reads
-keys and draws the screen already; it has no selection yet); or people want per-plugin progress, which needs the runner to report each job as it
-ends rather than in batch order.
+a view in the pane wants to act on a row, as Shell Hooks would, or as Status would if choosing a
+plugin from its table turns out to be missed (`clutch.pane` reads keys and draws the screen
+already; it has no selection yet); or people want per-plugin progress, which needs the runner
+to report each job as it ends rather than in batch order.

@@ -1,7 +1,7 @@
 -- The report viewer: `rex do <clutch.rex>/bin/clutch.lua cmd=report report=NAME [plugin=NAME]`.
 --
--- Shows one read-only report: health, verify, profile, log, or clean (what Clean Unused would
--- remove). The report itself is made by the Rex server, where the loaded plugins, their load
+-- Shows one read-only report: status (every plugin, or one in detail), health, verify, profile,
+-- log, or clean (what Clean Unused would remove). The report itself is made by the Rex server, where the loaded plugins, their load
 -- errors, and their timings are: the viewer asks the report's action for it (`rex.invoke`,
 -- which a script may use for the config's actions) and turns the answer into lines. So it needs
 -- a server whose config set clutch.rex up with its actions on, and it never changes anything.
@@ -227,6 +227,388 @@ local function clean(res)
   return view
 end
 
+--- `text` and spaces up to `width` columns.
+---@param text string
+---@param width integer
+---@return string
+local function pad(text, width)
+  return text .. string.rep(" ", math.max(0, width - Pane.width(text)))
+end
+
+--- The widest a name may make the table's name column. A longer name pushes its own row out.
+local NAME_COLUMNS = 24
+
+--- A load error in two parts: what went wrong, and the stack traceback Lua added to it (its
+--- lines, without "stack traceback:"; none when there is no traceback).
+---@param err any
+---@return string message
+---@return string[] trace
+local function error_parts(err)
+  local text = tostring(err)
+  local at = text:find("\n%s*stack traceback:")
+  if not at then
+    return one_line(text), {}
+  end
+  local trace = {}
+  for raw in text:sub(at + 1):gmatch("[^\n]+") do
+    local line = one_line(raw)
+    if line ~= "" and line ~= "stack traceback:" then
+      trace[#trace + 1] = line
+    end
+  end
+  return one_line(text:sub(1, at - 1)), trace
+end
+
+--- `Builds.needs_build`'s reason when the build ran and failed: then the failure says it all.
+local BUILD_FAILED = "the last build failed"
+
+--- Why a plugin's checkout is incomplete, in `Git.incomplete_reason`'s own words: they say how
+--- to finish it (run it again, and when that takes `force=true`), for an update and a restore
+--- alike. Unfinished submodules name no fix there, so theirs is added.
+---@param p table one of `Manage.status().plugins`
+---@return string
+local function incomplete_reason(p)
+  local reason = one_line(p.incomplete)
+  if p.submodules_incomplete then
+    reason = reason .. " (run Plugins: Update or Plugins: Restore)"
+  end
+  return reason
+end
+
+--- What being held back means for a plugin, before `cause`: it was kept from loading, or it
+--- loaded and the loader reads no more of its modules (`Loader.held_back_now`). Nothing for a
+--- plugin that isn't held back.
+---@param p table
+---@param cause string
+---@return string
+local function held(p, cause)
+  if not p.held_back then
+    return cause
+  end
+  return (p.loaded and "loaded, but reads no more of its modules: " or "not loaded: ") .. cause
+end
+
+--- A plugin stays held back until the config loads again, also after what held it back is gone
+--- (the build ran, the checkout was finished): what to say then.
+---@param p table
+---@return string
+local function held_over(p)
+  return "what held it back is gone"
+    .. (type(p.held_back_reason) == "string" and (" (" .. one_line(p.held_back_reason) .. ")") or "")
+    .. ": run Plugins: Reload Rex Config"
+end
+
+--- One plugin's state as the Status table shows it: the label, how it ranks (problems first),
+--- the label's color, and for a problem what is wrong.
+---@param p table one of `Manage.status().plugins`
+---@return string label
+---@return integer rank
+---@return string color
+---@return string? reason
+local function plugin_state(p)
+  if p.error then
+    -- Without the traceback: the plugin's own status has it.
+    return "ERROR", 1, "red", (error_parts(p.error))
+  elseif p.broken then
+    return "broken", 2, "red", one_line(p.broken)
+  elseif not p.installed then
+    return "missing", 3, "yellow", nil
+  elseif p.incomplete then
+    return p.held_back and "held back" or "incomplete", 4, "yellow", held(p, incomplete_reason(p))
+  elseif p.needs_build then
+    local reason = "needs build: " .. one_line(p.needs_build)
+    if p.build and p.build.error then
+      reason = reason .. " (" .. one_line(p.build.error) .. ")"
+    end
+    return p.held_back and "held back" or "unbuilt", 5, "yellow", held(p, reason)
+  elseif p.held_back then
+    -- `held_back` is the running config's state; the checkout and the build were just read
+    -- from disk and are fine. The plugin is no healthier for that until the config reloads.
+    return "held back", 5, "yellow", held(p, held_over(p))
+  elseif p.loaded then
+    return "loaded", 6, "green", nil
+  elseif p.lazy and p.cond ~= false then
+    return "lazy", 7, "plain", nil
+  elseif p.cond == false then
+    return "cond=false", 9, "dim", nil
+  end
+  return "installed", 8, "plain", nil
+end
+
+--- What a plugin is checked out at: its tag, else its branch and commit.
+---@param p table
+---@return string?
+local function version(p)
+  if p.tag then
+    return one_line(p.tag)
+  elseif p.branch and p.commit then
+    return one_line(p.branch) .. "@" .. one_line(p.commit)
+  elseif p.commit then
+    return one_line(p.commit)
+  end
+  return nil
+end
+
+--- Status: every plugin in one table (state, name, what it is checked out at, and what else
+--- there is to know), problems first with what is wrong under them; then what the config
+--- disables and what Clean Unused would remove.
+---@param res table `Manage.status()`
+---@return table view a `ClutchPaneView` without its title
+local function status_table(res)
+  local plugins, width = {}, 0
+  for i, p in ipairs(list(res.plugins)) do
+    local label, rank, color, reason = plugin_state(p)
+    local name = Pane.clean(one_line(p.name))
+    plugins[#plugins + 1] = { at = i, p = p, name = name, label = label, rank = rank, color = color, reason = reason }
+    width = math.max(width, Pane.width(name))
+  end
+  local disabled, unused = {}, {}
+  for _, name in ipairs(list(res.disabled)) do
+    disabled[#disabled + 1] = Pane.clean(one_line(name))
+  end
+  for _, c in ipairs(list(res.to_clean)) do
+    unused[#unused + 1] = { name = Pane.clean(one_line(c.name)), dir = one_line(c.dir) }
+    width = math.max(width, Pane.width(unused[#unused].name))
+  end
+  width = math.min(width, NAME_COLUMNS)
+  -- Wrapped lines go under the column after the name.
+  local indent = 13 + width + 2
+  table.sort(plugins, function(a, b)
+    if a.rank ~= b.rank then
+      return a.rank < b.rank
+    end
+    return a.at < b.at
+  end)
+
+  local items, counts, order = {}, {}, {}
+  for _, e in ipairs(plugins) do
+    local p = e.p
+    if not counts[e.label] then
+      counts[e.label] = 0
+      order[#order + 1] = e.label
+    end
+    counts[e.label] = counts[e.label] + 1
+    local notes = { version(p) }
+    notes[#notes + 1] = (p.virtual and "virtual") or (p.dev and "dev") or (p.local_plugin and "local") or nil
+    notes[#notes + 1] = p.pin and "pinned" or nil
+    notes[#notes + 1] = p.dirty and "dirty" or nil
+    notes[#notes + 1] = (p.loaded and type(p.load_time_ms) == "number") and fmt_ms(p.load_time_ms) or nil
+    notes[#notes + 1] = (p.me and p.managed == false) and "does not update itself" or nil
+    local text = pad(e.name, width) .. "  " .. table.concat(notes, " · ")
+    items[#items + 1] = { text = (row(e.label, text):gsub(" +$", "")), label = e.color, indent = indent }
+    if e.reason then
+      items[#items + 1] = { text = string.rep(" ", 13) .. e.reason, indent = 13 }
+    end
+  end
+  if #plugins > 0 and (#disabled > 0 or #unused > 0) then
+    items[#items + 1] = ""
+  end
+  for _, name in ipairs(disabled) do
+    items[#items + 1] = { text = row("disabled", name), label = "dim" }
+  end
+  for _, c in ipairs(unused) do
+    items[#items + 1] = { text = row("unused", pad(c.name, width) .. "  " .. c.dir), label = "dim", indent = indent }
+  end
+
+  local where = {}
+  if type(res.root) == "string" then
+    where[#where + 1] = "plugins in " .. one_line(res.root)
+  end
+  if type(res.lockfile) == "string" then
+    where[#where + 1] = "lockfile " .. one_line(res.lockfile)
+  end
+  if #where > 0 then
+    items[#items + 1] = ""
+    items[#items + 1] = { text = "  " .. table.concat(where, " · "), style = "dim" }
+  end
+
+  local view = { items = items }
+  if #plugins == 0 then
+    table.insert(items, 1, { text = "  No plugins in the config", style = "dim" })
+    return view
+  end
+  local parts = {}
+  for _, label in ipairs(order) do
+    parts[#parts + 1] = label == "ERROR" and count(counts[label], "error") or (counts[label] .. " " .. label)
+  end
+  view.headline = count(#plugins, "plugin") .. ": " .. table.concat(parts, ", ")
+  if #disabled > 0 then
+    view.headline = view.headline .. " · " .. #disabled .. " disabled"
+  end
+  if #unused > 0 then
+    view.headline = view.headline .. " · " .. #unused .. " unused"
+  end
+  local worst = plugins[1].rank
+  view.mark = (worst <= 2 and "fail") or (worst <= 5 and "warn") or "ok"
+  return view
+end
+
+--- Status of one plugin: everything `Manage.status()` knows about it, a fact to a line.
+---@param res table `Manage.status()`
+---@param name string
+---@return table view a `ClutchPaneView` without its title
+local function status_plugin(res, name)
+  local p
+  for _, candidate in ipairs(list(res.plugins)) do
+    if candidate.name == name then
+      p = candidate
+    end
+  end
+  local items = {}
+  ---@param label string
+  ---@param text string
+  ---@param color? string
+  local function fact(label, text, color)
+    items[#items + 1] = { text = row(label, text), label = color or "dim" }
+  end
+  if not p then
+    for _, other in ipairs(list(res.disabled)) do
+      if other == name then
+        fact("state", "disabled in the config")
+        return { items = items }
+      end
+    end
+    for _, c in ipairs(list(res.to_clean)) do
+      if c.name == name then
+        fact("state", "unused: no longer in the config. Plugins: Clean Unused removes it")
+        fact("directory", one_line(c.dir))
+        return { items = items }
+      end
+    end
+    return { items = items, mark = "fail", headline = "No plugin named " .. one_line(name) }
+  end
+
+  local view = { items = items }
+  local why = load_reason(p.load_reason)
+  if not p.installed then
+    fact("state", "not installed", "yellow")
+    view.mark, view.headline = "warn", "Not installed"
+  elseif p.loaded then
+    -- Held back after it loaded: what it has read keeps working, and it reads nothing more.
+    fact(
+      "state",
+      "loaded"
+        .. (type(p.load_time_ms) == "number" and (" in " .. fmt_ms(p.load_time_ms)) or "")
+        .. (why ~= "" and (" (" .. why .. ")") or "")
+        .. (p.held_back and ", but held back: it reads no more of its modules" or ""),
+      p.held_back and "yellow" or "green"
+    )
+  elseif p.held_back then
+    fact("state", "not loaded: held back", "yellow")
+  elseif p.cond == false then
+    fact("state", "not loaded: cond is false")
+  elseif p.lazy then
+    fact("state", "lazy: not loaded yet")
+  else
+    fact("state", "installed, not loaded")
+  end
+  if p.error then
+    local message, trace = error_parts(p.error)
+    fact("ERROR", message, "red")
+    for _, line in ipairs(trace) do
+      items[#items + 1] = { text = string.rep(" ", 13) .. line, style = "dim", indent = 15 }
+    end
+    view.mark, view.headline = "fail", "Failed to load"
+  end
+  if p.broken then
+    fact("broken", one_line(p.broken), "red")
+    view.mark, view.headline = "fail", "Its directory can't be used"
+  end
+  -- What being held back did: kept it from loading, or stopped it reading more.
+  local blocked = p.held_back and (p.loaded and "Reads no more of its modules" or "Not loaded") or nil
+  if p.incomplete then
+    fact("checkout", incomplete_reason(p), "yellow")
+    if p.discard_incomplete or p.checkout_incomplete then
+      items[#items + 1] = {
+        text = string.rep(" ", 13)
+          .. "force=true discards uncommitted changes to its tracked files: save what you want to keep first",
+        style = "dim",
+        indent = 13,
+      }
+    end
+    if not view.mark then
+      view.mark = "warn"
+      view.headline = blocked and (blocked .. ": the checkout is incomplete") or "The checkout is incomplete"
+    end
+  end
+  if p.needs_build then
+    if not (p.build and p.build.error and p.needs_build == BUILD_FAILED) then
+      fact("build", "needs to run: " .. one_line(p.needs_build), "yellow")
+    end
+    if not view.mark then
+      view.mark, view.headline = "warn", blocked and (blocked .. ": needs a build") or "Needs a build"
+    end
+  end
+  if p.held_back and not p.incomplete and not p.needs_build then
+    fact("held back", held_over(p), "yellow")
+    if not view.mark then
+      view.mark, view.headline = "warn", blocked .. " until the Rex config reloads"
+    end
+  end
+  if p.build and p.build.error then
+    fact("build", "last run failed: " .. one_line(p.build.error), "red")
+  elseif p.build and p.build.commit and not p.needs_build then
+    fact(
+      "build",
+      "last ran at " .. one_line(p.build.commit) .. (p.build.adopted and " (assumed: not run by clutch.rex)" or "")
+    )
+  end
+
+  if p.commit then
+    fact(
+      "commit",
+      one_line(p.commit)
+        .. (p.branch and (" on " .. one_line(p.branch)) or "")
+        .. (p.tag and (", tag " .. one_line(p.tag)) or "")
+        .. (p.dirty and ", with uncommitted changes" or "")
+    )
+  elseif p.branch then
+    fact("branch", one_line(p.branch))
+  end
+  if p.locked_commit then
+    local differs = type(p.full_commit) == "string" and p.full_commit:sub(1, #p.locked_commit) ~= p.locked_commit
+    fact("locked", one_line(p.locked_commit) .. (differs and " (the checkout is at another commit)" or ""))
+  end
+  if p.pin then
+    fact("pinned", "Update leaves it where it is")
+  end
+  if p.virtual then
+    fact("source", "virtual: it has no directory")
+  elseif p.url then
+    fact("source", one_line(p.url) .. (p.dev and " (dev)" or ""))
+  elseif p.dev or p.local_plugin then
+    fact("source", (p.dev and "dev" or "local") .. ": a directory clutch.rex doesn't manage")
+  end
+  if p.dir and not p.virtual then
+    fact("directory", one_line(p.dir))
+  end
+  local needs = {}
+  for _, dep in ipairs(list(p.dependencies)) do
+    needs[#needs + 1] = one_line(dep)
+  end
+  if #needs > 0 then
+    fact("requires", table.concat(needs, ", "))
+  end
+  if p.me then
+    fact(
+      "updates",
+      p.managed and "itself, with Update or Update clutch.rex" or ("not itself: " .. one_line(p.skip_reason))
+    )
+  end
+  return view
+end
+
+--- Status: every plugin, or one of them in detail.
+---@param res table `Manage.status()`
+---@param args table
+---@return table view a `ClutchPaneView` without its title
+local function status(res, args)
+  if args.plugin then
+    return status_plugin(res, args.plugin)
+  end
+  return status_table(res)
+end
+
 ---@param name string
 ---@return fun(args: table): string
 local function titled(name)
@@ -239,6 +621,16 @@ end
 --- that gets, what the pane says while it works, and how its answer becomes lines.
 ---@type table<string, {title: (fun(args: table): string), action: string, working: string, args: (fun(args: table): table), view: fun(res: table, args: table): table}>
 M.REPORTS = {
+  status = {
+    title = titled("Status"),
+    action = "clutch_status",
+    working = "Reading plugin states",
+    args = function()
+      -- The action answers with every plugin; the view picks the one asked for.
+      return {}
+    end,
+    view = status,
+  },
   health = {
     title = titled("Health Check"),
     action = "clutch_health",
@@ -288,7 +680,7 @@ M.REPORTS = {
 }
 
 --- The reports' names, in the order the usage text lists them.
-M.NAMES = { "health", "verify", "profile", "log", "clean" }
+M.NAMES = { "status", "health", "verify", "profile", "log", "clean" }
 
 --- Ask the server to run one of the config's actions.
 ---@param name string

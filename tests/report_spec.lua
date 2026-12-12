@@ -12,6 +12,7 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 
 local Actions = require("clutch.actions")
 local Config = require("clutch.core.config")
+local Git = require("clutch.manage.git")
 local Job = require("clutch.manage.job")
 local Manage = require("clutch.manage")
 local Pane = require("clutch.pane")
@@ -331,8 +332,9 @@ T.test("pane: a view taller than the pane scrolls", function()
     [45] = "↑↓ scroll · Space page · q close   1–5 of 12",
     [44] = "↑↓/Space scroll · q close   1–5 of 12",
     [20] = "q close   1–5 of 12",
-    [12] = "1–5 of 12",
-    [8] = "1–5 of ",
+    -- Too narrow for the headline on one row: it takes two, and the lines one fewer.
+    [12] = "1–4 of 12",
+    [8] = "1–4 of ",
   }) do
     local narrow = env(typing({ [1] = { "q" } }))
     narrow.columns, narrow.rows = columns, 10
@@ -344,6 +346,40 @@ T.test("pane: a view taller than the pane scrolls", function()
   -- Only a move redraws.
   local _, draws = text:gsub("\27%[H", "")
   assert_eq(draws, 9)
+
+  -- A headline longer than the pane is wide goes on under its own text, in its color, and the
+  -- lines get the rows that are left. It never takes more than three rows.
+  view.headline = "Twelve lines, and a good deal more to say about every one of them"
+  view.mark = "fail"
+  local narrow = env(typing({ [1] = { "q" } }))
+  narrow.columns, narrow.rows = 30, 10
+  Pane.view(view, { pane = true, keys = true }, narrow)
+  assert_eq(
+    screen(narrow),
+    table.concat({
+      "Plugins: Long",
+      "",
+      "line 1",
+      "line 2",
+      "line 3",
+      "",
+      "✗ Twelve lines, and a good",
+      "  deal more to say about",
+      "  every one of them",
+      "q close   1–3 of 12",
+    }, "\n")
+  )
+  has(narrow.text(), "\27[31m✗ Twelve lines, and a good\27[0m")
+  has(narrow.text(), "\27[31m  deal more to say about\27[0m")
+  narrow = env(typing({ [1] = { "q" } }))
+  narrow.columns, narrow.rows = 16, 10
+  Pane.view(view, { pane = true, keys = true }, narrow)
+  has(screen(narrow), "\n\n✗ Twelve lines,\n  and a good\n  deal more to\n1–3 of 12")
+  -- Without keys it is printed whole.
+  narrow = env()
+  narrow.columns = 30
+  Pane.view(view, { pane = true }, narrow)
+  has(plain(narrow.text()), "\n\n✗ Twelve lines, and a good\n  deal more to say about\n  every one of them\n")
 end)
 
 T.test("pane: the view follows the pane's size", function()
@@ -428,6 +464,436 @@ local function lines(name, res, args)
   end
   return table.concat(out, "\n"), view
 end
+
+--- A plugin as `Manage.status()` lists it: installed from a URL, not loaded, with `fields` on top.
+local function plugin(name, fields)
+  local p = {
+    name = name,
+    dir = "/p/" .. name,
+    url = "https://example.test/" .. name,
+    installed = true,
+    loaded = false,
+    lazy = false,
+    local_plugin = false,
+    dev = false,
+    virtual = false,
+    pin = false,
+    cond = true,
+    dirty = false,
+    held_back = false,
+    dependencies = {},
+  }
+  for k, v in pairs(fields or {}) do
+    p[k] = v
+  end
+  return p
+end
+
+--- What `Manage.status()` answers for a config with every kind of plugin.
+local function status_of_everything()
+  return {
+    root = "/p",
+    lockfile = "/c/clutch-lock.json",
+    plugins = {
+      plugin("alpha", {
+        loaded = true,
+        load_time_ms = 1.234,
+        load_reason = { start = true },
+        branch = "main",
+        commit = "abc1234",
+      }),
+      plugin("beta-long-name", {
+        lazy = true,
+        tag = "v1.2.0",
+        branch = "main",
+        commit = "bcd2345",
+        full_commit = "bcd2345aaaa",
+        locked_commit = "bcd2345",
+        pin = true,
+        dirty = true,
+        dependencies = { "alpha", "gone" },
+      }),
+      plugin("broke", { error = "init failed:\n  boom", loaded = true, branch = "main", commit = "cde3456" }),
+      plugin("gone", { installed = false, branch = "dev" }),
+      plugin("native", {
+        needs_build = "never built",
+        held_back = true,
+        commit = "def4567",
+        full_commit = "def4567aaaa",
+        locked_commit = "0000000",
+        build = { ok = false, error = "make: no rule" },
+      }),
+      plugin("off", { cond = false, lazy = true, commit = "ef05678" }),
+      plugin("virt", { virtual = true, local_plugin = true, loaded = true, dir = false, url = false }),
+      plugin("waiting", { commit = "f016789", build = { ok = true, commit = "f016789", adopted = true } }),
+      plugin("clutch.rex", {
+        me = true,
+        managed = false,
+        skip_reason = "it has local changes",
+        loaded = true,
+        branch = "main",
+        commit = "4490e05",
+      }),
+    },
+    disabled = { "old" },
+    to_clean = { { name = "stray", dir = "/p/stray" } },
+  }
+end
+
+T.test("report: status is one table of every plugin, problems first", function()
+  local function line(label, name, notes)
+    return (("  %-10s %-14s  %s"):format(label, name, notes or ""):gsub(" +$", ""))
+  end
+  local text, view = lines("status", status_of_everything())
+  assert_eq(
+    text,
+    table.concat({
+      line("ERROR", "broke", "main@cde3456"),
+      "             init failed: boom",
+      line("missing", "gone"),
+      line("held back", "native", "def4567"),
+      "             not loaded: needs build: never built (make: no rule)",
+      line("loaded", "alpha", "main@abc1234 · 1.23ms"),
+      line("loaded", "virt", "virtual"),
+      line("loaded", "clutch.rex", "main@4490e05 · does not update itself"),
+      line("lazy", "beta-long-name", "v1.2.0 · pinned · dirty"),
+      line("installed", "waiting", "f016789"),
+      line("cond=false", "off", "ef05678"),
+      "",
+      "  disabled   old",
+      line("unused", "stray", "/p/stray"),
+      "",
+      "  plugins in /p · lockfile /c/clutch-lock.json",
+    }, "\n")
+  )
+  assert_eq(view.title, "Plugins: Status")
+  assert_eq(view.mark, "fail")
+  assert_eq(
+    view.headline,
+    "9 plugins: 1 error, 1 missing, 1 held back, 3 loaded, 1 lazy, 1 installed, 1 cond=false · 1 disabled · 1 unused"
+  )
+
+  -- Each state has its color; `installed` here isn't the green of a run's summary.
+  local colors = {}
+  for _, item in ipairs(view.items) do
+    if type(item) == "table" and item.label then
+      colors[#colors + 1] = item.label
+    end
+  end
+  assert_eq(table.concat(colors, " "), "red yellow yellow green green green plain plain dim dim dim")
+  local shown = Pane.layout(view.items, 100)
+  assert_eq(shown[1], "  \27[31mERROR     \27[0m broke           main@cde3456")
+  assert_eq(shown[6], "  \27[32mloaded    \27[0m alpha           main@abc1234 · 1.23ms")
+  assert_eq(shown[10], line("installed", "waiting", "f016789"), "no color")
+  -- A row too long for the pane goes on under the column after the name; what is wrong with a
+  -- plugin, under the names.
+  shown = Pane.layout(view.items, 40)
+  has(
+    plain(table.concat(shown, "\n")),
+    "\n             not loaded: needs build:\n             never built (make: no rule)\n"
+  )
+  shown = Pane.layout(view.items, 60)
+  has(
+    plain(table.concat(shown, "\n")),
+    line("loaded", "clutch.rex", "main@4490e05 · does not update") .. "\n" .. string.rep(" ", 29) .. "itself\n"
+  )
+
+  -- A load error comes with Lua's traceback: the table says what went wrong, and no more.
+  local traced = status_of_everything()
+  traced.plugins[3].error =
+    "Failed to setup plugin `broke`\n/p/broke/init.lua:1: boom\nstack traceback:\n\t[G]: in function 'error'\n\t/p/broke/init.lua:1: in function 'setup'"
+  text = lines("status", traced)
+  has(text, "             Failed to setup plugin `broke` /p/broke/init.lua:1: boom\n  missing    gone")
+
+  -- What is worst decides the mark: a missing or held-back plugin is a warning.
+  local res = status_of_everything()
+  table.remove(res.plugins, 3)
+  local _, warned = lines("status", res)
+  assert_eq(warned.mark, "warn")
+  res = { plugins = { plugin("alpha", { loaded = true }), plugin("z", { lazy = true }) }, disabled = {}, to_clean = {} }
+  text, view = lines("status", res)
+  assert_eq(text, "  loaded     alpha\n  lazy       z")
+  assert_eq(view.mark, "ok")
+  assert_eq(view.headline, "2 plugins: 1 loaded, 1 lazy")
+  -- An incomplete checkout says what finishes it in git's own words: an update and a restore
+  -- alike, and when a retry takes force=true. A build that is owed but didn't hold the plugin
+  -- back is `unbuilt`.
+  res.plugins = {
+    plugin("a", { incomplete = Git.SUBMODULES_INCOMPLETE, submodules_incomplete = true, held_back = true }),
+    plugin("b", { incomplete = Git.CHECKOUT_INCOMPLETE, checkout_incomplete = true }),
+    plugin("c", { incomplete = Git.DISCARD_INCOMPLETE, discard_incomplete = true }),
+    plugin("d", { incomplete = Git.GIT_UNREADABLE }),
+    plugin("e", { needs_build = "the build changed", loaded = true }),
+    plugin("f", { broken = "a link to nowhere", installed = false }),
+  }
+  text, view = lines("status", res)
+  assert_eq(
+    text,
+    table.concat({
+      "  broken     f",
+      "             a link to nowhere",
+      "  held back  a",
+      "             not loaded: its submodules are not set up for the checked-out commit (run Plugins: Update or Plugins: Restore)",
+      "  incomplete b",
+      "             an update or restore stopped partway through its checkout, so its files may be half changed (run it again; if its files no longer match the target, with force=true)",
+      "  incomplete c",
+      "             a forced update or restore didn't finish, so its files may be half changed (run it again with force=true)",
+      "  incomplete d",
+      "             its git metadata can't be read, so whether an update left it half changed is unknown",
+      "  unbuilt    e",
+      "             needs build: the build changed",
+    }, "\n")
+  )
+  assert_eq(view.mark, "fail")
+  assert_eq(view.headline, "6 plugins: 1 broken, 1 held back, 3 incomplete, 1 unbuilt")
+
+  -- Held back is what the running config did, and it lasts until the config loads again:
+  -- after the build ran or the checkout was finished, the plugin is still not loaded, and
+  -- isn't listed as healthy.
+  res.plugins = {
+    plugin("z", { lazy = true, held_back = true, held_back_reason = "the build has not run yet" }),
+    plugin("y", { held_back = true }),
+  }
+  text, view = lines("status", res)
+  assert_eq(
+    text,
+    table.concat({
+      "  held back  z",
+      "             not loaded: what held it back is gone (the build has not run yet): run Plugins: Reload Rex Config",
+      "  held back  y",
+      "             not loaded: what held it back is gone: run Plugins: Reload Rex Config",
+    }, "\n")
+  )
+  assert_eq(view.mark, "warn")
+  assert_eq(view.headline, "2 plugins: 2 held back")
+  -- A plugin held back after it loaded isn't "not loaded": it reads no more of its modules.
+  res.plugins = {
+    plugin("w", { loaded = true, held_back = true, incomplete = Git.CHECKOUT_INCOMPLETE, checkout_incomplete = true }),
+    plugin("v", { loaded = true, held_back = true, needs_build = "the build step changed since the last build" }),
+    plugin("u", { loaded = true, held_back = true, held_back_reason = Git.SUBMODULES_INCOMPLETE }),
+  }
+  text, view = lines("status", res)
+  assert_eq(
+    text,
+    table.concat({
+      "  held back  w",
+      "             loaded, but reads no more of its modules: " .. Git.CHECKOUT_INCOMPLETE,
+      "  held back  v",
+      "             loaded, but reads no more of its modules: needs build: the build step changed since the last build",
+      "  held back  u",
+      "             loaded, but reads no more of its modules: what held it back is gone (its submodules are not set up for the checked-out commit): run Plugins: Reload Rex Config",
+    }, "\n")
+  )
+  assert_eq(view.mark, "warn")
+
+  -- A long name doesn't push every row's columns out, and nothing at all is said plainly.
+  res.plugins =
+    { plugin(string.rep("n", 40), { loaded = true, commit = "abc1234" }), plugin("b", { lazy = true, tag = "v1" }) }
+  text = lines("status", res)
+  assert_eq(
+    text,
+    "  loaded     " .. string.rep("n", 40) .. "  abc1234\n  lazy       b" .. string.rep(" ", 23) .. "  v1"
+  )
+  text, view = lines("status", { plugins = {}, root = "/p" })
+  assert_eq(text, "  No plugins in the config\n\n  plugins in /p")
+  assert_eq(view.headline, nil)
+end)
+
+T.test("report: status of one plugin says everything known about it", function()
+  local res = status_of_everything()
+  local text, view = lines("status", res, { plugin = "alpha" })
+  assert_eq(view.title, "Plugins: Status · alpha")
+  assert_eq(
+    text,
+    table.concat({
+      "  state      loaded in 1.23ms (at startup)",
+      "  commit     abc1234 on main",
+      "  source     https://example.test/alpha",
+      "  directory  /p/alpha",
+    }, "\n")
+  )
+  assert_eq(view.mark, nil)
+  assert_eq(view.headline, nil)
+  assert_eq(view.items[1].label, "green")
+  assert_eq(view.items[2].label, "dim", "a fact's label is quiet, whatever it says")
+
+  text, view = lines("status", res, { plugin = "beta-long-name" })
+  assert_eq(
+    text,
+    table.concat({
+      "  state      lazy: not loaded yet",
+      "  commit     bcd2345 on main, tag v1.2.0, with uncommitted changes",
+      "  locked     bcd2345",
+      "  pinned     Update leaves it where it is",
+      "  source     https://example.test/beta-long-name",
+      "  directory  /p/beta-long-name",
+      "  requires   alpha, gone",
+    }, "\n")
+  )
+  assert_eq(view.mark, nil)
+
+  text, view = lines("status", res, { plugin = "broke" })
+  has(text, "  state      loaded\n  ERROR      init failed: boom\n  commit     cde3456 on main\n")
+  assert_eq(view.mark, "fail")
+  assert_eq(view.headline, "Failed to load")
+  assert_eq(view.items[2].label, "red")
+  -- Lua's traceback follows what went wrong, a frame to a line, quietly.
+  res.plugins[3].error =
+    "Failed to setup plugin `broke`\n/p/broke/init.lua:1: boom\nstack traceback:\n\t[G]: in function 'error'\n\t/p/broke/init.lua:1: in function 'setup'"
+  text, view = lines("status", res, { plugin = "broke" })
+  has(
+    text,
+    table.concat({
+      "  ERROR      Failed to setup plugin `broke` /p/broke/init.lua:1: boom",
+      "             [G]: in function 'error'",
+      "             /p/broke/init.lua:1: in function 'setup'",
+      "  commit     cde3456 on main",
+    }, "\n")
+  )
+  assert_eq(view.items[3].style, "dim")
+  assert_eq(view.items[4].style, "dim")
+
+  text, view = lines("status", res, { plugin = "gone" })
+  has(text, "  state      not installed\n  branch     dev\n  source     https://example.test/gone\n")
+  assert_eq(view.mark, "warn")
+  assert_eq(view.headline, "Not installed")
+
+  text, view = lines("status", res, { plugin = "native" })
+  assert_eq(
+    text,
+    table.concat({
+      "  state      not loaded: held back",
+      "  build      needs to run: never built",
+      "  build      last run failed: make: no rule",
+      "  commit     def4567",
+      "  locked     0000000 (the checkout is at another commit)",
+      "  source     https://example.test/native",
+      "  directory  /p/native",
+    }, "\n")
+  )
+  assert_eq(view.mark, "warn")
+  assert_eq(view.headline, "Not loaded: needs a build")
+
+  -- A build that ran and failed: the failure is the reason, said once.
+  res.plugins[5].needs_build = "the last build failed"
+  text, view = lines("status", res, { plugin = "native" })
+  has(text, "  state      not loaded: held back\n  build      last run failed: make: no rule\n  commit     def4567\n")
+  assert_eq(view.headline, "Not loaded: needs a build")
+  text = lines("status", res)
+  has(text, "             not loaded: needs build: the last build failed (make: no rule)\n")
+
+  text = lines("status", res, { plugin = "waiting" })
+  has(text, "  state      installed, not loaded\n  build      last ran at f016789 (assumed: not run by clutch.rex)\n")
+  text = lines("status", res, { plugin = "off" })
+  has(text, "  state      not loaded: cond is false\n")
+  text = lines("status", res, { plugin = "virt" })
+  assert_eq(text, "  state      loaded\n  source     virtual: it has no directory")
+  text = lines("status", res, { plugin = "clutch.rex" })
+  has(text, "\n  updates    not itself: it has local changes")
+  res.plugins[9].managed = true
+  text = lines("status", res, { plugin = "clutch.rex" })
+  has(text, "\n  updates    itself, with Update or Update clutch.rex")
+
+  -- A checkout that isn't whole, and a directory that can't be used.
+  res.plugins[1] =
+    plugin("alpha", { incomplete = Git.CHECKOUT_INCOMPLETE, checkout_incomplete = true, held_back = true })
+  text, view = lines("status", res, { plugin = "alpha" })
+  has(
+    text,
+    table.concat({
+      "  state      not loaded: held back",
+      "  checkout   " .. Git.CHECKOUT_INCOMPLETE,
+      "             force=true discards uncommitted changes to its tracked files: save what you want to keep first",
+      "  source     ",
+    }, "\n")
+  )
+  assert_eq(view.mark, "warn")
+  assert_eq(view.headline, "Not loaded: the checkout is incomplete")
+  -- Unfinished submodules need no force, so nothing is said about saving changes.
+  res.plugins[1] =
+    plugin("alpha", { incomplete = Git.SUBMODULES_INCOMPLETE, submodules_incomplete = true, held_back = true })
+  text = lines("status", res, { plugin = "alpha" })
+  has(text, "  checkout   " .. Git.SUBMODULES_INCOMPLETE .. " (run Plugins: Update or Plugins: Restore)\n  source")
+  lacks(text, "force=true")
+  -- Held back after it loaded: the state and the headline agree that it is loaded.
+  res.plugins[1] = plugin("alpha", {
+    loaded = true,
+    load_time_ms = 2,
+    held_back = true,
+    incomplete = Git.DISCARD_INCOMPLETE,
+    discard_incomplete = true,
+  })
+  text, view = lines("status", res, { plugin = "alpha" })
+  has(text, "  state      loaded in 2.00ms, but held back: it reads no more of its modules\n  checkout   a forced")
+  assert_eq(view.items[1].label, "yellow")
+  assert_eq(view.headline, "Reads no more of its modules: the checkout is incomplete")
+  res.plugins[1] = plugin("alpha", { loaded = true, held_back = true, needs_build = "the build has not run yet" })
+  text, view = lines("status", res, { plugin = "alpha" })
+  has(text, "  state      loaded, but held back: it reads no more of its modules\n  build      needs to run: the build")
+  assert_eq(view.headline, "Reads no more of its modules: needs a build")
+  -- Still held back, with nothing wrong any more: only a config reload lifts it.
+  res.plugins[1] = plugin("alpha", { lazy = true, held_back = true, held_back_reason = "the last build failed" })
+  text, view = lines("status", res, { plugin = "alpha" })
+  has(
+    text,
+    "  state      not loaded: held back\n  held back  what held it back is gone (the last build failed): run Plugins: Reload Rex Config\n"
+  )
+  assert_eq(view.mark, "warn")
+  assert_eq(view.headline, "Not loaded until the Rex config reloads")
+  res.plugins[1] = plugin("alpha", { loaded = true, held_back = true })
+  text, view = lines("status", res, { plugin = "alpha" })
+  has(
+    text,
+    "  state      loaded, but held back: it reads no more of its modules\n  held back  what held it back is gone: run"
+  )
+  assert_eq(view.headline, "Reads no more of its modules until the Rex config reloads")
+  res.plugins[1] =
+    plugin("alpha", { broken = "a link to nowhere", installed = false, local_plugin = true, url = false })
+  text, view = lines("status", res, { plugin = "alpha" })
+  has(text, "  state      not installed\n  broken     a link to nowhere\n  source     local: a directory clutch.rex")
+  assert_eq(view.mark, "fail")
+
+  -- A name the config disables, one it no longer has, and one nobody knows.
+  text, view = lines("status", res, { plugin = "old" })
+  assert_eq(text, "  state      disabled in the config")
+  assert_eq(view.mark, nil)
+  text = lines("status", res, { plugin = "stray" })
+  assert_eq(
+    text,
+    "  state      unused: no longer in the config. Plugins: Clean Unused removes it\n  directory  /p/stray"
+  )
+  text, view = lines("status", res, { plugin = "nope\27[2J" })
+  assert_eq(text, "")
+  assert_eq(view.mark, "fail")
+  assert_eq(view.headline, "No plugin named nope\27[2J")
+  local e = env()
+  Pane.view(view, { pane = true }, e)
+  has(e.text(), "No plugin named nope[2J", "cleaned when it is shown")
+end)
+
+T.test("report: status reads what the plugin manager really answers", function()
+  local repo = T.make_repo("st", "stmod")
+  local opts = T.options(Util.join(T.tmp, "status_real"))
+  clutch.setup({
+    { url = repo.url, name = "fetched", lazy = true },
+    { url = "file://" .. Util.join(T.tmp, "no_such_repo"), name = "absent" },
+  }, opts)
+  local inst = Manage.install({ plugins = "fetched" })
+  assert_eq(#inst.failed, 0, Util.inspect(inst.failed))
+  local st = Manage.status()
+  local text, view = lines("status", st)
+  has(text, "  missing    absent")
+  assert_true(text:find("\n  lazy       fetched +main@%x+"), text)
+  has(text, "\n  plugins in " .. opts.root .. " · lockfile " .. opts.lockfile)
+  assert_eq(view.mark, "warn")
+  assert_true(view.headline:find("^%d+ plugins: 1 missing, "), view.headline)
+
+  text, view = lines("status", st, { plugin = "fetched" })
+  has(text, "  state      lazy: not loaded yet\n  commit     " .. repo.head():sub(1, 7) .. " on main\n")
+  has(text, "\n  locked     " .. repo.head():sub(1, 7) .. "\n")
+  has(text, "\n  source     " .. repo.url .. "\n  directory  " .. Util.join(opts.root, "fetched"))
+  assert_eq(view.mark, nil)
+end)
 
 T.test("report: health lists problems first and counts them", function()
   local text, view = lines("health", {
@@ -635,6 +1101,32 @@ T.test("report: the viewer asks the report's action, and says when it can't", fu
   name, args = ask({ report = "profile", plugin = "x" })
   assert_eq(name, "clutch_profile")
   assert_eq(next(args), nil)
+  name, args = ask({ report = "status", plugin = "x" })
+  assert_eq(name, "clutch_status")
+  assert_eq(next(args), nil, "the action answers with every plugin; the view picks one")
+
+  -- Status in the pane: every plugin, or the one asked for, from the same answer.
+  local st = { plugins = { plugin("alpha", { loaded = true }), plugin("beta", { installed = false }) } }
+  e = env(typing({ [1] = { "x" } }))
+  e.invoke = answering(st)
+  assert_eq(Report.main({ report = "status", pane = true, keys = true }, e), 0, "a missing plugin isn't a failure")
+  assert_eq(
+    screen(e),
+    "Plugins: Status\n\n  missing    beta\n  loaded     alpha\n\n! 2 plugins: 1 missing, 1 loaded\nPress any key to close"
+  )
+  local one = env(typing({ [1] = { "x" } }))
+  one.invoke = function()
+    one.before = plain(one.text())
+    return st
+  end
+  assert_eq(Report.main({ report = "status", plugin = "beta", pane = true, keys = true }, one), 0)
+  assert_eq(one.before, "Plugins: Status · beta\n\nReading plugin states…\n")
+  has(screen(one), "Plugins: Status · beta\n\n  state      not installed\n  source     https://example.test/beta\n")
+  has(screen(one), "\n\n! Not installed\nPress any key to close")
+  e = env()
+  e.invoke = answering(st)
+  assert_eq(Report.main({ report = "status", plugin = "nope" }, e), 1)
+  assert_eq(e.text(), "No plugin named nope\n")
   for _, report in ipairs(Report.NAMES) do
     assert_true(Report.REPORTS[report], "a report named " .. report)
   end
@@ -653,7 +1145,7 @@ T.test("report: the viewer asks the report's action, and says when it can't", fu
   e.invoke = answering({})
   asked = {}
   assert_eq(Report.main({ report = "nope\27[2J" }, e), 2)
-  assert_eq(e.text(), "clutch.rex: no report nope[2J (reports: health, verify, profile, log, clean)\n")
+  assert_eq(e.text(), "clutch.rex: no report nope[2J (reports: status, health, verify, profile, log, clean)\n")
   assert_eq(Report.main({}, e), 2)
   assert_eq(#asked, 0)
 end)
@@ -679,7 +1171,10 @@ T.test("script: cmd=report shows the named report", function()
   assert_eq(#out, 0)
 
   assert_eq(Script.main({ cmd = "report", report = "nope" }, { print = put, report = env() }), 2)
-  assert_true(Script.USAGE:find("report=health", 1, true), "usage lists the reports")
+  assert_true(Script.USAGE:find("report=status", 1, true), "usage lists the reports")
+  for _, name in ipairs(Report.NAMES) do
+    assert_true(Script.USAGE:find("[ =]" .. name .. "[ ,]"), "usage names the " .. name .. " report")
+  end
 end)
 
 --- Run `fn` with a `rex` whose `session.new_layer` is `new_layer`, whose `ui.pick` records what
@@ -749,11 +1244,12 @@ T.test("ui: a report opens the report viewer in a floating pane", function()
     has(line, " pane=true")
 
     -- Every report: the pane, and nothing computed or asked here.
-    local saved = { Manage.health, Manage.verify, Manage.profile, Manage.log, Manage.clean }
+    local saved = { Manage.health, Manage.verify, Manage.profile, Manage.log, Manage.clean, Manage.status }
     local function never()
       error("the action made the report itself", 0)
     end
     Manage.health, Manage.verify, Manage.profile, Manage.log, Manage.clean = never, never, never, never, never
+    Manage.status = never
     local ok, err = pcall(function()
       for i, name in ipairs(Report.NAMES) do
         UI.report(name)
@@ -762,9 +1258,13 @@ T.test("ui: a report opens the report viewer in a floating pane", function()
         assert_eq(shown:match(" pane=true report=(%S+)$"), name)
         lacks(shown, "plugin=")
       end
+      -- One plugin's status: the same report, with its name.
+      UI.report("status", { plugin = "beta" })
+      has(table.concat(calls[#calls].layout.block.options.command, " "), " pane=true plugin=beta report=status")
     end)
     Manage.health, Manage.verify, Manage.profile, Manage.log, Manage.clean =
       saved[1], saved[2], saved[3], saved[4], saved[5]
+    Manage.status = saved[6]
     assert_true(ok, err)
     assert_eq(#picks, 0)
   end)
@@ -790,7 +1290,45 @@ T.test("ui: without a pane the reports are pickers", function()
     assert_eq(picks[5].title, "Plugins: Recent Commits")
     UI.report("log", { plugin = "nope" })
     assert_eq(picks[6].title, "Log: nope")
-    assert_eq(#picks, 6)
+    -- Status: the plugins to choose from, each with its state; one plugin's status: its facts.
+    UI.report("status")
+    assert_true(picks[7].title:find("^Plugins %(%d+%)$"), picks[7].title)
+    assert_eq(picks[7].placeholder, "Select a plugin to inspect or manage")
+    local me = picks[7].items[#picks[7].items]
+    assert_eq(me.title, "clutch.rex")
+    assert_true(me.subtitle:find("^loaded"), me.subtitle)
+    UI.report("status", { plugin = "clutch.rex" })
+    assert_eq(picks[8].title, "Plugin: clutch.rex")
+    local facts = {}
+    for _, item in ipairs(picks[8].items) do
+      facts[#facts + 1] = item.title
+    end
+    has(table.concat(facts, ", "), "Status, Directory")
+    UI.report("status", { plugin = "nope" })
+    assert_eq(picks[9].items[1].title, "No plugin named nope")
+    assert_eq(#picks, 9)
+
+    -- The list says the same as the table about a held-back plugin: it isn't healthy while
+    -- the running config holds it back, and one that loaded first isn't "not loaded".
+    local saved = Manage.status
+    Manage.status = function()
+      return {
+        plugins = {
+          plugin("a", { lazy = true, held_back = true }),
+          plugin("b", { loaded = true, held_back = true, incomplete = "x", checkout_incomplete = true }),
+          plugin("c", { held_back = true, needs_build = "the build has not run yet" }),
+        },
+        disabled = {},
+        to_clean = {},
+      }
+    end
+    local ok, why = pcall(UI.report, "status")
+    Manage.status = saved
+    assert_true(ok, why)
+    local rows = picks[10].items
+    assert_eq(rows[1].subtitle, "held back until the config reloads, not loaded")
+    assert_eq(rows[2].subtitle, "checkout stopped partway, reads no more modules")
+    assert_eq(rows[3].subtitle, "needs build, not loaded")
   end)
 
   -- A pane that fails to open falls back the same way.
@@ -836,6 +1374,10 @@ T.test("ui: a session on another Rex server gets pickers, never a pane", functio
       assert_eq(picks[3].items[1].title, "Started in the background")
       UI.show_job(remote)
       assert_eq(picks[4].title, "Plugins: Last Background Run")
+      UI.report("status", nil, remote)
+      assert_true(picks[5].title:find("^Plugins %("), picks[5].title)
+      UI.report("status", { plugin = "clutch.rex" }, remote)
+      assert_eq(picks[6].title, "Plugin: clutch.rex")
 
       -- The viewer's command is given this server's address the way a background run is: asked
       -- of the server for a session here, never for a session elsewhere.
@@ -848,6 +1390,60 @@ T.test("ui: a session on another Rex server gets pickers, never a pane", functio
     end)
     rex.call = saved
     assert_true(ok, err)
+  end)
+end)
+
+T.test("ui: the hub and a plugin's picker choose; what there is to read opens in the pane", function()
+  setup("ui_choose")
+  local calls = {}
+  with_rex(function(args)
+    calls[#calls + 1] = table.concat(args.layout.block.options.command, " ")
+    return { layer_id = "layer:1" }
+  end, function(picks)
+    -- Answer the pickers in turn.
+    local answers = {}
+    rex.ui.pick = function(p)
+      picks[#picks + 1] = p
+      local answer = table.remove(answers, 1)
+      if answer == nil then
+        return nil, "cancelled"
+      end
+      return answer
+    end
+    local function ids(p)
+      local out = {}
+      for _, item in ipairs(p.items) do
+        out[#out + 1] = item.id
+      end
+      return table.concat(out, " ")
+    end
+    local ctx = { origin = "palette" }
+
+    -- Plugins: Manage… > Status: the table, in the pane.
+    answers = { "status" }
+    UI.show_home(ctx)
+    assert_eq(#picks, 1)
+    assert_eq(ids(picks[1]):match("^status plugin job sync "), "status plugin job sync ")
+    assert_eq(#calls, 1)
+    has(calls[1], " pane=true report=status")
+    lacks(calls[1], "plugin=")
+
+    -- Plugins: Manage… > Manage a Plugin… > clutch.rex > Details: its status, in the pane.
+    answers = { "plugin", "plugin:clutch.rex", "details" }
+    UI.show_home(ctx)
+    assert_eq(#picks, 4)
+    assert_eq(picks[3].placeholder, "Select a plugin to inspect or manage")
+    assert_eq(picks[4].title, "Plugin: clutch.rex")
+    local detail = picks[4].items[1]
+    assert_eq(detail.id .. " " .. detail.title, "details Details")
+    assert_true(detail.subtitle:find("^loaded"), "Details says the plugin's state: " .. tostring(detail.subtitle))
+    -- Nothing to read is left in the picker: every row but the reason clutch.rex has no
+    -- Update is something to choose.
+    for _, item in ipairs(picks[4].items) do
+      assert_true(item.id == "info:managed" or not item.id:find("^info:"), item.id)
+    end
+    assert_eq(#calls, 2)
+    has(calls[2], " pane=true plugin=clutch.rex report=status")
   end)
 end)
 
@@ -873,6 +1469,7 @@ T.test("actions: from the palette a report opens the pane; asked by anything els
     opened("clutch_log", { plugin = "beta", limit = 3 }, " limit=3 pane=true plugin=beta report=log")
     opened("clutch_log", {}, " report=log")
     opened("clutch_clean", { dry_run = true }, " report=clean")
+    opened("clutch_status", {}, " pane=true report=status")
     assert_eq(#picks, 0)
 
     -- The report viewer's own question (`rex.invoke` from its pane) gets the data, and no pane.
@@ -884,17 +1481,20 @@ T.test("actions: from the palette a report opens the pane; asked by anything els
     local dry = actions.clutch_clean.run(api, { dry_run = true })
     assert_eq(dry.dry_run, true)
     assert_eq(type(dry.removed), "table")
+    assert_eq(type(actions.clutch_status.run(api, {}).plugins), "table")
     assert_eq(#calls, before, "no pane for a caller that isn't the palette or a key")
     assert_eq(#picks, 0)
 
     -- Each action passes its context on: from a session on another server, the picker answers.
     local remote = { origin = "palette", server = "windows" }
-    for i, name in ipairs({ "clutch_health", "clutch_verify", "clutch_profile", "clutch_log", "clutch_clean" }) do
+    local reports =
+      { "clutch_health", "clutch_verify", "clutch_profile", "clutch_log", "clutch_clean", "clutch_status" }
+    for i, name in ipairs(reports) do
       actions[name].run(remote, { dry_run = true })
       assert_eq(#picks, i, name .. " answered in a picker")
     end
     actions.clutch_job.run(remote, {})
-    assert_eq(#picks, 6, "and so does Last Background Run")
+    assert_eq(#picks, 7, "and so does Last Background Run")
     assert_eq(#calls, before)
   end)
 end)

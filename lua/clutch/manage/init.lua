@@ -1664,6 +1664,9 @@ function M.status()
       -- loading when the config last loaded.
       needs_build = needs_build,
       held_back = plugin._.held_back ~= nil,
+      -- Why it was held back, as the loader recorded it. It stays until the config loads
+      -- again, also once `needs_build` and `incomplete` (read from disk just now) are clear.
+      held_back_reason = plugin._.held_back,
       -- The checkout's submodules aren't set up, a forced discard didn't finish, or an ordinary
       -- checkout stopped partway. `incomplete` is the reason as text, whichever it is
       -- (unreadable git metadata included), so no held-back plugin is listed without one.
