@@ -614,10 +614,6 @@ local function with_rex(new_layer, fn)
 end
 
 T.test("ui: a started run opens the viewer in a floating pane", function()
-  if Platform.windows then
-    io.stderr:write("  SKIP  (no floating pane on Windows; tests/win_spec.lua checks that)\n")
-    return
-  end
   local opts = setup("ui")
   local id = make_run({ cmd = "sync", state = "started", started_at = os.time() }, "")
   local calls = {}
@@ -641,10 +637,14 @@ T.test("ui: a started run opens the viewer in a floating pane", function()
     assert_eq(a.layout.block.flavor, "com.superlogical.terminal.shell")
     assert_eq(a.layout.block.options.shell, "none")
     local command = a.layout.block.options.command
-    assert_eq(command[1] .. " " .. command[2], "/bin/sh -c")
-    assert_eq(command[3], Watch.PANE_SH, "a shell sets the terminal up for single keys first")
-    assert_eq(table.concat(command, " ", 5), line, "then runs the viewer")
-    has(Watch.PANE_SH, 'exec "$@" keys=true; else exec "$@"', "without stty the viewer runs without keys")
+    if Platform.windows then
+      assert_eq(table.concat(command, " "), line)
+    else
+      assert_eq(command[1] .. " " .. command[2], "/bin/sh -c")
+      assert_eq(command[3], Watch.PANE_SH, "a shell sets the terminal up for single keys first")
+      assert_eq(table.concat(command, " ", 5), line, "then runs the viewer")
+      has(Watch.PANE_SH, 'exec "$@" keys=true; else exec "$@"', "without stty the viewer runs without keys")
+    end
 
     -- Started: the pane, and no picker. Last Background Run opens the same view.
     UI.show_started("Plugins: Sync", { started = true, id = id, log = Job.log_path(id) })
@@ -654,10 +654,6 @@ T.test("ui: a started run opens the viewer in a floating pane", function()
 end)
 
 T.test("ui: without a pane the palette reports the run", function()
-  if Platform.windows then
-    io.stderr:write("  SKIP  (no floating pane on Windows; tests/win_spec.lua checks that)\n")
-    return
-  end
   local picks = {}
   local function with_pick(fn)
     with_rex(function()
@@ -1178,20 +1174,14 @@ T.test("ui: a start refused as busy opens the pane of the run that holds the loc
       local install = make_run({ cmd = "install", state = "running", started_at = os.time() }, "")
       make_run({ cmd = "check", state = "running", started_at = os.time() }, "")
 
-      -- On Windows no floating pane opens yet: the picker answers there, also when the lock
-      -- names the run.
-      local was = Platform.windows
-      Platform.windows = true
-      local did, why = pcall(UI.show_started, "Plugins: Sync", busy(install))
-      Platform.windows = was
-      assert_true(did, why)
+      -- With panes disabled the picker answers even if the lock names a run.
+      local pane = Config.options.ui.pane
+      Config.options.ui.pane = false
+      UI.show_started("Plugins: Sync", busy(install))
+      Config.options.ui.pane = pane
       assert_eq(#calls, 0)
       assert_eq(picks[2].items[1].title, "Another operation is running")
       assert_eq(picks[2].items[1].subtitle, message)
-      if Platform.windows then
-        io.stderr:write("  SKIP  (no floating pane on Windows: the run's pane)\n")
-        return
-      end
 
       -- It names one: that run's pane, told which operation didn't start.
       UI.show_started("Plugins: Sync", busy(install))

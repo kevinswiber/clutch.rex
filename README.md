@@ -10,10 +10,12 @@ A plugin manager for [Rex](https://www.superlogical.com/rex/docs). You list plug
 
 ## Requirements
 
-- Rex on macOS or Linux. Windows is partly supported: see [Windows](#windows).
+- Rex on macOS, Linux, or [Windows](docs/windows.md).
 - `git` on the machine that runs the Rex server.
 
 ## Quick start
+
+On Windows, follow [Install clutch.rex with PowerShell](docs/windows.md). The bootstrap below uses a Unix shell.
 
 **1. Add the bootstrap to `~/.config/rex/init.lua`.** On first start it clones clutch.rex in the background and reloads the config when the clone is done; after that it loads your plugin specs from `~/.config/rex/plugins/`. Keep your existing `init.lua` content; add this to it.
 
@@ -221,6 +223,8 @@ require("clutch").setup({ { import = "plugins" } }, {
 
 ### The floating pane
 
+On Windows, [pane commands](docs/windows.md#floating-panes) use Enter. The single-key controls below apply on macOS and Linux.
+
 Started from the Command Palette or a key, a ¹ operation opens a floating pane over the active window. While the run works, one status line shows the step it is on (cloning, fetching, checking out, building) and how long it has run. When it ends, the pane shows the result, with failures in full and text you can select and copy, and then `✓ Done` or `✗ Failed` with the path of the log. Press any key to close it then; while the run works, `q` or Ctrl-C closes it.
 
 Operations that change plugins run one at a time (see "One operation at a time" under [Security](#security)). When you start a ¹ operation while one of those is going, yours doesn't start. If the one in the way is a background run, the pane opens on it and says in its first line that yours didn't start, so you see what is running and when it is done; start yours again then. If it is something else (an operation another program called through the Lua API, or a run recorded in another state directory), the Command Palette says that another operation is running and names the lock file. **Check for Updates** only fetches, so one started with `rex do bin/clutch.lua cmd=check` can run beside an operation; it is never shown as the one in the way.
@@ -387,41 +391,7 @@ Approving, revoking, and regenerating the loaders hold the same lock as install 
 
 ## Windows
 
-clutch.rex runs under a Rex server on Windows: installing, updating, restoring, cleaning, builds, the lockfile, the operation lock, and background runs all work there, and are tested on Windows 11 with Git for Windows. Some things aren't there yet:
-
-- **The quick start's bootstrap** clones with a shell script. Clone clutch.rex yourself, once:
-
-  ```
-  git clone --filter=blob:none https://github.com/kevinswiber/clutch.rex.git "%LocalAppData%\rex\clutch\clutch.rex"
-  ```
-
-  and load it from `%AppData%\rex\init.lua`, with your plugin specs in `%AppData%\rex\plugins\`:
-
-  ```lua
-  local data = assert(os.getenv("LOCALAPPDATA")):gsub("\\", "/")
-  local clutchpath = os.getenv("REX_CLUTCH_PATH") or (data .. "/rex/clutch/clutch.rex")
-  package.path = clutchpath .. "/lua/?.lua;" .. clutchpath .. "/lua/?/init.lua;" .. package.path
-  require("clutch").setup({
-    { import = "plugins" },
-  })
-  ```
-- **The floating pane.** Runs and reports show in the Command Palette's pickers, as with `ui.pane = false`.
-- **Shell hooks for PowerShell.** The loaders are the zsh, bash, and fish ones.
-- **A background run that dies** without recording how it ended stays listed as running.
-
-What differs from macOS and Linux:
-
-| | Windows |
-| --- | --- |
-| Requirements | [Git for Windows](https://git-scm.com/download/win), for `git` and for the `sh` that string builds run in |
-| Plugins | `%LocalAppData%\rex\clutch\<name>\` |
-| Lockfile | `%AppData%\rex\clutch-lock.json`, next to `init.lua` |
-| State (build records, shell hook approvals, runs) | `%LocalAppData%\rex\state\clutch\` |
-| A `build` string | Runs in Git's `sh`, with Git's tools (`cp`, `ls`, `sed`) first on `PATH`. A `build` list starts its program directly: `{ "pwsh", "-File", "build.ps1" }` |
-| Plugin names | Windows' device names (`nul`, `con`, `aux`, `prn`, `com1`…`com9`, `lpt1`…`lpt9`, with or without an extension) and names ending in a dot are refused there |
-| Paths in options | `/` and `\` both work |
-
-`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and `XDG_STATE_HOME` move these directories on Windows too.
+See [Rex on Windows](docs/windows.md) for installation, paths, build commands, and pane controls.
 
 ## Writing a plugin
 

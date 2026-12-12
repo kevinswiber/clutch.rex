@@ -2024,7 +2024,7 @@ again for the latest run, finished or not. Operations report each slow step as i
 keeps in one status line with a spinner and the elapsed time, and everything else is the
 result, colored by its label. The pane reports working, then done or error, to Rex (OSC 7501),
 so the tab shows the run's state while the pane is out of sight; that stands in for a
-notification. The pane's command is a shell that first runs `stty -icanon -echo min 0 time 0`,
+notification. On Unix the pane's command is a shell that first runs `stty -icanon -echo min 0 time 0`,
 so the viewer can poll for single keys between looks at the files and typing isn't echoed over
 the status line: `q` or Ctrl-C closes the view while the run works, any key once it has ended
 (a blocking read for Enter, the first version, couldn't be interrupted with Ctrl-C under
@@ -2400,9 +2400,19 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   to them.
 - No process id is recorded for a background run on Windows, so a run whose process died
   without recording an exit is never pruned and stays "running" in its status file.
-- No floating pane on Windows: the viewer needs `sh` and `stty` to read keys, and no Rex for
-  Windows app was available to try it in. Runs and reports answer in the pickers, as with
-  `ui.pane = false`.
+- Windows opens the same floating panes by default. Rex starts the viewer directly in a
+  terminal layer with line input. Unix uses this mode too if `stty` fails. Printing the whole
+  report left the first issues above the visible area, so the viewer now draws the first page
+  with the same layout as single-key mode. Each submitted line advances the page or gives a
+  navigation command. This avoids a shell dependency at the cost of requiring Enter and
+  only noticing resizes on the next command. Background runs still stream their logs.
+  Revisit if Rex exposes nonblocking key input on Windows.
+- Console programs started by a Rex server without a console can briefly open a window.
+  Windows decides this when the parent creates the process. Hiding output or starting
+  another console program to hide its children still leaves the first window. Rex's
+  `rex.exec` and `rex.exec.start` have no option for `CREATE_NO_WINDOW` as of snapshot
+  3157. We leave process creation to Rex so it keeps the pipes, exit status and lifetime
+  of the actual command. Revisit when Rex supports hidden console processes.
 - The shell hook loaders are still the zsh, bash, and fish ones. There is none for PowerShell.
 - The quick start's bootstrap and `bin/reload` are shell scripts and don't run on Windows yet.
 - Not checked: a Windows in another language (the texts for a missing file are learned at
@@ -2420,8 +2430,8 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   config load on Windows wasn't measured.
 
 **Revisit if:** Rex's Lua gains file operations (each of these would be a call in place of a
-process); Rex for Windows can be tested, for the pane; Windows users ask for PowerShell hooks;
-or a Windows turns up where one of the measured rules doesn't hold.
+process), Windows users ask for PowerShell hooks, or a Windows installation behaves differently
+from the systems tested here.
 
 ## 29. `Fs.mkdir` doesn't trust the uutils `mkdir`
 
