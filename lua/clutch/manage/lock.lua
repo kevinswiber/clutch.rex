@@ -181,12 +181,15 @@ local function update(opts)
   -- from its checkout: one that isn't installed (its install failed, or its directory was
   -- removed) or whose directory isn't a readable repository (say, an empty directory) keeps its
   -- pin, so the next install or restore still gets the locked commit.
+  -- So does the entry of a declaration ignored because its name differs from another plugin's
+  -- only in letter case (`Spec.refused`): it is still in the user's spec, and its checkout is kept.
   for name in pairs(M.lock) do
     local is_disabled = Config.disabled and Config.disabled[name] ~= nil
     local is_ignored = Config.spec and Config.spec.ignore_installed and Config.spec.ignore_installed[name] ~= nil
+    local is_refused = Config.spec and Config.spec.refused and Config.spec.refused[name] ~= nil
     local plugin = Config.plugins[name]
     local is_remote = plugin ~= nil and not plugin._.is_local and not plugin.virtual
-    if not is_disabled and not is_ignored and not is_remote and name ~= Me.NAME then
+    if not is_disabled and not is_ignored and not is_refused and not is_remote and name ~= Me.NAME then
       M.lock[name] = nil
     end
   end
@@ -275,7 +278,7 @@ local function update(opts)
   lines[#lines + 1] = "}\n"
 
   Oplock.ensure()
-  local ok, err = Fs.write_file(Config.options.lockfile, table.concat(lines, "\n"))
+  local ok, err = Fs.write_file(Config.options.lockfile, table.concat(lines, "\n"), { guard = Oplock.ensure })
   -- The write is atomic (a rename): when it fails, nothing changed.
   return ok, err, ok and changed or {}
 end

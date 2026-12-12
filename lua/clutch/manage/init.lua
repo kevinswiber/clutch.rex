@@ -5,6 +5,7 @@ local Git = require("clutch.manage.git")
 local Lock = require("clutch.manage.lock")
 local Me = require("clutch.manage.me")
 local Oplock = require("clutch.manage.oplock")
+local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
 local Progress = require("clutch.manage.progress")
 local Runner = require("clutch.manage.runner")
@@ -12,6 +13,7 @@ local Shell = require("clutch.manage.shell")
 local Spec = require("clutch.core.spec")
 local State = require("clutch.manage.state")
 local Util = require("clutch.core.util")
+local Win = require("clutch.core.win")
 
 ---@class ClutchManage
 local M = {}
@@ -199,9 +201,24 @@ function M.build_plugin(plugin)
         return false, "Build function failed for `" .. plugin.name .. "`: " .. tostring(err)
       end
     elseif type(step) == "string" then
-      local res, err = Process.exec({ "/bin/sh", "-c", step }, {
+      -- A string is a POSIX shell command on every system. On Windows Git's own `sh` runs it,
+      -- with that shell's directory first on PATH so it finds `ls` and `cp` (`Git.shell`).
+      local sh, path_dir = Git.shell()
+      if not sh then
+        return false,
+          "Build for `"
+            .. plugin.name
+            .. "` is a shell command, and no `sh` was found (Git for Windows ships one). "
+            .. 'A build can name its own program as a list instead: { "pwsh", "-File", "build.ps1" }'
+      end
+      local step_env = env
+      if path_dir then
+        step_env = Util.tbl_deep_extend("force", {}, env)
+        step_env.PATH = path_dir .. ";" .. (os.getenv("PATH") or "")
+      end
+      local res, err = Process.exec({ sh, "-c", step }, {
         cwd = plugin.dir,
-        env = env,
+        env = step_env,
         timeout = Config.options.git.timeout or 120,
       })
       if not res or not res.ok then
@@ -344,7 +361,7 @@ end
 local function promote(from, to, name)
   Oplock.ensure()
   attempt(name or Util.basename(to), to, "move into place")
-  local ok, err = Fs.rename_noreplace(from, to)
+  local ok, err = Fs.rename_noreplace(from, to, Oplock.ensure)
   if not ok then
     Fs.rm_rf(from)
     return false, err
@@ -2059,14 +2076,26 @@ function M.reload_config(opts)
   end
 
   local delay = opts.delay or 0.15
-  local handle, err = Process.start({
-    "/bin/sh",
-    "-c",
-    'sleep "$1"; exec "$2" --autostart=false config reload',
-    "sh",
-    tostring(delay),
-    cli,
-  }, { detach = true, stdout = false, stderr = false })
+  local handle, err
+  if Platform.windows then
+    -- Whole seconds there: `ping` is the clock (`Win.later`).
+    local argv, env = Win.later({ cli, "--autostart=false", "config", "reload" }, math.max(1, math.ceil(delay)))
+    if argv then
+      ---@cast env table<string, string>
+      handle, err = Process.start(argv, { detach = true, stdout = false, stderr = false, env = env })
+    else
+      err = tostring(env)
+    end
+  else
+    handle, err = Process.start({
+      "/bin/sh",
+      "-c",
+      'sleep "$1"; exec "$2" --autostart=false config reload',
+      "sh",
+      tostring(delay),
+      cli,
+    }, { detach = true, stdout = false, stderr = false })
+  end
   if not handle then
     return { reloaded = false, error = err or "Failed to schedule rex config reload" }
   end

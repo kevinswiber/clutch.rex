@@ -1,0 +1,824 @@
+-- The Windows runtime, as far as any OS can check it: the `cmd` lines the library builds
+-- (`clutch.core.win`), how it reads their answers, and what else differs on Windows (default
+-- directories, drive and share paths, plugin names, git's hooks path). `Platform.windows` is
+-- switched for one test, and the commands go to a stand-in for `cmd.exe`. What only a real
+-- Windows can check is in tests/win_fs_spec.lua.
+--
+--   tests/run.sh rex tests/win_spec.lua
+--   luajit tests/win_spec.lua
+--   lua5.4 tests/win_spec.lua
+
+local script_path = debug.getinfo(1, "S").source:gsub("^@", ""):gsub("\\", "/")
+local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."
+package.path = root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;" .. package.path
+package.path = root_dir .. "/tests/?.lua;" .. package.path
+
+local Config = require("clutch.core.config")
+local Fs = require("clutch.core.fs")
+local Git = require("clutch.manage.git")
+local Oplock = require("clutch.manage.oplock")
+local Platform = require("clutch.core.platform")
+local Process = require("clutch.core.process")
+local Spec = require("clutch.core.spec")
+local Util = require("clutch.core.util")
+local Win = require("clutch.core.win")
+local T = require("helpers.build").new("win")
+
+io.stderr:write("Running clutch.rex Windows runtime tests in " .. _VERSION .. "...\n")
+
+--- Run `fn` as on Windows, or as on any other OS. With `vars`, they are the whole environment.
+---@param windows boolean
+---@param vars? table<string, string>
+---@param fn fun()
+local function on(windows, vars, fn)
+  local was, getenv = Platform.windows, os.getenv
+  Platform.windows = windows
+  if vars then
+    -- `rawset`, because the linters treat `os` as read-only; it is put back below.
+    rawset(os, "getenv", function(name)
+      return vars[name]
+    end)
+  end
+  local ok, err = pcall(fn)
+  Platform.windows = was
+  rawset(os, "getenv", getenv)
+  if not ok then
+    error(err, 0)
+  end
+end
+
+--- Run `fn` with `answer(argv, opts)` standing in for every command the library runs.
+---@param answer fun(argv: string[], opts: table): table?, string?
+---@param fn fun()
+local function with_commands(answer, fn)
+  local was = Process._backend
+  Process._backend = { exec = answer }
+  local ok, err = pcall(fn)
+  Process._backend = was
+  if not ok then
+    error(err, 0)
+  end
+end
+
+--- The words of a `cmd` line after `/c`, joined by spaces, and the switches before it.
+---@param argv string[]
+---@return string line
+---@return string switches
+local function line_of(argv)
+  local at
+  for i, word in ipairs(argv) do
+    if word == "/c" then
+      at = i
+      break
+    end
+  end
+  assert(at, "no /c in " .. table.concat(argv, " "))
+  return table.concat(argv, " ", at + 1), table.concat(argv, " ", 2, at)
+end
+
+--- UTF-8 as the UTF-16 `cmd /u` writes (characters of up to three bytes, which is all the
+--- tests use).
+---@param s string
+---@return string
+local function utf16(s)
+  local out, i = {}, 1
+  while i <= #s do
+    local b = s:byte(i)
+    local cp
+    if b < 0x80 then
+      cp, i = b, i + 1
+    elseif b < 0xE0 then
+      cp, i = (b - 0xC0) * 0x40 + (s:byte(i + 1) - 0x80), i + 2
+    else
+      cp, i = (b - 0xE0) * 0x1000 + (s:byte(i + 1) - 0x80) * 0x40 + (s:byte(i + 2) - 0x80), i + 3
+    end
+    out[#out + 1] = string.char(cp % 256, math.floor(cp / 256))
+  end
+  return table.concat(out)
+end
+
+local function ok_result(stdout)
+  return { ok = true, code = 0, stdout = stdout or "", stderr = "", timed_out = false }
+end
+
+--- What `dir` prints for a directory holding a junction, a directory, a file with brackets in
+--- its name, a file, and a OneDrive folder (which `dir /a:l` lists, without a target). German:
+--- the junction's tag is translated.
+local LISTING = table.concat({
+  "*l",
+  " Datenträger in Laufwerk C: hat keine Bezeichnung.",
+  " Verzeichnis von C:\\root",
+  "",
+  "11.12.2026  10:00    <VERBINDUNG>   dev [C:\\src\\dev]",
+  "11.12.2026  10:00    <SYMLINK>      note [C:\\root\\b [x].txt]",
+  "11.12.2026  10:00    <DIR>          cloud",
+  "               1 Datei(en),              0 Bytes",
+  "*d",
+  "cloud",
+  "dev",
+  "plain",
+  "*f",
+  "b [x].txt",
+  "naïve 日本.lua",
+  "note",
+  "*e ok",
+  "",
+}, "\r\n")
+
+--- Whether `line` is the listing's (`Win.LIST`), which starts by clearing `DIRCMD`.
+---@param line string
+---@return boolean
+local function is_listing(line)
+  return line:sub(1, 12) == "set DIRCMD=&"
+end
+
+T.test("a path operand is the native path in quotes, and never one Windows can't name", function()
+  T.assert_eq(Win.operand("C:/Users/me/a b"), '"C:\\Users\\me\\a b"')
+  T.assert_eq(Win.operand("C:/R&D (x) 100% ^ !/y"), '"C:\\R&D (x) 100% ^ !\\y"', "nothing here is special")
+  for _, bad in ipairs({ "", 'C:/a" & calc & "', "C:/a/*", "C:/a?", "C:/a<b", "C:/a>b", "C:/a|b", "C:/a\nb" }) do
+    local operand, err = Win.operand(bad)
+    T.assert_eq(operand, nil, "refused: " .. bad)
+    T.assert_true(err and err:find("Windows can name", 1, true), "says why")
+  end
+end)
+
+T.test("a program argument is quoted the way a C program reads it", function()
+  T.assert_eq(Win.arg("plain"), '"plain"')
+  T.assert_eq(Win.arg("a b & c"), '"a b & c"')
+  T.assert_eq(Win.arg("C:\\dir one\\"), '"C:\\dir one\\\\"', "backslashes before the closing quote are doubled")
+  T.assert_eq(Win.arg('say "hi"'), '"say \\"hi\\""')
+  T.assert_eq(Win.arg('a\\"b'), '"a\\\\\\"b"', "and so are the ones before a quote inside")
+  T.assert_eq(Win.arg("a\\b"), '"a\\b"', "any other backslash is left alone")
+  T.assert_eq(Win.arg(7), '"7"')
+  T.assert_eq(Win.arg("a\nb"), nil, "no line break")
+end)
+
+T.test("a cmd line carries its operands in variables, never in its text", function()
+  on(true, { ComSpec = "C:\\Windows\\System32\\cmd.exe" }, function()
+    local argv, env = Win.command("rmdir /s /q !A!& if exist !A! (exit 1) else (exit 0)", { A = "C:/x y/z&w" })
+    assert(argv and type(env) == "table")
+    local line, switches = line_of(argv)
+    T.assert_eq(argv[1], "C:\\Windows\\System32\\cmd.exe")
+    T.assert_eq(switches, "/d /v:on /c")
+    T.assert_eq(line, "rmdir /s /q !CLUTCH_A!& if exist !CLUTCH_A! (exit 1) else (exit 0)")
+    T.assert_eq(env.CLUTCH_A, '"C:\\x y\\z&w"')
+    for i = 2, #argv do
+      -- Rex quotes an argument that holds a space or a quote, and cmd would read those quotes.
+      T.assert_true(not argv[i]:find('[%s"]'), "argument " .. i .. " needs no quoting: " .. argv[i])
+    end
+
+    argv = Win.command("mkdir !A!", { A = "C:/x" }, { extensions = false })
+    T.assert_eq(select(2, line_of(argv or {})), "/d /e:off /v:on /c")
+    argv = Win.command("dir /b !A!", { A = "C:/x" }, { unicode = true })
+    T.assert_eq(select(2, line_of(argv or {})), "/d /u /v:on /c")
+
+    argv, env = Win.command("x !ID! >!LOG!& echo !errorlevel!", { LOG = "C:/l.txt" }, { values = { ID = "7-8-9" } })
+    assert(argv and type(env) == "table")
+    T.assert_eq((line_of(argv)), "x !CLUTCH_ID! >!CLUTCH_LOG!& echo !errorlevel!", "cmd's own variable is left alone")
+    T.assert_eq(env.CLUTCH_ID, "7-8-9")
+
+    argv, env = Win.command("del !A!", { A = "C:/x/*" })
+    T.assert_eq(argv, nil, "no command for a path with a wildcard")
+    T.assert_true(type(env) == "string" and env:find("Windows can name", 1, true))
+  end)
+  on(true, {}, function()
+    T.assert_eq((Win.command("ver") or {})[1], "cmd.exe", "without ComSpec, cmd.exe from PATH")
+  end)
+end)
+
+T.test("UTF-16 from cmd /u is read as UTF-8", function()
+  T.assert_eq(Win.utf8(utf16("plain.lua\r\n")), "plain.lua\r\n")
+  T.assert_eq(Win.utf8(utf16("naïve ñ 日本")), "naïve ñ 日本")
+  -- U+1F600 as its two halves.
+  T.assert_eq(Win.utf8("\61\216\0\222"), "\240\159\152\128")
+  T.assert_eq(Win.utf8("a\0b"), "a", "half a character at the end is dropped")
+  T.assert_eq(Win.utf8(""), "")
+end)
+
+T.test("a listing tells links from directories and files, in any language", function()
+  on(true, {}, function()
+    local asked
+    with_commands(function(argv, opts)
+      asked = { line = line_of(argv), switches = select(2, line_of(argv)), opts = opts }
+      return ok_result(utf16(LISTING))
+    end, function()
+      local entries = assert(Win.list("C:/root"))
+      local got = {}
+      for _, e in ipairs(entries) do
+        got[#got + 1] = ("%s=%s%s"):format(e.name, e.type, e.dir and "/" or "")
+      end
+      table.sort(got)
+      T.assert_eq(
+        table.concat(got, " | "),
+        "b [x].txt=file | cloud=directory/ | dev=link/ | naïve 日本.lua=file | note=link | plain=directory/"
+      )
+      T.assert_eq(asked.switches, "/d /u /v:on /c")
+      T.assert_eq(asked.opts.env.CLUTCH_A, '"C:\\root\\"', "the directory itself, never a link to it")
+      T.assert_eq(asked.opts.text, false)
+      -- A user's `DIRCMD` would change what `dir` prints: `/b` alone drops the link marks.
+      T.assert_true(is_listing(asked.line), "DIRCMD is cleared before the first dir: " .. asked.line)
+      T.assert_true(not asked.line:find("del ", 1, true))
+
+      T.assert_eq(assert(Win.stat("C:/root/DEV")).type, "link", "names compare without regard to case")
+      local missing, why = Win.stat("C:/root/missing")
+      T.assert_eq(missing, nil)
+      T.assert_eq(why, nil, "nothing there, and that is known")
+
+      local files = Fs.list_files("C:/root", "*.LUA")
+      -- `Fs.list_files` asks whether C:/root is a directory first, which it isn't here.
+      T.assert_eq(#files, 0)
+    end)
+  end)
+end)
+
+T.test("a listing that failed is never taken for an empty directory", function()
+  on(true, {}, function()
+    ---@type table<string, table|false>
+    local answers = {
+      ["cut short"] = ok_result(utf16("*l\r\n*d\r\nplain\r\n")),
+      ["unreadable"] = ok_result(utf16((LISTING:gsub("%*e ok", "*e failed")))),
+      ["out of time"] = { ok = false, code = -1, stdout = "", stderr = "", timed_out = true },
+      ["not started"] = false,
+    }
+    for label, answer in pairs(answers) do
+      local ran = {}
+      with_commands(function(argv)
+        ran[#ran + 1] = line_of(argv)
+        if not answer then
+          return nil, "could not start cmd"
+        end
+        return answer
+      end, function()
+        local entries, err = Win.list("C:/root")
+        T.assert_eq(entries, nil, label)
+        T.assert_true(err and err:find("Could not list C:/root", 1, true), label .. ": " .. tostring(err))
+
+        local entry, serr = Win.stat("C:/root/plain")
+        T.assert_eq(entry, nil, label)
+        T.assert_true(type(serr) == "string", label .. ": unknown is not the same as absent")
+
+        local ok, rerr = Win.remove("C:/root/plain")
+        T.assert_eq(ok, false, label .. ": remove doesn't claim it is gone")
+        T.assert_true(rerr and rerr:find("Failed to remove: C:/root/plain", 1, true), label .. ": " .. tostring(rerr))
+        T.assert_eq((Fs.rm_rf("C:/root/plain")), false, label)
+        T.assert_eq((Win.rmdir("C:/root/plain")), false, label)
+        T.assert_eq(Fs.is_symlink("C:/root/dev"), false, label)
+      end)
+      for _, line in ipairs(ran) do
+        T.assert_true(is_listing(line), label .. ": nothing but listings ran: " .. line)
+      end
+    end
+
+    with_commands(function()
+      return ok_result(utf16("*l\r\n*d\r\n*f\r\n*e none\r\n"))
+    end, function()
+      local entries, err = Win.list("C:/gone")
+      T.assert_eq(err, nil)
+      T.assert_eq(#assert(entries), 0, "no directory there: no entries")
+      T.assert_eq((Win.remove("C:/gone/x")), true, "and nothing to remove")
+    end)
+  end)
+end)
+
+T.test("removing takes one name: never what a link points to or what a directory holds", function()
+  -- Real files under the names LISTING shows, so `os.remove` has something to remove.
+  local dir = Util.join(T.tmp, "rm")
+  local target = Util.join(T.tmp, "rm target")
+  Fs.mkdir_p(Util.join(dir, "plain"))
+  Fs.mkdir_p(target)
+  Fs.write_file(Util.join(target, "keep.txt"), "keep")
+  Fs.write_file(Util.join(dir, "plain", "inner.txt"), "inner")
+  Fs.write_file(Util.join(dir, "b [x].txt"), "x")
+  Fs.write_file(Util.join(dir, "note"), "x")
+  local link = Util.join(dir, "dev")
+  if Platform.windows then
+    assert(Win.exec("mklink /j !B! !A! >nul", { A = target, B = link }))
+  else
+    assert(Process.exec({ "/bin/ln", "-s", target, link }, { timeout = 5 }))
+  end
+  T.assert_eq(Fs.read_file(Util.join(link, "keep.txt")), "keep", "the link works")
+
+  --- Remove `path` as on Windows, with `listings` as what each listing in turn shows (the last
+  --- one again).
+  local function remove(path, listings)
+    local ran, asked = {}, 0
+    local ok, err
+    on(true, {}, function()
+      with_commands(function(argv)
+        local line = line_of(argv)
+        if is_listing(line) then
+          asked = asked + 1
+          return ok_result(utf16(listings and (listings[asked] or listings[#listings]) or LISTING))
+        end
+        ran[#ran + 1] = line
+        return ok_result("")
+      end, function()
+        ok, err = Win.remove(path)
+      end)
+    end)
+    return ok, err, table.concat(ran, " ; ")
+  end
+
+  do
+    local ok, err, ran = remove(link)
+    T.assert_true(ok, err)
+    T.assert_eq(ran, "", "a link to a directory: no command, and so no del and no rmdir /s")
+    ok, err, ran = remove(Util.join(dir, "note"))
+    T.assert_true(ok, err)
+    T.assert_eq(ran, "", "a link to a file")
+    ok, err, ran = remove(Util.join(dir, "b [x].txt"))
+    T.assert_true(ok, err)
+    T.assert_eq(ran, "", "a file")
+    ok, err, ran = remove(Util.join(dir, "plain"))
+    T.assert_true(ok, err)
+    T.assert_eq(ran, "rmdir /s /q !CLUTCH_A!& if exist !CLUTCH_A! (exit 1) else (exit 0)", "a directory")
+    ok, err, ran = remove(Util.join(dir, "missing"))
+    T.assert_true(ok, err)
+    T.assert_eq(ran, "", "nothing there: nothing to run")
+
+    -- The listing called `note` a file; by the time of the removal a directory with a file in
+    -- it has the name. `del` would have emptied it.
+    T.assert_eq(Fs.exists(Util.join(dir, "note")), false, "the file is gone")
+    Fs.write_file(Util.join(dir, "note", "theirs.txt"), "theirs")
+    T.assert_eq(Fs.read_file(Util.join(dir, "note", "theirs.txt")), "theirs")
+    ok, err, ran = remove(Util.join(dir, "note"))
+    T.assert_eq(ok, false, "a directory that took the file's place stays")
+    T.assert_true(err and err:find("Failed to remove", 1, true), tostring(err))
+    T.assert_eq(ran, "")
+
+    -- The listing shows a file that another program removes first: gone is what was wanted.
+    ok, err = remove(Util.join(dir, "naïve 日本.lua"), { LISTING, (LISTING:gsub("naïve 日本%.lua\r\n", "")) })
+    T.assert_true(ok, err)
+    -- Still listed after a removal that failed: a failure.
+    ok = remove(Util.join(dir, "naïve 日本.lua"))
+    T.assert_eq(ok, false)
+  end
+
+  T.assert_eq(Fs.exists(link) or Fs.is_symlink(link), false, "the link is gone")
+  T.assert_eq(Fs.read_file(Util.join(target, "keep.txt")), "keep", "what it pointed to is whole")
+  T.assert_eq(Fs.exists(Util.join(dir, "b [x].txt")), false)
+  T.assert_eq(Fs.read_file(Util.join(dir, "note", "theirs.txt")), "theirs", "nothing inside a directory was removed")
+  T.assert_eq(Fs.read_file(Util.join(dir, "plain", "inner.txt")), "inner", "the stand-in ran no rmdir")
+end)
+
+T.test("rm_rf refuses a drive, a share, and the home directory in any letter case", function()
+  on(true, { USERPROFILE = "C:\\Users\\Me" }, function()
+    with_commands(function()
+      error("nothing may run")
+    end, function()
+      for _, path in ipairs({ "C:", "C:/", "c:\\", "//server/share", "\\\\server\\share\\", "//server", "C:/Users/Me" }) do
+        local ok, err = Fs.rm_rf(path)
+        T.assert_eq(ok, false, path)
+        T.assert_true(err and err:find("Refusing", 1, true), path)
+      end
+    end)
+  end)
+end)
+
+T.test("rm_rf refuses the home directory and a root reached through . and ..", function()
+  on(true, { USERPROFILE = "C:\\Users\\Me" }, function()
+    with_commands(function()
+      error("nothing may run")
+    end, function()
+      for _, path in ipairs({
+        "C:/Users/./Me",
+        "c:/users/x/../ME",
+        "C:/Users/Me/.",
+        "C:/x/..",
+        "//server/share/x/..",
+        "//server/share/x/../..",
+      }) do
+        local ok, err = Fs.rm_rf(path)
+        T.assert_eq(ok, false, path)
+        T.assert_true(err and err:find("Refusing", 1, true), path)
+      end
+    end)
+  end)
+  on(false, { HOME = "/home/me" }, function()
+    local ran = {}
+    with_commands(function(argv)
+      ran[#ran + 1] = table.concat(argv, " ")
+      return ok_result("")
+    end, function()
+      for _, path in ipairs({ "/home/./me", "/home/x/../me", "/home/me/.", "/home/me/x/..", "/x/..", "a/..", "a/../.." }) do
+        local ok, err = Fs.rm_rf(path)
+        T.assert_eq(ok, false, path)
+        T.assert_true(err and err:find("Refusing", 1, true), path)
+      end
+      T.assert_eq(#ran, 0, "nothing ran")
+      T.assert_eq((Fs.rm_rf("/home/me/x/../y")), true)
+      T.assert_eq(ran[1], "/bin/rm -rf /home/me/x/../y", "the path as given, not as compared")
+    end)
+  end)
+end)
+
+T.test("a rename that is tried again asks the lock check before each further try", function()
+  local src = Util.join(T.tmp, "ren", "src")
+  local dest = Util.join(T.tmp, "ren", "dest")
+  Fs.write_file(src, "x")
+  local old = Util.join(T.tmp, "ren", "old dir")
+  Fs.mkdir_p(old)
+  local records = Util.join(T.tmp, "ren", "records.json")
+  Fs.write_file(records, "theirs")
+  local rename, pause = os.rename, Fs.RENAME_PAUSE
+  local renames, checks = 0, 0
+  -- A program has the file open: every rename fails.
+  rawset(os, "rename", function()
+    renames = renames + 1
+    return nil, "Access is denied."
+  end)
+  Fs.RENAME_PAUSE = 0
+  local ok, err = pcall(on, true, {}, function()
+    local moved = Fs.rename(src, dest, function()
+      checks = checks + 1
+    end)
+    T.assert_true(not moved)
+    T.assert_eq(renames, 1 + Fs.RENAME_TRIES)
+    T.assert_eq(checks, Fs.RENAME_TRIES, "once before each further try; the caller checked before the first")
+
+    -- The lock is lost during the second wait: no rename after that.
+    renames, checks = 0, 0
+    local went, why = pcall(Fs.rename, src, dest, function()
+      checks = checks + 1
+      if checks == 2 then
+        error("lost the lock", 0)
+      end
+    end)
+    T.assert_eq(went, false)
+    T.assert_eq(why, "lost the lock")
+    T.assert_eq(renames, 2, "the first try and one more")
+
+    renames = 0
+    T.assert_true(not Fs.rename(src, dest), "without a check it is tried as before")
+    T.assert_eq(renames, 1 + Fs.RENAME_TRIES)
+
+    -- An atomic write hands its check on to its rename (review, 2026-12-11): the lockfile, the
+    -- build records, and the shell approvals are written that way. Stopped by the check, it
+    -- takes its temp file with it and leaves the file to the lock's new owner.
+    renames, checks = 0, 0
+    local wrote, werr = pcall(Fs.write_in_dir, records, "mine", function()
+      checks = checks + 1
+      if checks == 2 then
+        error("lost the lock", 0)
+      end
+    end)
+    T.assert_eq(wrote, false)
+    T.assert_eq(werr, "lost the lock")
+    T.assert_eq(renames, 2, "the first try and one more")
+    renames = 0
+    T.assert_eq((Fs.write_file(records, "mine", { parents = false })), false, "without a check, as before")
+    T.assert_eq(renames, 1 + Fs.RENAME_TRIES)
+
+    -- `swap_dir` hands its check on to the renames it makes.
+    renames, checks = 0, 0
+    local swapped, serr = Fs.swap_dir(src, old, old .. ".aside", function()
+      checks = checks + 1
+    end)
+    T.assert_eq(swapped, false)
+    T.assert_true(serr and serr:find("aside", 1, true), tostring(serr))
+    T.assert_eq(checks, 1 + Fs.RENAME_TRIES)
+
+    -- The move that never replaces: `ren` fails with nothing at the destination.
+    local rens, listing = 0, LISTING
+    with_commands(function(argv)
+      local line = line_of(argv)
+      if is_listing(line) then
+        return ok_result(utf16(listing))
+      end
+      T.assert_eq(line, "ren !CLUTCH_A! !CLUTCH_B!")
+      rens = rens + 1
+      return { ok = false, code = 1, stdout = "", stderr = "Access is denied.\r\n", timed_out = false }
+    end, function()
+      checks = 0
+      local done, nerr = Fs.rename_noreplace(src, dest, function()
+        checks = checks + 1
+      end)
+      T.assert_eq(done, false)
+      T.assert_true(nerr and nerr:find("Could not move", 1, true), tostring(nerr))
+      T.assert_eq(rens, 1 + Fs.RENAME_TRIES)
+      T.assert_eq(checks, Fs.RENAME_TRIES)
+
+      rens, checks = 0, 0
+      went, why = pcall(Fs.rename_noreplace, src, dest, function()
+        error("lost the lock", 0)
+      end)
+      T.assert_eq(went, false)
+      T.assert_eq(why, "lost the lock")
+      T.assert_eq(rens, 1, "nothing is moved after the lock is lost")
+
+      -- Whether something is at the destination can't be told: no further try, and no claim
+      -- that something is there.
+      rens, listing = 0, (LISTING:gsub("%*e ok", "*e failed"))
+      done, nerr = Fs.rename_noreplace(src, dest)
+      T.assert_eq(done, false)
+      T.assert_eq(rens, 1)
+      T.assert_true(nerr and not nerr:find("already exists", 1, true), tostring(nerr))
+    end)
+  end)
+  rawset(os, "rename", rename)
+  Fs.RENAME_PAUSE = pause
+  T.assert_true(ok, err)
+  T.assert_eq(Fs.read_file(src), "x")
+  T.assert_eq(Fs.read_file(records), "theirs", "what the lock's next owner wrote is still there")
+  for _, entry in ipairs(Fs.list_dir(Util.join(T.tmp, "ren"))) do
+    T.assert_true(not entry.name:find(".tmp.", 1, true), "a temp file was left behind: " .. entry.name)
+  end
+end)
+
+T.test("the files an operation rewrites under its lock hand the lock check to their write", function()
+  local Builds = require("clutch.manage.builds")
+  local Lock = require("clutch.manage.lock")
+  local Shell = require("clutch.manage.shell")
+  local base = Util.join(T.tmp, "guarded")
+  require("clutch").setup({}, {
+    root = Util.join(base, "data"),
+    config_dir = Util.join(base, "config"),
+    lockfile = Util.join(base, "config", "clutch-lock.json"),
+    state_dir = Util.join(base, "state"),
+    git = { filter = false },
+    actions = { enabled = false },
+    install = { missing = false },
+  })
+  Fs.write_file(Config.options.lockfile, "{}\n")
+  -- The loaders are written once their directory exists.
+  Fs.mkdir_p(Shell.loader_dir())
+  Lock.reset()
+  Builds.load()
+  local write = Fs.write_file
+  ---@type table<string, fun()|false>
+  local guards = {}
+  ---@diagnostic disable-next-line: duplicate-set-field -- records each write's check; put back below
+  Fs.write_file = function(path, content, opts)
+    guards[path] = opts and opts.guard or false
+    return write(path, content, opts)
+  end
+  local ok, err = pcall(function()
+    T.assert_true(Lock.update())
+    T.assert_true(Builds.save())
+    T.assert_true(Shell.save_trust({}))
+    Shell.sync_loaders()
+  end)
+  Fs.write_file = write
+  T.assert_true(ok, err)
+  local written = { Config.options.lockfile, Builds.path(), Shell.trust_path() }
+  for _, shell in ipairs(Shell.SHELLS) do
+    written[#written + 1] = Shell.loader_path(shell)
+  end
+  for _, path in ipairs(written) do
+    T.assert_eq(guards[path], Oplock.ensure, path)
+  end
+end)
+
+T.test("the background run's line gives each argument a variable of its own", function()
+  on(true, {}, function()
+    local argv, env = Win.job(
+      { "C:\\Program Files\\Rex Server\\rex.exe", "do", "C:/x/bin/clutch.lua", "plugin=a&b", "dir=C:\\x\\" },
+      "C:/state/out & put.log",
+      "C:/state/exit"
+    )
+    assert(argv and type(env) == "table")
+    T.assert_eq(
+      (line_of(argv)),
+      "!CLUTCH_C1! !CLUTCH_C2! !CLUTCH_C3! !CLUTCH_C4! !CLUTCH_C5! >!CLUTCH_LOG! 2>&1 <nul& >!CLUTCH_EXIT! echo !errorlevel!"
+    )
+    T.assert_eq(env.CLUTCH_C1, '"C:\\Program Files\\Rex Server\\rex.exe"')
+    T.assert_eq(env.CLUTCH_C4, '"plugin=a&b"')
+    T.assert_eq(env.CLUTCH_C5, '"dir=C:\\x\\\\"')
+    T.assert_eq(env.CLUTCH_LOG, '"C:\\state\\out & put.log"')
+    T.assert_eq(env.CLUTCH_EXIT, '"C:\\state\\exit"')
+
+    argv, env = Win.job({ "rex", "a\nb" }, "C:/l", "C:/e")
+    T.assert_eq(argv, nil, "an argument with a line break starts nothing")
+    T.assert_true(type(env) == "string" and env:find("line break", 1, true), "and says why")
+
+    argv, env = Win.later({ "C:\\rex.exe", "config", "reload" }, 1)
+    assert(argv and type(env) == "table")
+    T.assert_eq((line_of(argv)), "ping -n 2 127.0.0.1 >nul& !CLUTCH_C1! !CLUTCH_C2! !CLUTCH_C3! >nul 2>&1 <nul")
+  end)
+end)
+
+T.test("git's hooks path is the null device of the system it runs on", function()
+  on(false, nil, function()
+    T.assert_eq(Git.no_hooks(), "/dev/null")
+    T.assert_true(table.concat(Git.safe_flags(), " "):find("core.hooksPath=/dev/null", 1, true))
+  end)
+  on(true, nil, function()
+    -- On Windows `/dev/null` is the directory \dev\null of the current drive.
+    T.assert_eq(Git.no_hooks(), "NUL")
+    local flags = table.concat(Git.safe_flags(), " ")
+    T.assert_true(flags:find("core.hooksPath=NUL", 1, true))
+    T.assert_true(not flags:find("/dev/null", 1, true))
+    T.assert_true(flags:find("core.autocrlf=false", 1, true))
+  end)
+end)
+
+T.test("a string build step runs with /bin/sh everywhere but Windows", function()
+  on(false, nil, function()
+    local sh, path_dir = Git.shell()
+    T.assert_eq(sh, "/bin/sh")
+    T.assert_eq(path_dir, nil)
+  end)
+end)
+
+T.test("the default directories on Windows are Rex's own, and an XDG variable still wins", function()
+  local win = { APPDATA = "C:\\Users\\me\\AppData\\Roaming", LOCALAPPDATA = "C:\\Users\\me\\AppData\\Local" }
+  on(true, win, function()
+    local paths = Config.stdpaths()
+    T.assert_eq(paths.config, "C:/Users/me/AppData/Roaming/rex")
+    T.assert_eq(paths.data, "C:/Users/me/AppData/Local/rex")
+    T.assert_eq(paths.state, "C:/Users/me/AppData/Local/rex/state")
+    local defaults = Config.build_defaults()
+    T.assert_eq(defaults.root, "C:/Users/me/AppData/Local/rex/clutch")
+    T.assert_eq(defaults.lockfile, "C:/Users/me/AppData/Roaming/rex/clutch-lock.json")
+    T.assert_eq(defaults.state_dir, "C:/Users/me/AppData/Local/rex/state/clutch")
+  end)
+  on(true, {
+    APPDATA = win.APPDATA,
+    LOCALAPPDATA = win.LOCALAPPDATA,
+    XDG_CONFIG_HOME = "D:\\cfg",
+    XDG_DATA_HOME = "D:\\data",
+    XDG_STATE_HOME = "D:\\state",
+  }, function()
+    local paths = Config.stdpaths()
+    T.assert_eq(paths.config, "D:/cfg/rex")
+    T.assert_eq(paths.data, "D:/data/rex")
+    T.assert_eq(paths.state, "D:/state/rex")
+  end)
+  on(true, { APPDATA = win.APPDATA, LOCALAPPDATA = win.LOCALAPPDATA, REX_CONFIG = "E:\\rex\\init.lua" }, function()
+    T.assert_eq(Config.stdpaths().config, "E:/rex", "REX_CONFIG names the config directory")
+    T.assert_eq(Config.stdpaths().data, "C:/Users/me/AppData/Local/rex")
+  end)
+  on(false, { APPDATA = win.APPDATA, LOCALAPPDATA = win.LOCALAPPDATA, XDG_DATA_HOME = "/x/data" }, function()
+    T.assert_eq(Config.stdpaths().data, "/x/data/rex", "those variables mean nothing elsewhere")
+  end)
+end)
+
+T.test("a drive's root and a share keep their shape on Windows", function()
+  on(true, nil, function()
+    T.assert_eq(Util.norm("C:\\"), "C:/")
+    T.assert_eq(Util.norm("C:\\Users\\me\\"), "C:/Users/me")
+    T.assert_eq(Util.dirname("C:/x"), "C:/", "not `C:`, which is the drive's working directory")
+    T.assert_eq(Util.dirname("C:/"), "C:/")
+    T.assert_eq(Util.join("C:/", "x"), "C:/x")
+    T.assert_eq(Util.norm("\\\\server\\share\\dir\\"), "//server/share/dir")
+    T.assert_eq(Util.join("//server/share", "a", "b"), "//server/share/a/b")
+    T.assert_eq(Util.dirname("//server/share/a"), "//server/share")
+    T.assert_eq(Util.norm("C:/a//b"), "C:/a/b")
+  end)
+  on(false, nil, function()
+    T.assert_eq(Util.norm("//a//b/"), "/a/b", "elsewhere two slashes are one")
+    T.assert_eq(Util.dirname("C:/x"), "C:")
+  end)
+end)
+
+T.test("a relative path with a colon is something else on Windows", function()
+  on(true, nil, function()
+    T.assert_eq(Platform.is_plain_rel("shell/x.zsh"), true)
+    T.assert_eq(Platform.is_plain_rel("C:x.zsh"), false, "relative to drive C's working directory")
+    T.assert_eq(Platform.is_plain_rel("shell/x.zsh:stream"), false)
+    T.assert_eq(Platform.is_plain_rel("C:/x.zsh"), false)
+    T.assert_eq(Platform.is_plain_rel(""), false)
+  end)
+  on(false, nil, function()
+    T.assert_eq(Platform.is_plain_rel("C:x.zsh"), true, "an ordinary name elsewhere")
+    T.assert_eq(Platform.is_plain_rel("/x.zsh"), false)
+  end)
+end)
+
+T.test("a plugin can't be named after a Windows device or end in a dot there", function()
+  on(true, nil, function()
+    for _, name in ipairs({ "nul", "NUL", "con.rex", "Aux.nvim", "com1", "LPT9.x", "trailing." }) do
+      local ok, why = Spec.validate_name(name)
+      T.assert_eq(ok, false, name)
+      T.assert_true(why and why:find("Windows", 1, true), name)
+    end
+    for _, name in ipairs({ "null", "console.rex", "com10", "a.nul", "ok.rex" }) do
+      T.assert_eq((Spec.validate_name(name)), true, name)
+    end
+  end)
+  on(false, nil, function()
+    T.assert_eq((Spec.validate_name("nul")), true, "fine elsewhere")
+    T.assert_eq((Spec.validate_name("trailing.")), true)
+  end)
+end)
+
+T.test("Windows' own words for a missing file count as missing", function()
+  on(true, nil, function()
+    T.assert_eq(Fs.is_missing("open C:\\x\\y: The system cannot find the file specified.", 1), true)
+    T.assert_eq(Fs.is_missing("open C:\\x\\y: The system cannot find the path specified.", 1), true)
+    T.assert_eq(Fs.is_missing("open C:\\x\\y: Access is denied.", 1), false)
+    T.assert_eq(Fs.is_missing("open C:\\x\\y: The system cannot find the file specified.", nil), false)
+  end)
+  on(false, nil, function()
+    T.assert_eq(Fs.is_missing("open C:\\x\\y: The system cannot find the file specified.", 1), false)
+    T.assert_eq(Fs.is_missing("open /x/y: no such file or directory", 1), true)
+  end)
+end)
+
+T.test("a program is found on PATH by opening files, with PATHEXT's extensions", function()
+  local bin = Util.join(T.tmp, "bin dir")
+  Fs.mkdir_p(bin)
+  Fs.write_file(Util.join(bin, "tool.exe"), "x")
+  Fs.write_file(Util.join(bin, "other.cmd"), "x")
+  on(true, { PATH = "C:\\nowhere;" .. bin .. "\\", PATHEXT = ".COM;.EXE;.CMD" }, function()
+    Process.clear_cache()
+    T.assert_eq(Process.which("tool"), Platform.native(bin) .. "\\tool.exe")
+    T.assert_eq(Process.which("other"), Platform.native(bin) .. "\\other.cmd")
+    T.assert_eq(Process.which("tool.exe"), Platform.native(bin) .. "\\tool.exe", "a name with its extension")
+    T.assert_eq(Process.which("absent"), nil)
+    T.assert_eq(
+      Process.which("git", { Util.join(bin, "tool") }),
+      Platform.native(bin) .. "\\tool.exe",
+      "extra paths first"
+    )
+  end)
+  Process.clear_cache()
+end)
+
+T.test("no floating pane opens on Windows: the pickers answer", function()
+  local UI = require("clutch.ui")
+  Config.setup({ root = Util.join(T.tmp, "pane root") })
+  T.assert_eq(type(Config.options.ui.pane), "table", "the pane is on by default")
+  local had = type(rex) == "table"
+  if not had then
+    ---@diagnostic disable-next-line: missing-fields -- a bare stand-in; the test fills in what is used
+    _G.rex = {}
+  end
+  local saved = { session = rex.session, layout = rex.layout }
+  local opened = 0
+  rex.session = {
+    new_layer = function()
+      opened = opened + 1
+      return { layer_id = "layer:1", block_ids = { "block:1" }, revision = 2 }
+    end,
+  }
+  rex.layout = {
+    block = function(b)
+      return { block = b }
+    end,
+  }
+  local ok, err = pcall(on, true, nil, function()
+    local run, why = UI.open_run("1-2-3")
+    T.assert_eq(run, false)
+    T.assert_true(why and why:find("Windows", 1, true), tostring(why))
+    T.assert_eq((UI.open_report("health")), false)
+    T.assert_eq(opened, 0, "nothing was asked of Rex")
+  end)
+  rex.session, rex.layout = saved.session, saved.layout
+  if not had then
+    _G.rex = nil
+  end
+  T.assert_true(ok, err)
+end)
+
+T.test("the operation lock's helper on Windows is cmd", function()
+  on(true, { ComSpec = "C:\\Windows\\System32\\cmd.exe" }, function()
+    Oplock.set_helpers(nil)
+    local helper = assert(Oplock.helper())
+    T.assert_eq(helper.name, "cmd")
+    T.assert_eq(helper.bin, "C:\\Windows\\System32\\cmd.exe")
+    T.assert_eq(helper.busy, 75)
+  end)
+  Oplock.set_helpers(nil)
+  if not Platform.windows then
+    T.assert_true((Oplock.helper() or {}).name ~= "cmd", "found anew elsewhere")
+  end
+end)
+
+T.test("each try for the lock that is told busy closes its helper", function()
+  local root = Util.join(T.tmp, "busy root")
+  Fs.mkdir_p(root)
+  Config.setup({ root = root })
+  local hold = Process.hold
+  local started, closed = 0, 0
+  ---@diagnostic disable-next-line: duplicate-set-field -- a stand-in for the helper; put back below
+  Process.hold = function()
+    started = started + 1
+    local open = true
+    return "busy",
+      {
+        close = function()
+          if open then
+            open = false
+            closed = closed + 1
+          end
+        end,
+        running = function()
+          return open
+        end,
+      }
+  end
+  local ok, err = pcall(on, true, { ComSpec = "C:\\Windows\\System32\\cmd.exe" }, function()
+    Oplock.set_helpers(nil)
+    local got, why = Oplock.acquire()
+    T.assert_eq(got, false)
+    T.assert_true(why and why:find("Another clutch.rex operation", 1, true), tostring(why))
+    T.assert_eq(started, Oplock.WINDOWS_TRIES)
+    T.assert_eq(closed, started, "none is left running")
+  end)
+  Process.hold = hold
+  Oplock.set_helpers(nil)
+  T.assert_true(ok, err)
+end)
+
+T.finish()

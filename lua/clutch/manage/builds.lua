@@ -102,7 +102,7 @@ function M.save()
     return false, err
   end
   Oplock.ensure()
-  return Fs.write_file(M.path(), encoded .. "\n")
+  return Fs.write_file(M.path(), encoded .. "\n", { guard = Oplock.ensure })
 end
 
 ---@param name string

@@ -10,7 +10,7 @@ A plugin manager for [Rex](https://www.superlogical.com/rex/docs). You list plug
 
 ## Requirements
 
-- Rex on macOS or Linux.
+- Rex on macOS or Linux. Windows is partly supported: see [Windows](#windows).
 - `git` on the machine that runs the Rex server.
 
 ## Quick start
@@ -119,7 +119,7 @@ return {
 | Field | Type | What it does |
 | --- | --- | --- |
 | `[1]` | string | `"owner/repo"` (GitHub), a git URL, or a local path starting with `/`, `~/`, or `./` |
-| `name` | string | Directory name under the plugin root. Defaults to the repo name. Letters, digits, `.`, `_`, `-` |
+| `name` | string | Directory name under the plugin root. Defaults to the repo name. Letters, digits, `.`, `_`, `-`. Two plugins can't have names that differ only in letter case |
 | `url` | string | Git URL, if not given as `[1]` |
 | `dir` | string | Use a local directory instead of cloning |
 | `dev` | boolean | Use your local copy under `dev.path` instead of the remote |
@@ -145,6 +145,15 @@ return {
 | `verify_signature` | boolean | Require signed commits or tags for this plugin |
 
 When several specs name the same plugin, they merge: `opts`, `settings`, and `modes` deep-merge, `keys`, `actions`, and `dependencies` combine, and other fields take the last value.
+
+### Letter case in names
+
+A plugin's name is one name in any letter case, on every system: macOS and Windows keep `Example.rex` and `example.rex` in one directory, and a spec should mean the same on every machine.
+
+- Two plugins whose names differ only in letter case are an error, and the second one is ignored until one of them gets another `name`. Nothing of the ignored plugin is removed meanwhile: **Clean** leaves its directory alone and its lockfile entry stays. (Such a pair used to work on a Linux filesystem that tells the names apart. Giving one of them a new `name` is a rename: it is cloned again under that name, and its old directory then goes at the next Clean, so move any work you keep there first.)
+- `shell` and `clutch.rex` are reserved in any letter case.
+- **Clean** never removes a directory whose name is a configured plugin's in other letter case while there is no directory spelled like the plugin's name. Where the filesystem ignores case (macOS and Windows, by default) that directory is the plugin's checkout.
+- Changing only the case of a plugin's name keeps its checkout, on its commit, where the filesystem ignores case. The lockfile, build records, and shell hook approvals go by the name as written, though: the next operation that writes the lockfile (**Plugins: Install** will do) records the checkout's commit under the new spelling, a `build` runs again, and shell hooks ask for approval again. With `security.strict_lockfile` the plugin isn't loaded until the lockfile has that entry. Where the filesystem tells names apart, the new spelling is another directory, so this is a rename like any other: a new clone, at the commit a plugin with no lockfile entry gets rather than the locked one, and the old directory goes at the next Clean.
 
 clutch.rex checks every spec as it loads. An unknown field is a warning with a suggestion (``unknown field `opt` (did you mean `opts`?)``), and a field of the wrong type is an error. Both appear in the Rex log and in **Plugins: Health Check**. For the same checks while you edit, put `---@type ClutchSpec` above the `return` and add clutch.rex's `lua/` directory to lua-language-server's `workspace.library`; the annotations are in `lua/clutch/types.lua`.
 
@@ -182,7 +191,7 @@ require("clutch").setup({ { import = "plugins" } }, {
 | `actions.key` | `false` | Key for the **Plugins: Manage…** picker, e.g. `"cmd+shift+p"` |
 | `ui.pane` | `{ bounds = { 0.15, 0.15, 0.7, 0.7 } }` | The [floating pane](#the-floating-pane) background operations and reports show in. `bounds` is `{ x, y, width, height }` as fractions of the window. `false` reports in the Command Palette instead |
 
-`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and `XDG_STATE_HOME` move the default paths, and `REX_CONFIG` sets the config directory.
+`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and `XDG_STATE_HOME` move the default paths, and `REX_CONFIG` sets the config directory. On Windows the defaults are under `%AppData%` and `%LocalAppData%` (see [Windows](#windows)).
 
 ## Commands
 
@@ -353,11 +362,11 @@ Approving, revoking, and regenerating the loaders hold the same lock as install 
 ## Security
 
 - **`clutch.lua` sandboxing:** Plugin self-metadata runs in an empty Lua sandbox (no globals, no bytecode) with an explicit allowlist (`name`, `main`, `dependencies`, `opts`, `shell`). Plugins cannot inject `build`, `init`, `config`, `settings`, `keys`, or `actions`. The same rules apply to every dependency it declares, at any depth: those specs are filtered by the same allowlist, never override your own spec for the same plugin, and can't configure clutch.rex itself.
-- **Plugin names:** A plugin's `name` (explicit, derived from its URL, or set by its own `clutch.lua`) must be a single directory name of letters, digits, `.`, `_`, and `-`. Names starting with `.`, ending in `.cloning`, or reserved by clutch.rex (`shell`, `clutch.rex`) are rejected, so no spec can place a plugin outside the plugin root. A spec whose repo is named `clutch.rex` configures clutch.rex itself (see [Updating clutch.rex](#updating-clutchrex)); a plugin's `clutch.lua` can't.
+- **Plugin names:** A plugin's `name` (explicit, derived from its URL, or set by its own `clutch.lua`) must be a single directory name of letters, digits, `.`, `_`, and `-`. Names starting with `.`, ending in `.cloning`, or reserved by clutch.rex (`shell`, `clutch.rex`) are rejected, so no spec can place a plugin outside the plugin root. Letter case doesn't make a name another name (see [Letter case in names](#letter-case-in-names)): the reserved names are reserved in any case, two plugins whose names differ only in case are an error, and **Clean** never removes a directory that may be a configured plugin's under another spelling. A spec whose repo is named `clutch.rex` configures clutch.rex itself (see [Updating clutch.rex](#updating-clutchrex)); a plugin's `clutch.lua` can't.
 - **Shell hooks:** Loaders source snapshots of the approved bytes, named by their SHA-256, never a plugin's live hook file (see [Shell hooks](#shell-hooks)). Hook paths with control characters are refused, and the labels in loader comments are percent-encoded.
-- **Git hardening:** All git commands run with `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.ext.allow=never`; `http://` and `git://` URLs are rejected by default (`security.allow_insecure_urls = false`).
+- **Git hardening:** All git commands run with `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.ext.allow=never` (on Windows the hooks path is `NUL`: Git for Windows reads `/dev/null` as the directory `\dev\null` of the current drive and runs hooks it finds there); `http://` and `git://` URLs are rejected by default (`security.allow_insecure_urls = false`).
 - **Line endings:** All git commands also run with `-c core.autocrlf=false`, so plugin files are checked out byte for byte as committed, whatever your git configuration says, and a shell hook has the same SHA-256 on every machine. A plugin's own `.gitattributes` still applies. A checkout whose files git wrote with CRLF under `core.autocrlf=true` counts as having uncommitted changes; an update with `force=true` rewrites it.
-- **Staged installs:** A plugin is cloned, checked out at its locked or configured revision, and signature-checked in a hidden `.staging-*` directory under the plugin root, then moved into place. The move never replaces or deletes anything already at the plugin's directory (a directory, even an empty one, a file, or a symlink): that install fails with `<dir> already exists; not replacing it` instead. A clone that fails any step leaves nothing behind, so an unverified or wrong-revision checkout is never loaded. Leftover staging directories from an interrupted install or update are removed by the next install or update. clutch.rex's own updates are staged the same way (see [Updating clutch.rex](#updating-clutchrex)).
+- **Staged installs:** A plugin is cloned, checked out at its locked or configured revision, and signature-checked in a hidden `.staging-*` directory under the plugin root, then moved into place. The move never replaces or deletes anything already at the plugin's directory (a directory, even an empty one, a file, or a symlink): that install fails with `<dir> already exists; not replacing it` instead. A clone that fails any step leaves nothing behind, so an unverified or wrong-revision checkout is never loaded. On macOS and Linux the move claims the plugin's directory with a `mkdir` that only one caller can win; on Ubuntu 25.10 and later, whose own `mkdir` doesn't guarantee that, clutch.rex uses GNU's (`gnumkdir`) or perl's, both of which Ubuntu installs. On Windows the move is a rename that the system refuses when the name is taken. Leftover staging directories from an interrupted install or update are removed by the next install or update. clutch.rex's own updates are staged the same way (see [Updating clutch.rex](#updating-clutchrex)).
 - **One operation at a time:** Install, update, clean, restore, sync, and build hold an OS file lock on `<root>/.oplock`, taken by a small helper process that lives exactly as long as the operation: `flock(1)` where it is installed (most Linux systems, including BusyBox), else `lockf` (macOS, BSD), else `perl`. A second caller gets a "another clutch.rex operation is running" error instead of racing the first. The lock is never judged stale or taken over: it is freed the moment the operation ends or its process dies, so there is nothing to delete by hand. If an operation loses the lock anyway (its helper was killed from outside), it stops with "clutch.rex lost the operation lock" before its next change. Operations that change the plugin root need one of those three tools; every macOS and nearly every Linux system has at least one.
 - **Lockfile integrity:** `clutch_install` honors exact 40-char SHAs in `clutch-lock.json` by default (`security.lockfile_install = true`). Each entry also records the plugin's URL; a locked commit is ignored if the spec now points at a different URL (except by Restore from Lockfile), and `clutch_verify` reports the mismatch. Set `security.strict_lockfile = true` to refuse loading remote plugins whose `HEAD` or working tree diverges from `clutch-lock.json` (at startup, through `clutch.load`, and when a `require()` would lazy-load the plugin): a modified tracked file, or an untracked or ignored `.lua` file anywhere in the checkout, refuses it. Every module or `plugin/*.lua` file a plugin reads for the first time is checked too: HEAD must still be the verified commit, and once the config load is over (in actions, keys, and event handlers, including a `require()` that lazy-loads a plugin and the modules that plugin reads while it loads) the file must also be a regular file in the locked commit with exactly the bytes it has there (a staged edit, a tracked symlink, or line endings converted on checkout don't pass), and clutch.rex runs the bytes it checked, at the cost of one git process per file plus one per plugin. A working tree git can't read counts as modified. Set `verify_signature = true` (global or per-plugin) to require valid GPG/SSH git signatures.
 
@@ -373,6 +382,44 @@ Approving, revoking, and regenerating the loaders hold the same lock as install 
 | `~/.local/state/rex/clutch/shell-reviewed/` | One file per plugin: the SHA-256 of each of its shell hooks as **Review Hooks** last showed it, which an approval is held to |
 | `~/.local/state/rex/clutch/builds.json` | Which commit each plugin's `build` last ran for, and whether it worked |
 | `~/.local/state/rex/clutch/jobs/` | One directory per run under `runs/` (the newest 20 finished runs, plus any run whose process is still going) with its status, log, and process id, and `last.json` naming the latest run |
+
+## Windows
+
+clutch.rex runs under a Rex server on Windows: installing, updating, restoring, cleaning, builds, the lockfile, the operation lock, and background runs all work there, and are tested on Windows 11 with Git for Windows. Some things aren't there yet:
+
+- **The quick start's bootstrap** clones with a shell script. Clone clutch.rex yourself, once:
+
+  ```
+  git clone --filter=blob:none https://github.com/kevinswiber/clutch.rex.git "%LocalAppData%\rex\clutch\clutch.rex"
+  ```
+
+  and load it from `%AppData%\rex\init.lua`, with your plugin specs in `%AppData%\rex\plugins\`:
+
+  ```lua
+  local data = assert(os.getenv("LOCALAPPDATA")):gsub("\\", "/")
+  local clutchpath = os.getenv("REX_CLUTCH_PATH") or (data .. "/rex/clutch/clutch.rex")
+  package.path = clutchpath .. "/lua/?.lua;" .. clutchpath .. "/lua/?/init.lua;" .. package.path
+  require("clutch").setup({
+    { import = "plugins" },
+  })
+  ```
+- **The floating pane.** Runs and reports show in the Command Palette's pickers, as with `ui.pane = false`.
+- **Shell hooks for PowerShell.** The loaders are the zsh, bash, and fish ones.
+- **A background run that dies** without recording how it ended stays listed as running.
+
+What differs from macOS and Linux:
+
+| | Windows |
+| --- | --- |
+| Requirements | [Git for Windows](https://git-scm.com/download/win), for `git` and for the `sh` that string builds run in |
+| Plugins | `%LocalAppData%\rex\clutch\<name>\` |
+| Lockfile | `%AppData%\rex\clutch-lock.json`, next to `init.lua` |
+| State (build records, shell hook approvals, runs) | `%LocalAppData%\rex\state\clutch\` |
+| A `build` string | Runs in Git's `sh`, with Git's tools (`cp`, `ls`, `sed`) first on `PATH`. A `build` list starts its program directly: `{ "pwsh", "-File", "build.ps1" }` |
+| Plugin names | Windows' device names (`nul`, `con`, `aux`, `prn`, `com1`…`com9`, `lpt1`…`lpt9`, with or without an extension) and names ending in a dot are refused there |
+| Paths in options | `/` and `\` both work |
+
+`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and `XDG_STATE_HOME` move these directories on Windows too.
 
 ## Writing a plugin
 

@@ -13,6 +13,7 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Job = require("clutch.manage.job")
+local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
 local Progress = require("clutch.manage.progress")
 local Script = require("clutch.script")
@@ -611,6 +612,10 @@ local function with_rex(new_layer, fn)
 end
 
 T.test("ui: a started run opens the viewer in a floating pane", function()
+  if Platform.windows then
+    io.stderr:write("  SKIP  (no floating pane on Windows; tests/win_spec.lua checks that)\n")
+    return
+  end
   local opts = setup("ui")
   local id = make_run({ cmd = "sync", state = "started", started_at = os.time() }, "")
   local calls = {}
@@ -647,6 +652,10 @@ T.test("ui: a started run opens the viewer in a floating pane", function()
 end)
 
 T.test("ui: without a pane the palette reports the run", function()
+  if Platform.windows then
+    io.stderr:write("  SKIP  (no floating pane on Windows; tests/win_spec.lua checks that)\n")
+    return
+  end
   local picks = {}
   local function with_pick(fn)
     with_rex(function()

@@ -1,3 +1,4 @@
+local Platform = require("clutch.core.platform")
 local Util = require("clutch.core.util")
 
 ---@class ClutchCoreConfig
@@ -14,18 +15,42 @@ end
 --- Where clutch.rex updates itself from, unless the spec names another URL for "clutch.rex".
 M.me_url = "https://github.com/kevinswiber/clutch.rex.git"
 
---- Resolve Rex's XDG directories cleanly.
+--- A Windows folder variable's value, or nil when it isn't set.
+---@param name string
+---@return string?
+local function folder(name)
+  local value = os.getenv(name)
+  return value and value ~= "" and Util.norm(value) or nil
+end
+
+--- Rex's directories: the XDG ones, or on Windows the folders Rex itself uses there, with its
+--- config in `%AppData%\rex` and everything else under `%LocalAppData%\rex`. An XDG variable
+--- that is set wins on Windows too, and so does `REX_CONFIG` for the config directory.
 ---@return {config: string, data: string, state: string}
 function M.stdpaths()
   local rex_config = os.getenv("REX_CONFIG")
+  local roaming = Platform.windows and folder("APPDATA") or nil
+  local localdata = Platform.windows and folder("LOCALAPPDATA") or nil
+  local function unset(name)
+    local value = os.getenv(name)
+    return value == nil or value == ""
+  end
   local config_dir
   if rex_config and rex_config ~= "" then
     config_dir = Util.dirname(Util.norm(rex_config))
+  elseif roaming and unset("XDG_CONFIG_HOME") then
+    config_dir = Util.join(roaming, "rex")
   else
     config_dir = Util.join(Util.xdg("XDG_CONFIG_HOME", "/.config"), "rex")
   end
   local data_dir = Util.join(Util.xdg("XDG_DATA_HOME", "/.local/share"), "rex")
   local state_dir = Util.join(Util.xdg("XDG_STATE_HOME", "/.local/state"), "rex")
+  if localdata and unset("XDG_DATA_HOME") then
+    data_dir = Util.join(localdata, "rex")
+  end
+  if localdata and unset("XDG_STATE_HOME") then
+    state_dir = Util.join(localdata, "rex", "state")
+  end
   return {
     config = config_dir,
     data = data_dir,

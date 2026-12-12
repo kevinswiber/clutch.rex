@@ -5,6 +5,7 @@ local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
 local Semver = require("clutch.manage.semver")
 local Util = require("clutch.core.util")
+local Win = require("clutch.core.win")
 
 ---@class ClutchManageGit
 local M = {}
@@ -21,22 +22,34 @@ local GIT_ENV = {
   GIT_TERMINAL_PROMPT = "0",
 }
 
--- Git config overrides for every command. The first three keep untrusted repositories and
--- submodules from running hooks, fsmonitor commands, or ext:: transports. The last has files
--- checked out byte for byte as committed, whatever the user's or the checkout's git config
--- says (Git for Windows' installer turns `core.autocrlf` on for every repository by default):
--- shell hooks are approved by the SHA-256 of their bytes, and a shell can't run a script whose
--- lines end in CRLF (docs/decisions.md 26).
-local GIT_SAFE_FLAGS = {
-  "-c",
-  "core.hooksPath=/dev/null",
-  "-c",
-  "core.fsmonitor=false",
-  "-c",
-  "protocol.ext.allow=never",
-  "-c",
-  "core.autocrlf=false",
-}
+--- A hooks directory that can hold no hook: the null device. On Windows that is `NUL`, not
+--- `/dev/null`: Git for Windows reads `/dev/null` as the directory `\dev\null` of the current
+--- drive, which any user of the machine can create, and it ran a `post-checkout.exe` put there
+--- (measured with Git 2.55.0.windows.3; docs/decisions.md 28).
+---@return string
+function M.no_hooks()
+  return Platform.windows and "NUL" or "/dev/null"
+end
+
+--- Git config overrides for every command. The first three keep untrusted repositories and
+--- submodules from running hooks, fsmonitor commands, or ext:: transports. The last has files
+--- checked out byte for byte as committed, whatever the user's or the checkout's git config
+--- says (Git for Windows' installer turns `core.autocrlf` on for every repository by default):
+--- shell hooks are approved by the SHA-256 of their bytes, and a shell can't run a script whose
+--- lines end in CRLF (docs/decisions.md 26).
+---@return string[]
+function M.safe_flags()
+  return {
+    "-c",
+    "core.hooksPath=" .. M.no_hooks(),
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "protocol.ext.allow=never",
+    "-c",
+    "core.autocrlf=false",
+  }
+end
 
 ---@return string
 function M.bin()
@@ -90,9 +103,7 @@ end
 function M.exec(args, opts)
   opts = opts or {}
   local argv = { M.bin() }
-  for i = 1, #GIT_SAFE_FLAGS do
-    argv[#argv + 1] = GIT_SAFE_FLAGS[i]
-  end
+  Util.list_extend(argv, M.safe_flags())
   for i = 1, #args do
     argv[#argv + 1] = args[i]
   end
@@ -122,6 +133,46 @@ function M.verify_signature(dir, ref, is_tag)
   return true, Util.trim(res.stderr ~= "" and res.stderr or res.stdout)
 end
 
+---@type string|false|nil the shell `M.shell` found on Windows (false: none)
+local shell_found
+
+--- The POSIX `sh` that runs a plugin's string `build` step, and the directory to put first on
+--- `PATH` for it. `/bin/sh` everywhere but Windows. There it is the one Git for Windows ships:
+--- `git var GIT_SHELL_PATH` names it (`<Git>\usr\bin\sh.exe`), and for a git that doesn't
+--- answer, the usual places above `git.exe` are tried. Started directly, that shell finds no
+--- `ls`, `cp` or `rm`: Git's installer puts only `<Git>\cmd` on `PATH`, and they sit in the
+--- shell's own directory, the second result (measured with Git 2.55.0.windows.3).
+---@return string? sh nil when Windows has no `sh`
+---@return string? path_dir nil everywhere but Windows
+function M.shell()
+  if not Platform.windows then
+    return "/bin/sh", nil
+  end
+  if shell_found == nil then
+    shell_found = false
+    local res = M.exec({ "var", "GIT_SHELL_PATH" }, { timeout = 15 })
+    local named = res and res.ok and Util.trim(res.stdout) or ""
+    if named ~= "" and Platform.kind(named) == "file" then
+      shell_found = Platform.native(named)
+    else
+      -- `git.exe` is in `<Git>\cmd`, `<Git>\bin` or `<Git>\mingw64\bin`.
+      local above = Platform.native(Process.find_git() or "")
+      for _ = 1, 3 do
+        above = above:match("^(.*)\\[^\\]+$") or ""
+        for _, rel in ipairs({ "\\usr\\bin\\sh.exe", "\\bin\\sh.exe" }) do
+          if not shell_found and above ~= "" and Platform.kind(above .. rel) == "file" then
+            shell_found = above .. rel
+          end
+        end
+      end
+    end
+  end
+  if not shell_found then
+    return nil, nil
+  end
+  return shell_found, (shell_found:match("^(.*)\\[^\\]+$"))
+end
+
 ---@return ClutchSemver? version
 ---@return string? raw
 function M.version()
@@ -129,7 +180,11 @@ function M.version()
   if not git then
     return nil, nil
   end
-  local res = Process.exec({ git, "--version" }, { timeout = 5, env = GIT_ENV })
+  -- With the safe flags like every other git command, though this one reads no repository.
+  local argv = { git }
+  Util.list_extend(argv, M.safe_flags())
+  argv[#argv + 1] = "--version"
+  local res = Process.exec(argv, { timeout = 5, env = GIT_ENV })
   if not res or not res.ok then
     return nil, nil
   end
@@ -499,9 +554,7 @@ end
 ---@return string[]
 function M.clone_argv(plugin)
   local argv = { M.bin() }
-  for i = 1, #GIT_SAFE_FLAGS do
-    argv[#argv + 1] = GIT_SAFE_FLAGS[i]
-  end
+  Util.list_extend(argv, M.safe_flags())
   argv[#argv + 1] = "clone"
   if Config.options.git.filter ~= false then
     argv[#argv + 1] = "--filter=blob:none"
@@ -538,9 +591,7 @@ end
 ---@return string[]
 function M.fetch_argv(plugin)
   local argv = { M.bin() }
-  for i = 1, #GIT_SAFE_FLAGS do
-    argv[#argv + 1] = GIT_SAFE_FLAGS[i]
-  end
+  Util.list_extend(argv, M.safe_flags())
   argv[#argv + 1] = "fetch"
   argv[#argv + 1] = "--tags"
   argv[#argv + 1] = "--prune"
@@ -560,7 +611,7 @@ end
 ---@return string[]
 function M.check_fetch_argv(plugin, ns)
   local argv = { M.bin() }
-  Util.list_extend(argv, GIT_SAFE_FLAGS)
+  Util.list_extend(argv, M.safe_flags())
   Util.list_extend(argv, { "fetch", "--quiet", "--no-tags", "--prune", "--no-recurse-submodules" })
   Util.list_extend(argv, fetch_head_flags())
   Util.list_extend(argv, { "--", plugin.url, "+refs/heads/*:" .. ns .. "heads/*", "+refs/tags/*:" .. ns .. "tags/*" })
@@ -941,7 +992,8 @@ end
 
 --- Take the repo's index lock (`.git/index.lock`) as git does: create it, failing when it is
 --- there already. The new file is a hard link to a file of ours holding `lock_claim(token)`,
---- since `ln` refuses an existing name and plain Lua can't open a file exclusively.
+--- since `ln` (`mklink /h` on Windows) refuses an existing name and plain Lua can't open a file
+--- exclusively.
 ---@param gitdir string
 ---@param private string
 ---@param token string
@@ -955,9 +1007,15 @@ local function lock_index(gitdir, private, token)
     return false, "Can't discard local changes: " .. tostring(err)
   end
   Oplock.ensure()
-  local res = Process.exec({ "/bin/ln", claim, lock }, { timeout = 5 })
+  local linked
+  if Platform.windows then
+    linked = Win.hardlink(claim, lock)
+  else
+    local res = Process.exec({ "/bin/ln", claim, lock }, { timeout = 5 })
+    linked = res ~= nil and res.ok
+  end
   os.remove(claim)
-  if not res or not res.ok then
+  if not linked then
     return false,
       ("Can't discard local changes: %s exists, so another git process is using the repository or one stopped without removing it (nothing changed; if no git process is running, remove the file and retry)"):format(
         lock
@@ -1023,7 +1081,7 @@ end
 ---@param head string
 ---@param target string
 ---@param opts {keep_record?: boolean}
----@param st {private: string, token: string, lock?: string, changing?: boolean}
+---@param st {private: string, token: string, lock?: string, changing?: boolean, made_private?: boolean}
 ---@return boolean ok
 ---@return string? err
 ---@return boolean? changed
@@ -1039,6 +1097,8 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
   if not ok then
     return fs_fail(err)
   end
+  -- Only a directory this run created is this run's to remove.
+  st.made_private = true
   for _, item in ipairs({ { "commondir", "..\n" }, { "HEAD", head .. "\n" } }) do
     ok, err = Fs.write_in_dir(Util.join(private, item[1]), item[2])
     if not ok then
@@ -1448,7 +1508,7 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
   -- meantime stays removed.
   Oplock.ensure()
   st.changing = true
-  ok, err = Fs.write_in_dir(discard_record(dir), table.concat(lines, "\n") .. "\n")
+  ok, err = Fs.write_in_dir(discard_record(dir), table.concat(lines, "\n") .. "\n", Oplock.ensure)
   if not ok then
     return fs_fail(err)
   end
@@ -1503,7 +1563,7 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
     local rok, rerr2
     Oplock.ensure()
     if pending then
-      rok, rerr2 = Fs.write_in_dir(discard_record(dir), pending.raw)
+      rok, rerr2 = Fs.write_in_dir(discard_record(dir), pending.raw, Oplock.ensure)
     else
       rok, rerr2 = M.finish_discard(dir)
     end
@@ -1608,7 +1668,9 @@ function M.discard_changes(dir, commit, opts)
   if st.lock == "claim" and Fs.read_file(lock) == lock_claim(token) then
     os.remove(lock)
   end
-  Fs.rm_rf(st.private)
+  if st.made_private then
+    Fs.rm_rf(st.private)
+  end
   if not ok then
     if st.changing then
       error(M.partial_error(a, dir), 0)
@@ -1717,7 +1779,7 @@ local function write_mark(mark)
     return true, nil
   end
   Oplock.ensure()
-  local ok, err = Fs.write_in_dir(mark, "HEAD may have moved; submodules not set up yet\n")
+  local ok, err = Fs.write_in_dir(mark, "HEAD may have moved; submodules not set up yet\n", Oplock.ensure)
   if not ok then
     return false, "Could not write " .. mark .. " (nothing changed): " .. tostring(err)
   end
@@ -1778,15 +1840,33 @@ end
 -- On a sparse checkout, ask Git which added/type-changed paths it will
 -- materialize. Both commands are read-only. The SHA and Git arguments stay
 -- separate from the shell program, and paths pass directly through a NUL pipe.
+-- Windows has no shell to pipe with: there the first command's output is handed to the
+-- second as its standard input.
 local function sparse_targets(dir, sha)
-  local pipe = [[
-    "$@" diff-index --cached -R --name-only --no-renames --diff-filter=AT -z "$0" -- |
-      "$@" sparse-checkout check-rules -z
-  ]]
-  local argv = { "/bin/sh", "-c", pipe, sha, M.bin() }
-  Util.list_extend(argv, GIT_SAFE_FLAGS)
+  local res
   Oplock.ensure()
-  local res = Process.exec(argv, { cwd = dir, env = GIT_ENV, timeout = 30 })
+  if Platform.windows then
+    local list, check = { M.bin() }, { M.bin() }
+    Util.list_extend(list, M.safe_flags())
+    Util.list_extend(
+      list,
+      { "diff-index", "--cached", "-R", "--name-only", "--no-renames", "--diff-filter=AT", "-z", sha, "--" }
+    )
+    Util.list_extend(check, M.safe_flags())
+    Util.list_extend(check, { "sparse-checkout", "check-rules", "-z" })
+    local listed = Process.exec(list, { cwd = dir, env = GIT_ENV, timeout = 30 })
+    if listed and listed.ok then
+      res = Process.exec(check, { cwd = dir, env = GIT_ENV, timeout = 30, stdin = listed.stdout })
+    end
+  else
+    local pipe = [[
+      "$@" diff-index --cached -R --name-only --no-renames --diff-filter=AT -z "$0" -- |
+        "$@" sparse-checkout check-rules -z
+    ]]
+    local argv = { "/bin/sh", "-c", pipe, sha, M.bin() }
+    Util.list_extend(argv, M.safe_flags())
+    res = Process.exec(argv, { cwd = dir, env = GIT_ENV, timeout = 30 })
+  end
   local selected = {}
   if res and res.ok then
     for _, path in ipairs(split_z(res.stdout)) do
@@ -1878,7 +1958,7 @@ local function begin_checkout(mark, sha)
     end
   end
   Oplock.ensure()
-  return Fs.write_in_dir(mark, content .. sha .. "\n")
+  return Fs.write_in_dir(mark, content .. sha .. "\n", Oplock.ensure)
 end
 
 -- If a retry goes to a different revision, files from an abandoned target may
@@ -2201,7 +2281,7 @@ function M.update_submodules(plugin, checked_out)
     -- Checkout is complete. A later failure now concerns submodule setup only.
     if plugin.submodules ~= false and Fs.fast_file_exists(Util.join(dir, ".gitmodules")) then
       Oplock.ensure()
-      ok, err = Fs.write_in_dir(mark, "HEAD may have moved; submodules not set up yet\n")
+      ok, err = Fs.write_in_dir(mark, "HEAD may have moved; submodules not set up yet\n", Oplock.ensure)
       if not ok then
         return false, err
       end

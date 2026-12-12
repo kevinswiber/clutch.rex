@@ -1,6 +1,11 @@
 local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
+local Win = require("clutch.core.win")
+
+-- On Windows the checks open the path (`Platform.kind`, no process) and the changes run
+-- commands built into `cmd.exe` (`clutch.core.win`); everywhere else both use the tools under
+-- `/bin` and `/usr/bin`.
 
 ---@class ClutchCoreFs
 local M = {}
@@ -10,6 +15,9 @@ local M = {}
 function M.is_dir(path)
   if type(path) ~= "string" or path == "" then
     return false
+  end
+  if Platform.windows then
+    return Platform.kind(path) == "directory"
   end
   local res = Process.exec({ "/bin/test", "-d", path }, { timeout = 3 })
   return res ~= nil and res.ok
@@ -21,15 +29,24 @@ function M.is_file(path)
   if type(path) ~= "string" or path == "" then
     return false
   end
+  if Platform.windows then
+    return Platform.kind(path) == "file"
+  end
   local res = Process.exec({ "/bin/test", "-f", path }, { timeout = 3 })
   return res ~= nil and res.ok
 end
 
+--- Whether `path` itself is a symbolic link. On Windows a junction counts too: it is how a
+--- directory is linked there without special rights.
 ---@param path string
 ---@return boolean
 function M.is_symlink(path)
   if type(path) ~= "string" or path == "" then
     return false
+  end
+  if Platform.windows then
+    local entry = Win.stat(path)
+    return entry ~= nil and entry.type == "link"
   end
   local res = Process.exec({ "/bin/test", "-L", path }, { timeout = 3 })
   return res ~= nil and res.ok
@@ -41,6 +58,9 @@ function M.exists(path)
   if type(path) ~= "string" or path == "" then
     return false
   end
+  if Platform.windows then
+    return Platform.kind(path) ~= nil
+  end
   local res = Process.exec({ "/bin/test", "-e", path }, { timeout = 3 })
   return res ~= nil and res.ok
 end
@@ -50,6 +70,9 @@ end
 ---@param path string
 ---@return boolean
 function M.fast_file_exists(path)
+  if Platform.windows then
+    return Platform.kind(path) == "file"
+  end
   local f = io.open(path, "r")
   if not f then
     return false
@@ -75,8 +98,49 @@ function M.fast_file_exists(path)
   return true
 end
 
+--- Windows' two messages for a path that names nothing, in English. Rex asks Windows for
+--- English and gets the system's language where English isn't installed, so `missing_texts`
+--- also learns the two from the system itself.
+local WINDOWS_MISSING = {
+  "the system cannot find the file specified.",
+  "the system cannot find the path specified.",
+}
+
+---@type string[]?
+local missing_texts
+
+--- What `io.open` says on this Windows for a name that isn't there, and for one under a
+--- directory that isn't there: asked once, of two names next to this file that can't exist. The
+--- text after the path is the system's message, in whatever language it speaks.
+---@return string[]
+local function windows_missing_texts()
+  if missing_texts then
+    return missing_texts
+  end
+  missing_texts = {}
+  for _, text in ipairs(WINDOWS_MISSING) do
+    missing_texts[#missing_texts + 1] = text
+  end
+  local here = debug.getinfo(1, "S").source:gsub("^@", "")
+  local name = ("%s.none-%d-%d"):format(here, os.time(), math.random(100000, 999999))
+  for _, path in ipairs({ name, name .. "/x" }) do
+    local f, err = io.open(path, "rb")
+    if f then
+      f:close()
+    else
+      local at, to = tostring(err):find(path, 1, true)
+      local text = at and tostring(err):sub(to + 1):lower() or ""
+      if text:match("%a") then
+        missing_texts[#missing_texts + 1] = text
+      end
+    end
+  end
+  return missing_texts
+end
+
 --- Whether an `io.open` error means there is nothing at the path. C Lua and LuaJIT give errno
---- (ENOENT is 2); Rex's GopherLua always gives 1, with Go's lowercase message.
+--- (ENOENT is 2); Rex's GopherLua always gives 1, with Go's lowercase message, or on Windows
+--- with the system's own (`windows_missing_texts`).
 ---@param err any
 ---@param code any
 ---@return boolean
@@ -84,9 +148,22 @@ function M.is_missing(err, code)
   if code == 2 then
     return true
   end
-  local suffix = "no such file or directory"
+  if code == nil then
+    return false
+  end
   local msg = tostring(err or ""):lower()
-  return code ~= nil and msg:sub(-#suffix) == suffix
+  local suffix = "no such file or directory"
+  if msg:sub(-#suffix) == suffix then
+    return true
+  end
+  if Platform.windows then
+    for _, text in ipairs(windows_missing_texts()) do
+      if msg:sub(-#text) == text then
+        return true
+      end
+    end
+  end
+  return false
 end
 
 --- Whether something is at `path`, telling "nothing there" apart from "there but unreadable",
@@ -164,12 +241,55 @@ function M.read_file(path)
   return data, nil
 end
 
+--- How often a rename that failed on Windows is tried again, and the seconds between two tries.
+M.RENAME_TRIES, M.RENAME_PAUSE = 10, 0.05
+
+--- `os.rename`. On Windows a rename fails while another program has the file open, or a file
+--- under the directory: a reader for the instant it reads, a virus scanner for the instant it
+--- looks at a new clone. So a rename that fails there is tried again for half a second, unless
+--- it can't succeed (nothing at `src`, or a directory at `dest`, which is never replaced).
+---
+--- `guard`, if given, runs before each further try and raises to stop it (the operation lock's
+--- `ensure`): the caller checked before the first try, and half a second is long enough to
+--- lose the lock in.
+---@param src string
+---@param dest string
+---@param guard? fun()
+---@return boolean? ok
+---@return string? err
+function M.rename(src, dest, guard)
+  local ok, err = os.rename(src, dest)
+  if ok or not Platform.windows then
+    return ok, err
+  end
+  for _ = 1, M.RENAME_TRIES do
+    if Platform.kind(src) == nil or Platform.kind(dest) == "directory" then
+      break
+    end
+    Win.pause(M.RENAME_PAUSE)
+    if guard then
+      guard()
+    end
+    ok, err = os.rename(src, dest)
+    if ok then
+      return true, nil
+    end
+  end
+  return ok, err
+end
+
 --- Atomically write content to path using a temp file + rename. Missing parent directories are
 --- created, unless `opts.parents` is false: then a missing directory fails the write and nothing
 --- is created (for files under a checkout's `.git`, which another process may have removed).
+---
+--- `opts.guard` is the rename's (`M.rename`): a file an operation rewrites under its lock (the
+--- lockfile, the build records, the shell approvals and loaders) passes the lock's `ensure`, so
+--- a rename that Windows makes it try again can't land after the lock went to another
+--- operation, over what that one wrote. When the guard raises, the temp file is removed and the
+--- error goes on to the caller.
 ---@param path string
 ---@param content string
----@param opts? {parents?: boolean}
+---@param opts? {parents?: boolean, guard?: fun()}
 ---@return boolean
 ---@return string?
 function M.write_file(path, content, opts)
@@ -191,7 +311,11 @@ function M.write_file(path, content, opts)
     os.remove(tmp)
     return false, werr or cerr or "Failed to write file"
   end
-  local rok, rerr = os.rename(tmp, path)
+  local ran, rok, rerr = pcall(M.rename, tmp, path, opts and opts.guard)
+  if not ran then
+    os.remove(tmp)
+    error(rok, 0)
+  end
   if not rok then
     os.remove(tmp)
     return false, rerr
@@ -199,19 +323,23 @@ function M.write_file(path, content, opts)
   return true, nil
 end
 
---- `M.write_file` into a directory that must already exist (see there).
+--- `M.write_file` into a directory that must already exist (see there), with its `guard`.
 ---@param path string
 ---@param content string
+---@param guard? fun()
 ---@return boolean
 ---@return string?
-function M.write_in_dir(path, content)
-  return M.write_file(path, content, { parents = false })
+function M.write_in_dir(path, content, guard)
+  return M.write_file(path, content, { parents = false, guard = guard })
 end
 
 ---@param path string
 ---@return boolean
 ---@return string?
 function M.mkdir_p(path)
+  if Platform.windows then
+    return Win.mkdir_p(path)
+  end
   local res, err = Process.exec({ "/bin/mkdir", "-p", path }, { timeout = 5 })
   if not res or not res.ok then
     return false, err or (res and res.stderr) or ("Failed to create directory: " .. path)
@@ -219,13 +347,134 @@ function M.mkdir_p(path)
   return true, nil
 end
 
+--- Where GNU's `mkdir` is on a system whose own `mkdir` is the uutils one: Ubuntu, since 25.10,
+--- installs GNU's tools next to them under a `gnu` prefix.
+M.GNU_MKDIR = { "/usr/bin/gnumkdir", "/bin/gnumkdir" }
+
+--- Perl's `mkdir` is the system call and nothing else.
+local PERL_MKDIR = 'mkdir($ARGV[0]) or do { print STDERR "mkdir: cannot create directory $ARGV[0]: $!\n"; exit 1 }'
+
+--- Why `M.mkdir` creates nothing on a system with no `mkdir` it can trust.
+M.NO_MKDIR = "This system's mkdir (uutils coreutils) can tell two callers at once that each of them "
+  .. "created the same directory. clutch.rex needs GNU mkdir (`gnumkdir`, from the gnu-coreutils "
+  .. "package) or perl to create a directory that is its own; install one of them."
+
+--- Why it creates nothing while it can't find out which `mkdir` the system has.
+M.UNKNOWN_MKDIR = "Could not find out which mkdir this system has (`/bin/mkdir --version` did not "
+  .. "say), and there is no GNU mkdir (`gnumkdir`) or perl to use in its place."
+
+---@type string[]|false|nil the command `M.mkdir` runs (false: there is none to trust); kept once known
+local mkdir_command
+
+--- Which `mkdir` the system has: "uutils", "system" for one known to be exclusive, or nil when
+--- its answer doesn't say. Nothing is created either way. Known, each as measured:
+---
+---   GNU       exit 0     mkdir (GNU coreutils) 9.7
+---   uutils    exit 0     mkdir (uutils coreutils) 0.10.0
+---   macOS     exit 64    mkdir: illegal option -- -            usage: mkdir [-pv] [-m mode] ...
+---   BusyBox   exit 1     mkdir: unrecognized option: version   BusyBox v1.38.0 ... Usage: mkdir ...
+---
+--- (the other BSDs answer like macOS, some with "unknown option"). Anything else has not said
+--- which one it is, and is not taken for one that can be trusted: a command that couldn't be
+--- started, ran out of time, or ended without a word, and also one that printed something else
+--- (the loader's complaint about a missing library, an older uutils' bare `mkdir 0.0.27`).
+---@return "uutils"|"system"|nil
+local function which_mkdir()
+  local res = Process.exec({ "/bin/mkdir", "--version" }, { timeout = 3 })
+  if not res or res.timed_out then
+    return nil
+  end
+  local said = (res.stdout or "") .. (res.stderr or "")
+  local lower = said:lower()
+  if lower:find("uutils", 1, true) then
+    return "uutils"
+  end
+  if res.code == 0 then
+    return said:find("mkdir (GNU coreutils)", 1, true) and "system" or nil
+  end
+  -- The option was refused, by a mkdir that names itself in how it refuses.
+  if not lower:find("usage: mkdir", 1, true) then
+    return nil
+  end
+  if
+    lower:find("illegal option", 1, true)
+    or lower:find("unknown option", 1, true)
+    or said:find("BusyBox", 1, true)
+  then
+    return "system"
+  end
+  return nil
+end
+
+--- A `mkdir` that is exclusive on any system: GNU's under its other name, else perl's.
+---@return string[]?
+local function other_mkdir()
+  for _, gnu in ipairs(M.GNU_MKDIR) do
+    if M.fast_file_exists(gnu) then
+      return { gnu }
+    end
+  end
+  local perl = Process.which("perl")
+  return perl and { perl, "-e", PERL_MKDIR } or nil
+end
+
+--- The command that creates one directory and fails when anything already has its name; the
+--- path follows it. That is `/bin/mkdir`, except where it is the uutils one (Ubuntu since
+--- 25.10). That one looks whether the path exists, then creates it, and reports success when the
+--- creation failed over a directory, so of two callers at once both can be told they made it
+--- (measured; docs/decisions.md 29). There GNU's `mkdir` does it, or perl's.
+---
+--- `/bin/mkdir` is used only once it has said it is another one. The answer is kept, so that is
+--- one process per Lua state; while there is no answer, GNU's or perl's is used and the next
+--- call asks again.
+---@return string[]? argv
+---@return string? err
+function M.mkdir_command()
+  if mkdir_command == nil then
+    local which = which_mkdir()
+    if which == "system" then
+      mkdir_command = { "/bin/mkdir" }
+    elseif which == "uutils" then
+      mkdir_command = other_mkdir() or false
+    else
+      local other = other_mkdir()
+      if not other then
+        return nil, M.UNKNOWN_MKDIR
+      end
+      return other, nil
+    end
+  end
+  if not mkdir_command then
+    return nil, M.NO_MKDIR
+  end
+  return mkdir_command, nil
+end
+
+--- Forget which command `M.mkdir_command` found, so the next call looks again (tests).
+function M.forget_mkdir()
+  mkdir_command = nil
+end
+
 --- Create one directory, without `-p`: fails if anything (directory, file, or symlink) is
---- already at `path`, so at most one caller can create it.
+--- already at `path`, so at most one caller can create it. Never run `mkdir` for that anywhere
+--- else: not every system's `mkdir` keeps the promise (`M.mkdir_command`).
 ---@param path string
 ---@return boolean
 ---@return string?
 function M.mkdir(path)
-  local res, err = Process.exec({ "/bin/mkdir", path }, { timeout = 5 })
+  if Platform.windows then
+    return Win.mkdir(path)
+  end
+  local command, cerr = M.mkdir_command()
+  if not command then
+    return false, cerr
+  end
+  local argv = {}
+  for i, word in ipairs(command) do
+    argv[i] = word
+  end
+  argv[#argv + 1] = path
+  local res, err = Process.exec(argv, { timeout = 5 })
   if not res or not res.ok then
     return false, err or (res and res.stderr) or ("Failed to create directory: " .. path)
   end
@@ -237,6 +486,9 @@ end
 ---@return boolean
 ---@return string?
 function M.rmdir(path)
+  if Platform.windows then
+    return Win.rmdir(path)
+  end
   local res, err = Process.exec({ "/bin/rmdir", path }, { timeout = 5 })
   if not res or not res.ok then
     return false, err or (res and res.stderr) or ("Failed to remove directory: " .. path)
@@ -256,11 +508,42 @@ end
 --- removed with `rmdir` (so it is still empty), it is removed and the rename tried once more. Go
 --- checks for an existing directory itself, but a file or symlink created in that short window
 --- would be replaced; under plain Lua (rename(2)) the first attempt is atomic.
+---
+--- On Windows none of that is needed when `dest` is in `src`'s directory, as it is for every
+--- move the library makes: the system's own rename refuses a name that is taken (`Win.rename`).
+--- It is tried again for a moment when it fails with nothing at `dest` (see `M.rename`).
+---
+--- `guard`, if given, runs before every try after the first and raises to stop it (the
+--- operation lock's `ensure`; the caller checked before the first).
 ---@param src string
 ---@param dest string
+---@param guard? fun()
 ---@return boolean ok
 ---@return string? err
-function M.rename_noreplace(src, dest)
+function M.rename_noreplace(src, dest, guard)
+  if Platform.windows and Util.dirname(src) == Util.dirname(dest) then
+    local ok, err
+    for try = 0, M.RENAME_TRIES do
+      if try > 0 then
+        Win.pause(M.RENAME_PAUSE)
+        if guard then
+          guard()
+        end
+      end
+      ok, err = Win.rename(src, Util.basename(dest))
+      if ok then
+        return true, nil
+      end
+      local there, unknown = Win.stat(dest)
+      if there then
+        return false, dest .. " already exists; not replacing it"
+      end
+      if unknown or Platform.kind(src) == nil then
+        break
+      end
+    end
+    return false, ("Could not move %s to %s: %s"):format(src, dest, tostring(err))
+  end
   local ok, merr = M.mkdir(dest)
   if not ok then
     if M.exists(dest) or M.is_symlink(dest) then
@@ -274,6 +557,9 @@ function M.rename_noreplace(src, dest)
   end
   -- `rmdir` fails, leaving it alone, if anything was written into the claim.
   if M.rmdir(dest) then
+    if guard then
+      guard()
+    end
     rok, rerr = os.rename(src, dest)
     if rok then
       return true, nil
@@ -282,15 +568,61 @@ function M.rename_noreplace(src, dest)
   return false, ("Could not move %s to %s: %s"):format(src, dest, tostring(rerr))
 end
 
---- Remove a file or directory recursively with safety guards.
+--- `path` with its `.` and `..` parts taken out by name alone, for comparing only: a link in
+--- the path can make the real directory another one, so nothing is removed by this form.
+---@param path string
+---@return string
+local function without_dots(path)
+  if not path:find("/%.") then
+    return path
+  end
+  local parts = {}
+  for part in (path .. "/"):gmatch("([^/]*)/") do
+    local last = parts[#parts]
+    if part == "." then
+      -- names the directory before it
+    elseif part == ".." and #parts > 1 and last ~= ".." and last ~= "" then
+      parts[#parts] = nil
+    elseif part == ".." and #parts == 1 and last ~= "" and last ~= ".." and not last:match("^%a:$") then
+      parts[1] = "."
+    else
+      parts[#parts + 1] = part
+    end
+  end
+  return Util.norm(table.concat(parts, "/"))
+end
+
+--- Whether `path` is one `M.rm_rf` never removes: nothing, the root, the directory it is run
+--- in or the one above, the home directory, and on Windows a whole drive, a share, and the home
+--- directory in other letter case (Windows compares names without regard to case).
+---@param path string
+---@return boolean
+local function unsafe_to_remove(path)
+  local home = Util.norm(Platform.home())
+  if path == "" or path == "/" or path == "." or path == ".." or (home ~= "" and path == home) then
+    return true
+  end
+  if Platform.windows then
+    return path:match("^%a:/?$") ~= nil
+      or path:match("^//[^/]+/?[^/]*$") ~= nil
+      or (home ~= "" and path:lower() == home:lower())
+  end
+  return false
+end
+
+--- Remove a file or directory recursively with safety guards. The guards go by name, as the
+--- path is written and with its `.` and `..` parts taken out: they stop a mistake in a path the
+--- library built, not a path that reaches the same directory through a link or another name.
 ---@param path string
 ---@return boolean
 ---@return string?
 function M.rm_rf(path)
   path = Util.norm(path)
-  local home = Util.norm(Platform.home())
-  if path == "" or path == "/" or path == "." or path == ".." or (home ~= "" and path == home) then
+  if unsafe_to_remove(path) or unsafe_to_remove(without_dots(path)) then
     return false, "Refusing to delete unsafe path: " .. tostring(path)
+  end
+  if Platform.windows then
+    return Win.remove(path)
   end
   local res, err = Process.exec({ "/bin/rm", "-rf", path }, { timeout = 30 })
   if not res or not res.ok then
@@ -304,8 +636,8 @@ end
 --- moving `from` fails. On success `aside` is removed. On failure `from` is left where it was.
 --- If the process dies between the two renames, `to` is missing and `aside` holds it.
 ---
---- `guard`, if given, runs before each rename and the removal, and raises to stop the swap (the
---- operation lock's `ensure`). Whatever it stops leaves things where they are: once `to` was
+--- `guard`, if given, runs before each rename (and before each further try of one, see
+--- `M.rename`) and the removal, and raises to stop the swap (the operation lock's `ensure`). Whatever it stops leaves things where they are: once `to` was
 --- moved aside, `aside` stays for whoever recovers it (`Me.recover`), and nothing is renamed back.
 --- `published`, if given, runs right after `from` is in place at `to`, before the guard that
 --- precedes removing `aside`, so the caller learns of the swap even when that guard raises.
@@ -321,17 +653,17 @@ function M.swap_dir(from, to, aside, guard, published)
   local had_old = M.exists(to) or M.is_symlink(to)
   if had_old then
     guard()
-    local ok, err = os.rename(to, aside)
+    local ok, err = M.rename(to, aside, guard)
     if not ok then
       return false, "Could not move " .. to .. " aside: " .. tostring(err)
     end
   end
   guard()
-  local ok, err = os.rename(from, to)
+  local ok, err = M.rename(from, to, guard)
   if not ok then
     if had_old then
       guard()
-      os.rename(aside, to)
+      M.rename(aside, to, guard)
     end
     return false, "Could not move " .. from .. " into place: " .. tostring(err)
   end
@@ -355,6 +687,19 @@ function M.list_dir(dir)
     return {}
   end
   local entries = {}
+  if Platform.windows then
+    for _, found in ipairs(Win.list(dir) or {}) do
+      local entry = { name = found.name, path = Util.join(dir, found.name), type = found.type }
+      if found.type == "link" and Platform.kind(entry.path) == nil then
+        entry.broken = true
+      end
+      entries[#entries + 1] = entry
+    end
+    table.sort(entries, function(a, b)
+      return a.name < b.name
+    end)
+    return entries
+  end
   local seen = {}
   local function scan(flag, kind)
     local res = Process.exec(
@@ -408,6 +753,19 @@ function M.list_files(dir, pattern)
   dir = Util.norm(dir)
   if not M.is_dir(dir) then
     return {}
+  end
+  if Platform.windows then
+    -- The glob as a Lua pattern, matched without regard to case as Windows matches names.
+    local match = pattern
+      and ("^" .. pattern:lower():gsub("[%^%$%(%)%%%.%[%]%+%-]", "%%%0"):gsub("%*", ".*"):gsub("%?", ".") .. "$")
+    local files = {}
+    for _, entry in ipairs(Win.list(dir) or {}) do
+      if entry.type == "file" and (not match or entry.name:lower():match(match)) then
+        files[#files + 1] = Util.join(dir, entry.name)
+      end
+    end
+    table.sort(files)
+    return files
   end
   local argv = { "/usr/bin/find", dir, "-mindepth", "1", "-maxdepth", "1", "-type", "f" }
   if pattern then
