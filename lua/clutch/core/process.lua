@@ -95,9 +95,10 @@ local function fallback_exec(argv, opts)
     nil
 end
 
---- Run a command synchronously using argv (never through a shell inside Rex).
+--- Run a command synchronously using argv (never through a shell inside Rex). `stdin` and
+--- `text` are Rex's own options and do nothing outside it.
 ---@param argv string[]
----@param opts? {cwd?: string, env?: table<string, string|false>, timeout?: number}
+---@param opts? {cwd?: string, env?: table<string, string|false>, timeout?: number, stdin?: string, text?: boolean}
 ---@return ClutchProcessResult?
 ---@return string?
 function M.exec(argv, opts)
@@ -309,11 +310,12 @@ exit 0
 --- `timeout` either way. Never goes through `M._backend`.
 ---@param argv string[]
 ---@param timeout? number seconds to wait for the first line (default 10)
----@return string? line the first line printed (without the newline), nil if none
+---@param opts? {env?: table<string, string|false>} the helper's environment (inside Rex only)
+---@return string? line the first line printed (without the newline or the spaces before it), nil if none
 ---@return ClutchProcessHolder? holder set only while the helper is still running (outside Rex, only
 ---  when its line starts with `ok`: any other line is its final answer)
 ---@return string? err why no line was read
-function M.hold(argv, timeout)
+function M.hold(argv, timeout, opts)
   timeout = timeout or 10
   if popen_blocked() then
     if not (type(rex) == "table" and type(rex.exec) == "table" and type(rex.exec.start) == "function") then
@@ -322,6 +324,7 @@ function M.hold(argv, timeout)
     local buf = ""
     local h, err = rex.exec.start(argv, {
       stdin = true,
+      env = opts and opts.env or nil,
       stdout = function(data)
         buf = buf .. tostring(data)
       end,
@@ -333,7 +336,8 @@ function M.hold(argv, timeout)
     while true do
       local nl = buf:find("\n", 1, true)
       if nl then
-        local line = buf:sub(1, nl - 1)
+        -- `cmd` ends a line with a carriage return and a line feed.
+        local line = (buf:sub(1, nl - 1):gsub("%s+$", ""))
         if not h:running() then
           h:wait(1)
           return line, nil, nil
@@ -358,7 +362,7 @@ function M.hold(argv, timeout)
       if res then
         local nl2 = buf:find("\n", 1, true)
         if nl2 then
-          return buf:sub(1, nl2 - 1), nil, nil
+          return (buf:sub(1, nl2 - 1):gsub("%s+$", "")), nil, nil
         end
         return nil, nil, ("%s exited with code %s"):format(tostring(argv[1]), tostring(res.code))
       end
@@ -484,6 +488,37 @@ function M.hold(argv, timeout)
   return nil, nil, tostring(argv[1]) .. " exited without output"
 end
 
+--- Windows: the first of `extra_paths`, then of the `PATH` directories, that holds `name` as a
+--- program, found by opening files (no process). A name without an extension is tried with each
+--- of `PATHEXT`'s.
+---@param name string
+---@param extra_paths? string[]
+---@return string?
+local function which_windows(name, extra_paths)
+  local exts = { "" }
+  if not name:match("%.%w+$") then
+    exts = {}
+    for ext in (os.getenv("PATHEXT") or ".COM;.EXE;.BAT;.CMD"):gmatch("[^;]+") do
+      exts[#exts + 1] = ext:lower()
+    end
+  end
+  local bases = {}
+  for _, path in ipairs(extra_paths or {}) do
+    bases[#bases + 1] = path
+  end
+  for dir in (os.getenv("PATH") or ""):gmatch("[^;]+") do
+    bases[#bases + 1] = dir:gsub("[/\\]+$", "") .. "/" .. name
+  end
+  for _, base in ipairs(bases) do
+    for _, ext in ipairs(exts) do
+      if Platform.kind(base .. ext) == "file" then
+        return Platform.native(base .. ext)
+      end
+    end
+  end
+  return nil
+end
+
 --- Locate an executable binary, checking common macOS/Linux paths since the
 --- Rex server's PATH may not include Homebrew or user bin directories.
 ---@param name string
@@ -492,6 +527,11 @@ end
 function M.which(name, extra_paths)
   if bin_cache[name] ~= nil then
     return bin_cache[name] or nil
+  end
+  if Platform.windows then
+    local found = which_windows(name, extra_paths)
+    bin_cache[name] = found or false
+    return found
   end
   local home = Platform.home()
   local candidates = {}
@@ -536,13 +576,18 @@ function M.find_git()
 end
 
 --- Locate the `rex` CLI. The Rex server's PATH often lacks it (Rex for Mac bundles its own
---- copy), so `REX_BIN_DIR` and the app bundles are checked before the usual directories.
+--- copy), so `REX_BIN_DIR` and the app bundles are checked before the usual directories. On
+--- Windows: `REX_BIN_DIR`, where the Rex Server installer puts it, then `PATH`.
 ---@return string?
 function M.find_rex_cli()
   local extra = {}
   local bin_dir = os.getenv("REX_BIN_DIR")
   if bin_dir and bin_dir ~= "" then
     extra[#extra + 1] = bin_dir .. "/rex"
+  end
+  if Platform.windows then
+    extra[#extra + 1] = (os.getenv("ProgramFiles") or "C:\\Program Files") .. "\\Rex Server\\rex"
+    return M.which("rex", extra)
   end
   local home = Platform.home()
   extra[#extra + 1] = home

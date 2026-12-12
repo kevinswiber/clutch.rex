@@ -124,8 +124,9 @@ end)
 
 --- A launch that really runs the detached shell command, synchronously, with `rex` replaced by
 --- `cli` (e.g. a program that exits at once, as `rex do` does when the server is gone).
-local function run_launcher(argv)
-  local res = Process.exec(argv, { timeout = 10 })
+local function run_launcher(argv, opts)
+  -- With the launcher's own environment: on Windows its command line is in there.
+  local res = Process.exec(argv, { timeout = 10, env = opts and opts.env })
   if not res then
     return nil, "launcher failed"
   end

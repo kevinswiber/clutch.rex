@@ -17,6 +17,10 @@
 -- next action in the same state must take the lock anew rather than re-enter a dead hold. The
 -- dead hold is retired, and an interrupted operation that resumes is fenced.
 --
+-- On Windows the helper is `cmd.exe`, and the lock is the file held open for writing: Windows
+-- lets one program at a time do that, and still lets others read the file (`Win.HOLD`). The
+-- rest is the same: the lock lasts exactly as long as the helper, which ends when its input does.
+--
 -- The holder writes a line identifying itself into `.oplock` once it has the lock. `ensure()`
 -- compares that line with ours: if it changed, someone else acquired the lock (our helper was
 -- killed, or the file was replaced behind our back), and `ensure()` raises an error so the
@@ -24,8 +28,10 @@
 -- See docs/decisions.md (4, 14, 22 and 25).
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
+local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
+local Win = require("clutch.core.win")
 
 ---@class ClutchManageOplock
 local M = {}
@@ -123,10 +129,18 @@ local function find_bin(name)
   return nil
 end
 
---- The helper this process uses: the first of `M.HELPER_ORDER` that is installed. Found once
---- and cached; `M.set_helpers` (tests) changes the order and clears the cache.
+--- How often taking the lock is tried on Windows while the file is reported busy. A probe
+--- (`locked`) or a virus scanner has it open for an instant; the helpers elsewhere retry inside.
+M.WINDOWS_TRIES = 3
+
+--- The helper this process uses: the first of `M.HELPER_ORDER` that is installed (on Windows,
+--- always `cmd.exe`). Found once and cached; `M.set_helpers` (tests) changes the order and
+--- clears the cache.
 ---@return {name: string, busy: integer, bin: string}?
 function M.helper()
+  if chosen == nil and Platform.windows then
+    chosen = { name = "cmd", busy = 75, bin = Win.comspec() }
+  end
   if chosen == nil then
     chosen = false
     for _, name in ipairs(M.HELPER_ORDER) do
@@ -190,11 +204,13 @@ local function new_id()
   return ("%d-%d-%d"):format(os.time(), math.random(100000, 999999), math.floor((os.clock() * 1000000) % 1000000))
 end
 
---- The holder line in the lock file: `<time>-<rand>-<clock> <pid>`.
+--- The holder line in the lock file: `<time>-<rand>-<clock> <pid>` (the pid is 0 on Windows,
+--- where `cmd` doesn't know its own, and the line ends with a carriage return).
 ---@return string?
 local function recorded()
   local content = Fs.read_file(M.path())
-  return content and content:match("^([^\n]*)") or nil
+  local line = content and content:match("^([^\r\n]*)")
+  return line and (line:gsub("%s+$", "")) or nil
 end
 
 --- How long the current holder has held the lock, from the lock file (advisory).
@@ -271,6 +287,10 @@ local function locked()
     return false
   end
   local argv
+  if h.name == "cmd" then
+    local res = Win.exec(Win.PROBE, { A = M.path() }, { timeout = 5 })
+    return res ~= nil and res.code == h.busy
+  end
   if h.name == "flock" then
     argv = { h.bin, "-n", "-s", M.path(), "/bin/sh", "-c", "exit 0" }
   elseif h.name == "lockf" then
@@ -353,14 +373,32 @@ local function acquire_hold(frame)
   end
   Fs.mkdir_p(Config.options.root)
   local id = new_id()
-  local argv
-  if helper.name == "perl" then
+  local argv, env
+  local tries = 1
+  if helper.name == "cmd" then
+    argv, env = Win.command(Win.HOLD, { A = M.path() }, { values = { ID = id } })
+    if not argv then
+      return nil, ("Could not take the operation lock %s: %s"):format(M.path(), tostring(env))
+    end
+    tries = M.WINDOWS_TRIES
+  elseif helper.name == "perl" then
     argv = { helper.bin, "-e", HOLD_SCRIPT, M.path(), id }
   else
     argv =
       { "/bin/sh", "-c", WRAP_SCRIPT, "sh", M.path(), id, helper.name, helper.bin, tostring(helper.busy), HOLD_CMD }
   end
-  local line, h, err = Process.hold(argv, 10)
+  ---@cast env table<string, string>?
+  local line, h, err
+  for try = 1, tries do
+    line, h, err = Process.hold(argv, 10, env and { env = env } or nil)
+    if line ~= "busy" or try == tries then
+      break
+    end
+    -- That helper has said `busy` and is ending; the next try starts another.
+    if h then
+      h.close()
+    end
+  end
   if line and h and line:match("^ok %d+$") then
     local pid = line:match("^ok (%d+)$")
     current = { holder = h, identity = id .. " " .. pid, depth = 1, frame = frame, changes = {} }

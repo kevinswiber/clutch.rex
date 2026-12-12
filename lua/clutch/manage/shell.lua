@@ -4,6 +4,7 @@ local Oplock = require("clutch.manage.oplock")
 local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
+local Win = require("clutch.core.win")
 
 ---@class ClutchManageShell
 local M = {}
@@ -72,9 +73,14 @@ function M.loader_path(shell_name)
   return Util.join(M.loader_dir(), "init." .. shell_name)
 end
 
+--- SHA-256 of the file at `path`, in hex, with whichever tool the system has (`shasum`,
+--- `sha256sum`; on Windows `certutil`).
 ---@param path string
 ---@return string?
 function M.sha256(path)
+  if Platform.windows then
+    return Win.sha256(path)
+  end
   local shasum = Process.which("shasum")
   if shasum then
     local res = Process.exec({ shasum, "-a", "256", path }, { timeout = 5 })
@@ -103,7 +109,7 @@ local function is_safe_rel_path(rel)
     return false
   end
   -- No control characters: a newline in a hook path must never reach a generated loader.
-  if Platform.is_abs(rel) or rel:sub(1, 1) == "~" or rel:find("\\", 1, true) or rel:find("%c") then
+  if not Platform.is_plain_rel(rel) or rel:sub(1, 1) == "~" or rel:find("\\", 1, true) or rel:find("%c") then
     return false
   end
   for seg in rel:gmatch("[^/]+") do
@@ -205,7 +211,7 @@ function M.save_trust(trust)
     return false, err or "Failed to encode shell trust store"
   end
   Oplock.ensure()
-  return Fs.write_file(M.trust_path(), encoded .. "\n")
+  return Fs.write_file(M.trust_path(), encoded .. "\n", { guard = Oplock.ensure })
 end
 
 ---@param plugin table
@@ -809,7 +815,8 @@ local function sync_unlocked()
   local errors = {}
   local function publish(shell_name, lines)
     Oplock.ensure()
-    local ok, err = Fs.write_file(M.loader_path(shell_name), table.concat(lines, "\n") .. "\n")
+    local ok, err =
+      Fs.write_file(M.loader_path(shell_name), table.concat(lines, "\n") .. "\n", { guard = Oplock.ensure })
     if not ok then
       errors[#errors + 1] = ("Could not write %s: %s"):format(M.loader_path(shell_name), tostring(err))
     end

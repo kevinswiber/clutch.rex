@@ -116,18 +116,23 @@ T.test("on Windows a plugin given as a drive path is a local directory", functio
   T.assert_eq(Config.plugins.drivey.url, nil)
 
   -- Anywhere else the same text is an owner and a repository.
-  T.load({ { "C:/plugins/drivey" } }, opts, {})
-  T.assert_true(Config.plugins.drivey.url ~= nil, "a repository to clone")
+  if not Platform.windows then
+    T.load({ { "C:/plugins/drivey" } }, opts, {})
+    T.assert_true(Config.plugins.drivey.url ~= nil, "a repository to clone")
+  end
 end)
 
 --- A local plugin whose `clutch.lua` names `C:/hooks/x.zsh` as its zsh hook, and an ordinary
---- bash hook. Off Windows the first is a file inside the plugin, in a directory called `C:`.
+--- bash hook. Off Windows the first is a file inside the plugin, in a directory called `C:`
+--- (which Windows can't have).
 local function drive_hook_plugin(name)
   local dir = Util.join(T.tmp, name)
   Fs.mkdir_p(Util.join(dir, "lua"))
-  Fs.mkdir_p(Util.join(dir, "C:", "hooks"))
   Fs.write_file(Util.join(dir, "lua", name .. ".lua"), "return { setup = function() end }\n")
-  Fs.write_file(Util.join(dir, "C:", "hooks", "x.zsh"), "export X=1\n")
+  if not Platform.windows then
+    Fs.mkdir_p(Util.join(dir, "C:", "hooks"))
+    Fs.write_file(Util.join(dir, "C:", "hooks", "x.zsh"), "export X=1\n")
+  end
   Fs.write_file(Util.join(dir, "clutch.lua"), 'return { shell = { zsh = "C:/hooks/x.zsh", bash = "shell/ok.bash" } }\n')
   return dir
 end
@@ -141,8 +146,10 @@ T.test("on Windows a plugin's clutch.lua can't name a shell hook on a drive", fu
   T.assert_eq(Config.plugins.hooky._.pkg_shell.zsh, nil)
   T.assert_eq(Config.plugins.hooky._.pkg_shell.bash, "shell/ok.bash", "the ordinary hook is kept")
 
-  T.load({ { dir = dir, name = "hooky" } }, opts, { "hooky" })
-  T.assert_eq(Config.plugins.hooky._.pkg_shell.zsh, "C:/hooks/x.zsh", "a relative path anywhere else")
+  if not Platform.windows then
+    T.load({ { dir = dir, name = "hooky" } }, opts, { "hooky" })
+    T.assert_eq(Config.plugins.hooky._.pkg_shell.zsh, "C:/hooks/x.zsh", "a relative path anywhere else")
+  end
 end)
 
 T.test("on Windows shell hook discovery skips a hook path on a drive", function()
@@ -151,7 +158,9 @@ T.test("on Windows shell hook discovery skips a hook path on a drive", function(
   on(true, nil, function()
     T.assert_eq(#Shell.discover(plugin).zsh, 0)
   end)
-  T.assert_eq(#Shell.discover(plugin).zsh, 1, "a file inside the plugin anywhere else")
+  if not Platform.windows then
+    T.assert_eq(#Shell.discover(plugin).zsh, 1, "a file inside the plugin anywhere else")
+  end
 end)
 
 T.finish()

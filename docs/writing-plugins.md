@@ -120,11 +120,13 @@ Hooks under `shell/zsh/*.zsh`, `shell/bash/*.bash`, and `shell/fish/(conf.d/)?*.
 
 If your plugin needs a post-install or post-update step (compiling a helper binary, generating completions, etc.), tell users to add `build` to their spec. A plugin's own `clutch.lua` can't declare it, because that would let a plugin run commands without the user writing them:
 
-- Shell command string: `build = "make"` (runs in `plugin.dir` via `/bin/sh -c`)
-- Argv table: `build = { "cargo", "build", "--release" }`
+- Shell command string: `build = "make"` (runs in `plugin.dir` via `/bin/sh -c`; on Windows via the `sh` that Git for Windows ships, with its directory first on `PATH`, so `cp`, `ls`, and `sed` are found)
+- Argv table: `build = { "cargo", "build", "--release" }` (the program is started directly, with no shell; on Windows this is how to run PowerShell: `{ "pwsh", "-File", "build.ps1" }`)
 - Lua function: `build = function(plugin) ... end`
 
 Build commands receive `REX_PLUGIN_DIR`, `REX_CONFIG_DIR`, `REX_DATA_DIR`, and `REX_STATE_DIR` in their environment.
+
+A string is a POSIX shell command on every system, so one `build` works for all your users if it sticks to POSIX `sh` and the tools Git for Windows brings (no `make` or compiler there unless the user installed one). Plugin names that Windows reserves for devices (`nul`, `con`, `aux`, `prn`, `com1`…`com9`, `lpt1`…`lpt9`, with or without an extension) or that end in a dot can't be installed on Windows. A user can't install two plugins whose names differ only in letter case, on any system, so don't name a repo after another plugin in other case.
 
 Builds run in clutch.rex's background script (`rex do bin/clutch.lua`), outside Rex, so they have no time limit, but a `build` function runs in that script and not in the Rex server: it can't call `rex.action`, `rex.ui`, or other config-only APIs. Each build command is still stopped after `git.timeout` seconds (default 120).
 

@@ -20,17 +20,68 @@ function M.get_name(pkg)
   return (name:gsub("[^%w%._%-]+", "_"))
 end
 
---- Directory names under `Config.options.root` that clutch.rex manages itself. Its own
---- directory's name is one only when that directory is in the root: a checkout elsewhere
+--- A plugin's name in the form two names are compared in: lower case. A name is one name in any
+--- letter case, on every system: macOS and Windows keep `Example.rex` and `example.rex` in one
+--- directory, and so does any other filesystem that ignores case, so two plugins named that way
+--- can't both be installed there, and a spec is the same spec on every machine (docs/decisions.md
+--- 30). Names hold ASCII letters only (`validate_name`).
+---@param name string
+---@return string
+local function fold_name(name)
+  return name:lower()
+end
+M.fold_name = fold_name
+
+--- Directory names under `Config.options.root` that clutch.rex manages itself, in lower case. Its
+--- own directory's name is one only when that directory is in the root: a checkout elsewhere
 --- (`REX_CLUTCH_PATH`, a development copy) takes no name there.
 ---@return table<string, boolean>
 local function reserved_names()
   local reserved = { shell = true, ["clutch.rex"] = true }
   local root = Config.options and Config.options.root
-  if Config.me and (not root or Util.norm(Util.dirname(Config.me)) == Util.norm(root)) then
-    reserved[Util.basename(Config.me)] = true
+  if
+    Config.me and (not root or Platform.fold(Util.norm(Util.dirname(Config.me))) == Platform.fold(Util.norm(root)))
+  then
+    reserved[fold_name(Util.basename(Config.me))] = true
   end
   return reserved
+end
+
+--- The plugin among `plugins` whose name is `name` spelled in other letter case, other than
+--- `except`.
+---@param plugins table<string, table>
+---@param name string
+---@param except? string
+---@return string?
+local function same_name(plugins, name, except)
+  local folded = fold_name(name)
+  for other in pairs(plugins) do
+    if other ~= name and other ~= except and fold_name(other) == folded then
+      return other
+    end
+  end
+  return nil
+end
+
+--- What to say when two plugins' names differ only in letter case.
+---@param first string
+---@param second string
+---@return string
+local function same_name_error(first, second)
+  return ("Plugins `%s` and `%s` differ only in letter case, and macOS and Windows would keep both in one directory."):format(
+    first,
+    second
+  )
+end
+
+--- What follows it: nothing of the ignored one is removed.
+local REFUSED_KEPT = " Its directory and lockfile entry, if it has them, are left as they are."
+
+--- Names Windows gives to devices, with any extension: `nul`, `NUL.rex`.
+local WINDOWS_DEVICES = { CON = true, PRN = true, AUX = true, NUL = true }
+for i = 1, 9 do
+  WINDOWS_DEVICES["COM" .. i] = true
+  WINDOWS_DEVICES["LPT" .. i] = true
 end
 
 --- Check that a plugin name is safe to use as a single directory under the plugin root.
@@ -50,8 +101,18 @@ function M.validate_name(name)
   if name:sub(-8) == ".cloning" then
     return false, "must not end with `.cloning`"
   end
-  if reserved_names()[name] then
+  -- In any letter case: on macOS and Windows `SHELL` is the directory `shell`.
+  if reserved_names()[fold_name(name)] then
     return false, "is reserved by clutch.rex"
+  end
+  if Platform.windows then
+    -- Windows drops a closing dot, so `x.` would be the directory `x`.
+    if name:sub(-1) == "." then
+      return false, "must not end with `.` on Windows"
+    end
+    if WINDOWS_DEVICES[name:match("^[^.]*"):upper()] then
+      return false, "is the name of a device on Windows"
+    end
   end
   return true
 end
@@ -64,6 +125,9 @@ function Spec.new(spec, opts)
     plugins = {},
     disabled = {},
     ignore_installed = {},
+    -- Names of declarations ignored because another plugin has the name in other letter case.
+    -- Their directories and lockfile entries are kept (see `M.update_state`).
+    refused = {},
     url_index = {},
     dir_index = {},
     modules = {},
@@ -420,6 +484,16 @@ function Spec:add_fragment(raw, opts)
     end
     url, dir = nil, nil
   elseif not plugin then
+    local twin = same_name(self.plugins, name)
+    if twin then
+      self.refused[name] = true
+      self:error(
+        same_name_error(twin, name)
+          .. (" Ignoring `%s`; spell the name one way, or set `name`."):format(name)
+          .. REFUSED_KEPT
+      )
+      return nil
+    end
     plugin = {
       name = name,
       dependencies = {},
@@ -434,6 +508,14 @@ function Spec:add_fragment(raw, opts)
     self.plugins[name] = plugin
   elseif raw.name and plugin.name ~= raw.name then
     -- Explicit rename
+    local twin = same_name(self.plugins, raw.name, plugin.name)
+    if twin then
+      self.refused[raw.name] = true
+      self:error(
+        same_name_error(twin, raw.name) .. (" Ignoring `name = %s`."):format(Util.inspect(raw.name)) .. REFUSED_KEPT
+      )
+      return nil
+    end
     self.plugins[plugin.name] = nil
     plugin.name = raw.name
     self.plugins[plugin.name] = plugin
@@ -881,7 +963,7 @@ local function is_safe_rel_path(p)
     return false
   end
   -- No control characters: a newline in a hook path must never reach a generated loader.
-  if Platform.is_abs(p) or p:sub(1, 1) == "~" or p:find("\\", 1, true) or p:find("%c") then
+  if not Platform.is_plain_rel(p) or p:sub(1, 1) == "~" or p:find("\\", 1, true) or p:find("%c") then
     return false
   end
   for seg in p:gmatch("[^/]+") do
@@ -1136,16 +1218,44 @@ function M.resolve_map(plugin, field)
 end
 
 --- Inspect `Config.options.root` once and update installed / to_clean state for all plugins.
+---
+--- A directory is a plugin's when it is spelled as the plugin's name, or when it is spelled in
+--- other letter case and the filesystem opens it under the plugin's name: macOS and Windows
+--- ignore case in names, as can any filesystem, so there `Example.rex` on disk is the plugin
+--- `example.rex`'s checkout, and listing it for Clean would delete a configured plugin (review,
+--- 2026-12-11; docs/decisions.md 30). The filesystem is asked, never the operating system: one
+--- `io.open`, and only for a plugin no directory is spelled like.
+---
+--- Clean gets less than "every directory that isn't a plugin's". Removing a checkout can't be
+--- undone, so a directory stays out of its list whenever it may be a configured plugin's:
+---
+--- - A directory spelled in other letter case than a plugin's name, while none is spelled like
+---   the name, whether or not it opened under the name: an open that failed says only that it
+---   failed (the directory may be unreadable for the moment), not that this is another
+---   directory. It is a stray once a directory spelled like the name exists beside it, which
+---   only a filesystem that tells the two apart can hold.
+--- - The directory of a declaration that was ignored because its name differs from another
+---   plugin's only in letter case (`Spec.refused`). A filesystem that tells names apart held
+---   both before that was an error, and the one now ignored is still the user's plugin.
 function M.update_state()
   local root = Config.options.root
-  local installed_dirs = {}
+  ---@type table<string, true> every directory and link in the root, as spelled on disk
+  local listed = {}
+  ---@type table<string, "directory"|"link"|"broken"> directories nothing has claimed yet, as spelled on disk
+  local unclaimed = {}
+  ---@type table<string, string[]> their spellings, by name in lower case
+  local spellings = {}
   local cloning = {}
 
   for _, entry in ipairs(Fs.list_dir(root)) do
     if entry.name:sub(1, 1) == "." then
       -- clutch.rex's own bookkeeping (`.lock`, `.staging-*`); never a plugin, never cleaned here.
     elseif entry.type == "directory" or entry.type == "link" then
-      installed_dirs[entry.name] = entry.broken and "broken" or entry.type
+      listed[entry.name] = true
+      unclaimed[entry.name] = entry.broken and "broken" or (entry.type == "link" and "link" or "directory")
+      local folded = fold_name(entry.name)
+      spellings[folded] = spellings[folded] or {}
+      table.insert(spellings[folded], entry.name)
     elseif entry.type == "file" and entry.name:sub(-8) == ".cloning" then
       cloning[entry.name:sub(1, -9)] = true
     end
@@ -1153,27 +1263,67 @@ function M.update_state()
 
   -- A leftover `.cloning` marker (written by clutch.rex before installs were staged) means incomplete.
   for name in pairs(cloning) do
-    installed_dirs[name] = nil
+    unclaimed[name] = nil
   end
 
-  local prefix = root .. "/"
+  --- Take what may be `name`'s out of what Clean may remove, and say what `name`'s directory
+  --- is: nil when it has none (or one a `.cloning` marker calls incomplete).
+  ---@param name string
+  ---@return "directory"|"link"|"broken"|nil
+  local function claim(name)
+    if listed[name] then
+      local kind = unclaimed[name]
+      unclaimed[name] = nil
+      return kind
+    end
+    -- None is spelled like the name. One spelled otherwise is this plugin's where its own name
+    -- opens it (asked once). A link to nothing can't be opened under any name, so there the
+    -- link itself is looked for. Clean gets none of them either way (see above).
+    local path = Util.join(root, name)
+    local opens, found
+    for _, spelling in ipairs(spellings[fold_name(name)] or {}) do
+      local kind = unclaimed[spelling]
+      if kind ~= nil then
+        unclaimed[spelling] = nil
+        if found == nil then
+          if opens == nil then
+            opens = Platform.kind(path) ~= nil
+          end
+          if opens or (kind == "broken" and Fs.is_symlink(path)) then
+            found = kind
+          end
+        end
+      end
+    end
+    return found
+  end
+
+  --- Never leave for Clean a directory spelled like `name` in any letter case, whatever the
+  --- filesystem: these are clutch.rex's own, and no plugin can have such a name.
+  ---@param name string
+  local function reserve(name)
+    for _, spelling in ipairs(spellings[fold_name(name)] or {}) do
+      unclaimed[spelling] = nil
+    end
+  end
+
+  local prefix = Platform.fold(root .. "/")
   for _, plugin in pairs(Config.plugins) do
     if plugin.virtual then
       plugin._.is_local = true
       plugin._.installed = true
-    elseif plugin.dir and plugin.dir:sub(1, #prefix) == prefix then
+    elseif plugin.dir and Platform.fold(plugin.dir:sub(1, #prefix)) == prefix then
       -- A symlink under the root points at a checkout clutch.rex doesn't manage: it is a local
       -- plugin like `dir`/`dev`, so update, restore, check, clean, the lockfile, and build
       -- tracking all leave it alone.
       -- A dangling symlink is still the user's link: not installed, reported as broken, and
       -- left alone like any other symlink (install won't replace it).
-      local kind = installed_dirs[plugin.name]
+      local kind = claim(plugin.name)
       local is_link = kind == "link" or kind == "broken"
       plugin._.installed = kind ~= nil and kind ~= "broken"
       plugin._.is_symlink = is_link
       plugin._.is_local = is_link
       plugin._.broken = kind == "broken" and ("symlink " .. plugin.dir .. " points to a missing target") or nil
-      installed_dirs[plugin.name] = nil
     else
       plugin._.is_local = true
       plugin._.installed = plugin.dir ~= nil and Fs.is_dir(plugin.dir)
@@ -1184,27 +1334,30 @@ function M.update_state()
   -- Match lazy.nvim: disabled plugins are marked for clean if unmanaged, ignored optional are preserved.
   if Config.spec then
     for name in pairs(Config.spec.ignore_installed or {}) do
-      installed_dirs[name] = nil
+      claim(name)
+    end
+    for name in pairs(Config.spec.refused or {}) do
+      unclaimed[name] = nil
     end
   end
 
   -- Never mark clutch.rex's managed `shell/` loader dir or its own installation dir for cleanup.
   -- `clutch.rex` is reserved even when Config.me is elsewhere (REX_CLUTCH_PATH): the bootstrap
   -- uses that copy whenever REX_CLUTCH_PATH is unset.
-  installed_dirs["shell"] = nil
-  installed_dirs[M.ME_NAME] = nil
+  reserve("shell")
+  reserve(M.ME_NAME)
   if Config.me_plugin then
     Config.me_plugin._.installed = Config.me ~= nil and Fs.is_dir(Config.me)
   end
-  if Config.me and Config.me:sub(1, #prefix) == prefix then
-    installed_dirs[Util.basename(Config.me)] = nil
+  if Config.me and Platform.fold(Config.me:sub(1, #prefix)) == prefix then
+    reserve(Util.basename(Config.me))
   end
 
   Config.to_clean = {}
-  local clean_names = Util.tbl_keys(installed_dirs)
+  local clean_names = Util.tbl_keys(unclaimed)
   table.sort(clean_names)
   for _, name in ipairs(clean_names) do
-    local kind = installed_dirs[name]
+    local kind = unclaimed[name]
     Config.to_clean[#Config.to_clean + 1] = {
       name = name,
       dir = Util.join(root, name),

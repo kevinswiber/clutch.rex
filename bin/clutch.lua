@@ -8,6 +8,10 @@
 -- script in the background for their long operations. See lua/clutch/script.lua.
 
 local src = debug.getinfo(1, "S").source:gsub("^@", "")
+-- Windows may name this file with backslashes. Elsewhere a backslash is part of a name.
+if package.config:sub(1, 1) == "\\" then
+  src = src:gsub("\\", "/")
+end
 local repo = src:match("^(.*)/bin/[^/]+$") or "."
 package.path = repo .. "/lua/?.lua;" .. repo .. "/lua/?/init.lua;" .. package.path
 

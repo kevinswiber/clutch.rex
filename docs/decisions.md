@@ -2175,3 +2175,356 @@ second trip through the palette turns out to be a nuisance, or choosing a plugin
 table if that turns out to be missed (`clutch.pane` reads keys and draws the screen
 already; it has no selection yet); or people want per-plugin progress, which needs the runner
 to report each job as it ends rather than in batch order.
+
+## 28. On Windows, files, the lock, and background runs go through one-line `cmd` commands
+
+**Status:** Active (2026-12-11)
+
+**Goal:** Everything the library does through `/bin/sh`, `/bin/test`, `mkdir`, `rm`, `ln`,
+`find`, `flock`, and `shasum` elsewhere works on Windows, with what every Windows has, and is
+as hard to misuse: a path never becomes a command, removal never follows a link, the plugin
+checkout's promotion never replaces anything, and the operation lock dies with its holder.
+
+**What we measured** (Windows 11 on ARM64, Git 2.55.0.windows.3, Rex 1.0.1; the repeatable ones
+are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
+- **Git's hooks path.** With `-c core.hooksPath=/dev/null`, Git for Windows looks for hooks in
+  `\dev\null` on the current drive. A program at `C:\dev\null\post-checkout.exe` ran on a
+  checkout. (A `#!/bin/sh` script there was found and failed to start.) With
+  `core.hooksPath=NUL` nothing ran. So the flag clutch.rex passed everywhere disabled nothing on
+  Windows: anyone able to create `C:\dev\null` could run a program in every git command.
+- **Starting a batch file.** Rex starts programs with the quoting C programs read. A `.cmd`
+  started that way, with its path as an argument, fails when the path holds `&`, `(`, `,`, `;`,
+  `=`, `^`, or a `%NAME%`. `cmd /d /v:on /c !VAR! ...`, with the path in an environment variable,
+  works for all of them, since `!VAR!` is replaced after `cmd` has read the line. In the same
+  way every operand of every command below was tried in a directory named
+  `a & b (c) 100% %TEMP% ^ !x! é`.
+- **Directories.** `if not exist "p\" (mkdir "p")` creates with parents and fails over a file.
+  Without command extensions (`/e:off`) `mkdir` creates one directory, fails when its parent is
+  missing, and fails when anything has the name; of six processes creating the same directory
+  at once, exactly one succeeded, in each of 20 rounds.
+- **Removal.** `rmdir /s /q` on a tree that holds a junction and a read-only file removes the
+  tree and leaves the junction's target whole. `rmdir` (with or without `/s`) on a junction or
+  a directory symlink removes the link alone. `del /f /q /a` on a file symlink removes the
+  link. `del` on a directory removes the files in it, so it must never get one. `os.remove`
+  under Rex removes a file (a read-only one and a hidden system one too), a file symlink, a
+  directory symlink, a junction (each target left whole), and an empty directory; on a
+  directory that holds a file it fails and removes nothing.
+- **Renaming.** `ren` fails when anything has the new name: an empty directory, a file, a
+  junction whose target is gone. (`os.rename` replaces a file on Windows under Rex.)
+- **Listing.** With `/u`, `dir` writes UTF-16, and names such as `naïve ñ 日本.lua` come through.
+  `dir /a:l` shows links as `<JUNCTION>  name [target]`; the tag is translated on other
+  languages' Windows, the shape isn't. `dir` takes more options from the `DIRCMD` variable:
+  with `DIRCMD=/B` inherited, the link listing is bare names, so a junction read as a plain
+  directory; with `/S /L` the names came back as lower-case full paths, files behind the
+  junction included. `set DIRCMD=` at the start of the line gives the plain listing again.
+  `dir /a` of a directory exits 0 when it is empty and 1 when it is missing.
+- **Open files.** A file another program has open can't be replaced: `os.rename` over it fails
+  while a reader holds it for a third of a second and succeeds when tried again for half a
+  second.
+- **The lock.** A file `cmd` opens for writing (`9>file`) can't be opened for writing by another
+  process until the first closes it, and can still be read. A second holder fails without
+  truncating the file; when the holder is killed the file is free at once.
+- **SHA-256.** `certutil -hashfile <path> SHA256` prints the digest on its second line, also for
+  a path outside ASCII. It fails for an empty file.
+- **Background runs.** `!C1! !C2! ... >!LOG! 2>&1 <nul& >!EXIT! echo !errorlevel!`, with each
+  argument quoted by the C rules in a variable of its own, hands the program its arguments
+  exactly (spaces, `&`, `%`, `^`, `!`, a closing backslash, quotes) and records its exit status.
+- **Cost.** Starting `cmd` for one line takes 15 to 25 ms.
+- **The suite.** Under Rex on Windows 40 of the 65 test files pass (38 of 63 before the reviews
+  of 2026-12-11, whose fixes added two files; no file that passed then fails now, apart from
+  `strict_read_spec`, which is at the time limit, see below), among them
+  install, update, restore, check, forced updates, submodules, the lockfile, line endings, and
+  self-update. The 25 others stop in their own fixtures, which call `/bin/sh`, `ln -s`, `chmod`, `pwd`, `find`,
+  `kill`, or `bash` (which is WSL's on Windows).
+- **End to end**, on a scratch server whose directories are named `clutch wr & e2e`: the
+  **Plugins: Sync** action started a background run that cloned a plugin from GitHub, built it
+  with `ls` and `cp` in Git's `sh`, wrote the lockfile and the build record, recorded exit
+  status 0, and reloaded the config; **Plugins: Reload Rex Config** reloaded it within 3
+  seconds; `cmd=check`, `cmd=watch`, and `cmd=report` ran from a terminal. Loading that config
+  (one plugin) took 0.1 s.
+
+**Options considered:**
+- A batch file shipped with clutch.rex (`bin/win.cmd`) that takes an operation and its operands.
+  Rejected, for three measured reasons: it can't be started when its own path holds one of the
+  characters above; its arguments pass through `cmd`'s parser, where `%`, `^`, and `&` mean
+  something; and `cmd` reads a batch file again after each command, by position, so the lock
+  holder and a background run, which wait inside one, would continue in the middle of the new
+  file after a self-update swaps the checkout.
+- PowerShell. Rejected: starting it took 190 to 580 ms, against 20 ms for `cmd`, for every file
+  operation, and its quoting rules would be a third set to get right.
+- Git for Windows' `sh` with the same POSIX commands as elsewhere. Rejected without measuring:
+  every file operation would depend on where Git is installed and on how MSYS rewrites
+  arguments that look like POSIX paths, and `cmd` turned out to do all of it. A plugin's `build`
+  string does run in that shell, where a POSIX command line is what the user wrote.
+- Wait for a file API in Rex's Lua. Nothing to build on today.
+- **One fixed `cmd` line per operation, with every operand in an environment variable**
+  (`clutch.core.win`).
+
+**Decision:** As in the last option.
+- A line is `cmd.exe /d /v:on /c <fixed text>`. The text holds no quote and no value; `!A!`
+  names the variable `CLUTCH_A`, which holds a path already in quotes. A path with a quote, a
+  wildcard, `<`, `>`, `|`, or a control character is refused before anything runs (no Windows
+  file name holds one).
+- Whether a path is a file or a directory is read in-process (`Platform.kind`: opening it and
+  reading one byte), so the config load starts no process for it. What a link is comes from
+  its parent's listing.
+- Removal reads what the path is first: a directory goes with `rmdir /s /q`, a file or a link
+  of any kind with `os.remove`, which removes one name and nothing inside a directory. `del` is
+  not used: a check before it (does the path with a closing backslash name nothing?) still
+  leaves a moment in which a directory can take the file's place and be emptied (review,
+  2026-12-11). `Fs.rm_rf` refuses a drive, a share, and the home directory in any letter case,
+  also when the path reaches one through `.` or `..`.
+- A listing clears `DIRCMD`, and its last line says whether the directory was read (`*e ok`),
+  isn't there (`*e none`), or is there and a plain `dir` of it failed (`*e failed`). A listing
+  that failed, was cut short, or couldn't be started is an error (`Win.list` and `Win.stat`
+  return nil and why), never an empty directory: removal fails on it instead of reporting that
+  nothing was there.
+- `Fs.rename_noreplace` is `ren` (source and destination are always in one directory).
+  `Fs.mkdir` is the exclusive `mkdir`. `os.rename` is tried again for up to half a second
+  (`Fs.rename`). Each further try of either first runs the caller's lock check
+  (`Oplock.ensure`, as `guard`), so a run that lost the lock during the wait moves nothing.
+  The atomic file write ends in such a rename, so it takes the check too (`Fs.write_file`'s
+  `guard`): the lockfile, the build records, the shell approvals and loaders, and the marks
+  and records under a checkout's `.git` pass it, and a write the check stops removes its temp
+  file (second review, 2026-12-11: a lockfile write could land over the next owner's).
+- Paths are compared without regard to case on Windows (`Platform.fold`), where a drive's
+  letter and every name come in either: whether a plugin's directory or clutch.rex's own is
+  under the plugin root. Plugin names in other letter case are decision 30's, on every system.
+- The operation lock's helper is `cmd` holding `.oplock` open for writing until its standard
+  input ends (`Win.HOLD`), with the same handshake, generation line, and probes as decision 25.
+- A background run is one `cmd` line (`Win.job`); the delayed config reload is `ping -n` for the
+  wait, then the CLI (`Win.later`).
+- Git gets `core.hooksPath=NUL` on Windows (`Git.no_hooks`).
+- A string `build` runs in Git's `sh` (`git var GIT_SHELL_PATH`, else `usr\bin\sh.exe` next to
+  Git), with that shell's directory first on `PATH`.
+- Default directories are Rex's own: the config and lockfile in `%AppData%\rex`, plugins in
+  `%LocalAppData%\rex\clutch`, state in `%LocalAppData%\rex\state\clutch`. An XDG variable that
+  is set still wins.
+- A plugin name that is a Windows device (`nul`, `con.rex`) or ends in a dot is refused on
+  Windows; a shell hook's path with a colon is not a relative path there. Module names aren't
+  checked for a colon: one is looked up under the plugin's own module directory, where a colon
+  names a stream of a file in that directory and leads nowhere else.
+
+**Limitations:**
+- Every file operation other than "is this a file or a directory" starts a process, as it does
+  elsewhere; a listing is one process. Removing a file or a link starts one, for the listing.
+- What a path is gets read before it is removed, in two steps, and `cmd` has no way to make
+  them one. A program that swaps what is there in between loses at most one name: a junction
+  put where an empty directory was is removed by `Fs.rmdir` (its target is left whole), and an
+  empty directory put where a file was is removed by `os.remove`. Nothing inside a directory
+  or behind a link is removed that way.
+- The listing can't tell one failed `dir` among its three from an empty answer (`dir` fails
+  when it has nothing to show); only a directory that can't be listed at all is caught. A
+  directory that couldn't be made unreadable on the test machine, so `*e failed` was not seen
+  for real.
+- The guards in `Fs.rm_rf` and the case rule compare names as written. A short name
+  (`PROGRA~1`), a junction, or a `\\?\` path that reaches the same directory is another name
+  to them.
+- No process id is recorded for a background run on Windows, so a run whose process died
+  without recording an exit is never pruned and stays "running" in its status file.
+- No floating pane on Windows: the viewer needs `sh` and `stty` to read keys, and no Rex for
+  Windows app was available to try it in. Runs and reports answer in the pickers, as with
+  `ui.pane = false`.
+- The shell hook loaders are still the zsh, bash, and fish ones. There is none for PowerShell.
+- The quick start's bootstrap and `bin/reload` are shell scripts and don't run on Windows yet.
+- Not checked: a Windows in another language (the texts for a missing file are learned at
+  startup from two names that can't exist, and a listing's link tag is read by shape), paths
+  longer than 260 characters, a command line past `cmd`'s 8191 characters (a background run's
+  is a few hundred), and network shares through the library (by hand, the `mkdir`, `dir`, and
+  `rmdir` lines worked on `\\localhost\C$\...`).
+- The library reads directories through Rex's Lua, where opening a directory succeeds. Under a
+  standalone Lua on Windows it doesn't, so Windows is tested under Rex only.
+- Starting git costs more on Windows. The config-load test files that build git fixtures inside
+  the load ran to Rex's 5-second limit there (`strict_read_spec` took 4.4 to 5.2 s: run alone
+  it passed four times and was stopped once, and it was stopped in three of five runs of the
+  whole suite; `strict_load_spec` was stopped each time). Step 3's list of files for Windows CI
+  has to leave both out or give them less to do. What `security.strict_lockfile` costs a real
+  config load on Windows wasn't measured.
+
+**Revisit if:** Rex's Lua gains file operations (each of these would be a call in place of a
+process); Rex for Windows can be tested, for the pane; Windows users ask for PowerShell hooks;
+or a Windows turns up where one of the measured rules doesn't hold.
+
+## 29. `Fs.mkdir` doesn't trust the uutils `mkdir`
+
+**Status:** Active (2026-12-11)
+
+**Goal:** Of any number of callers that create the same directory at the same moment, exactly
+one is told it made it, on every system. Four things rest on that: the claim a promoted
+checkout is renamed over (`Fs.rename_noreplace`), a background run's id directory
+(`Job.reserve`), the temp directory a shell hook snapshot is written in, and the private git
+directory of a forced update.
+
+**What we measured:**
+- Ubuntu's `/bin/mkdir` is the uutils one since 25.10 (26.04 has uutils coreutils 0.10.0). Six
+  processes there creating one directory at once: more than one succeeded in 786 of 1000
+  rounds. (Another session measured 2267 of 3000 on such a system, and 0 of 3000 with GNU
+  coreutils.)
+- The cause is in its source (`src/uu/mkdir/src/mkdir.rs`, 0.10.0): it asks whether the path
+  exists, then creates it, and treats a creation that failed as a success when the path is a
+  directory by then (`Err(_) if path.is_dir()`). Without a race the first check fails it
+  correctly, so nothing looks wrong when it is tried by hand.
+- On the same system GNU's `mkdir` is installed as `/usr/bin/gnumkdir` (the package
+  `gnu-coreutils`, which `coreutils-from-uutils` pre-depends on): exactly one success in 1000 of
+  1000 rounds. Perl's `mkdir` (`perl-base`, an essential package): 1000 of 1000.
+- uutils' `ln` and `ln -s` there: exactly one success in 1000 of 1000 rounds, so the hard link
+  that claims git's `index.lock` is not affected.
+- BusyBox's `mkdir` (Alpine, BusyBox 1.38.0): exactly one success in 1000 of 1000 rounds. It
+  answers `--version` with `unrecognized option: version`, its name, and a usage line (exit 1);
+  macOS answers `illegal option -- -` and a usage line (exit 64); GNU 9.7 with
+  `mkdir (GNU coreutils) 9.7` (exit 0).
+- With the fix, on Ubuntu 26.04 (in a container, as an ordinary user): `Fs.mkdir` picks
+  `/usr/bin/gnumkdir`, and all 66 test files pass under LuaJIT and under Lua 5.4, as does the
+  bootstrap test under LuaJIT. With the check for uutils turned off, the race test fails in its
+  first round with four winners.
+
+**Options considered:**
+- Record the limitation and leave `Fs.mkdir` as it was. Rejected: under it two runs can reserve
+  one id, and a checkout can be promoted over a directory that something else created.
+- Always create with perl. Rejected: a system without perl (Alpine, a BusyBox image) has a
+  `mkdir` that keeps the promise, and would lose it.
+- A file lock around the creation (`flock`). Rejected: it orders clutch.rex's own processes
+  only, and promote's promise is about anything that appears at the path.
+- Prove the directory is ours afterwards, with a file created exclusively inside it (the
+  shell's `set -C`). Rejected: promote renames the checkout over its claim, which must be empty
+  for that, and removing the proof first lets a slower caller prove the same.
+- **Ask `/bin/mkdir` what it is, once. Where it is the uutils one, create with `gnumkdir`, else
+  with perl, else refuse.**
+
+**Decision:** As in the last option (`Fs.mkdir_command`). `/bin/mkdir --version` is run the
+first time a Lua state needs such a directory: GNU's and the uutils one answer with their name,
+BSD's and BusyBox's reject the option and say so, and nothing is created either way. On a
+uutils system with neither `gnumkdir` nor perl, `Fs.mkdir` creates nothing and says what to
+install (`Fs.NO_MKDIR`). `/bin/mkdir` is used only after it has answered as one that is known:
+GNU's version line with exit code 0, or a refusal of the option with a usage line from macOS
+and the BSDs ("illegal option", "unknown option") or from BusyBox (its name). Anything else is
+not an answer: the command couldn't be started, ran out of time, ended without a word, or
+said something else (the loader's complaint about a missing library, a version line with no
+name in it). That call uses `gnumkdir` or perl, or creates nothing when there is neither
+(`Fs.UNKNOWN_MKDIR`), and the next call asks again. (Review, 2026-12-11: the first version
+kept `/bin/mkdir` after a question that failed, and the second took any words without
+"uutils" in them for a safe `mkdir`, so a uutils `mkdir` that failed to start properly once
+was trusted from then on.) So nothing falls back to a `mkdir` that wasn't identified. Nothing else in the library runs `mkdir` to create a directory
+that must be its own.
+
+A caller cleans up only a directory it created: a forced update removed its private git
+directory after `Fs.mkdir` had refused it, which would have deleted another run's (the same
+review). It now removes it only once the `mkdir` succeeded.
+
+**Trade-offs:**
+- One more process the first time a Lua state calls `Fs.mkdir`.
+- The uutils `mkdir` is recognized by its name, and a `mkdir` is trusted by its answer.
+  Another `mkdir` with the same flaw that answers like a known one is not caught, and a uutils
+  release that fixes it is still bypassed, which costs nothing. A `mkdir` nobody listed (one
+  that is neither GNU's, a BSD's, nor BusyBox's) is never used, even when it is exclusive: such
+  a system needs `gnumkdir` or perl.
+- On a uutils system without `gnumkdir` and perl, everything that reserves a directory fails
+  with that message: starting a background run, an install's promote, a forced update, and a
+  shell hook snapshot. Ubuntu installs both.
+- On Alpine `Fs.mkdir_command` picks `/bin/mkdir` (BusyBox's), and the race above was run by
+  hand: the test suite can't run there, because `Fs.is_dir` and its siblings start `/bin/test`
+  and Alpine has only `/usr/bin/test` (so on main too; not part of this decision).
+- `tests/fs_mkdir_spec.lua` races six processes for 40 directories with the command the system
+  gets, and with perl's and GNU's where they exist. It fails on Ubuntu 26.04 when the check for
+  uutils is turned off. Under Rex this was run on macOS only: there is no Rex in the Ubuntu
+  container.
+
+**Revisit if:** another system's `mkdir` turns out not to be exclusive (the race test fails
+there), or Rex's Lua gains a call that creates a directory.
+
+## 30. A plugin's name is one name in any letter case
+
+**Status:** Active (2026-12-11)
+
+**Goal:** Clean never removes a configured plugin's checkout, and a spec means the same on
+every machine.
+
+**What we found:**
+- A directory in the plugin root was matched to a plugin by comparing names as written. macOS
+  and Windows ignore case in names by default, so there the directory `Example.rex` is what
+  the plugin `example.rex` loads from, while clutch.rex said the plugin wasn't installed and
+  listed `Example.rex` for Clean. Clean then removed the plugin's checkout, with anything in it
+  that wasn't pushed (found in review of the Windows runtime, 2026-12-11).
+- Reproduced on main on macOS (APFS, which ignores case by default): with `Example.rex` on disk
+  and `example.rex` in the spec, the plugin read as not installed and `Example.rex` was in the
+  clean list. `tests/name_case_spec.lua` fails there on all three of its tests.
+- The same reading let a plugin be named `SHELL` or `Clutch.rex`, which on those systems is the
+  loaders' directory or clutch.rex's own, and let two plugins be `Foo` and `foo`, which share
+  one directory there.
+- Whether names ignore case belongs to the filesystem, not the operating system: a Mac volume
+  can be formatted to tell names apart, and Linux has filesystems and directories that don't.
+
+**Options considered:**
+- Compare names without regard to case on Windows only. Rejected: it leaves the Macs, where
+  the same loss happens.
+- Compare without regard to case on macOS and Windows. Rejected: wrong for a volume that tells
+  names apart, where `Example.rex` really is another directory and the plugin would read as
+  installed with nothing at its path.
+- Find out once whether the plugin root ignores case (a probe file written and read back under
+  another spelling). Rejected: a write on every config load, and nothing to write to before
+  the first install.
+- **Ask the filesystem about the one name in question, and make the rules about names the same
+  everywhere.**
+
+**Decision:**
+- A directory is a plugin's when it is spelled as the plugin's name, or when it is spelled in
+  other letter case and opening the plugin's own path succeeds (`Spec.update_state`). Where
+  names ignore case that path is the directory; where they don't, nothing is there. One
+  `io.open`, no process, and only for a plugin no directory is spelled like. A link whose
+  target is gone can't be opened under any name, so for that one the link itself is looked
+  for (one process).
+- Clean gets less than "every directory that isn't a plugin's" (second review, 2026-12-11). A
+  directory spelled in other case than a plugin's name is never listed while none is spelled
+  like the name, whether or not the open succeeded: an open that failed says only that it
+  failed (an unreadable directory looks the same as none), and removing a checkout can't be
+  undone. It is a stray once a directory spelled like the name is beside it, which only a
+  filesystem that tells the two apart can hold. So where names are told apart, the old
+  directory of a respelled plugin goes at the first Clean after the plugin is installed under
+  its new spelling (Sync installs, then cleans), as for any rename.
+- Two plugins whose names differ only in letter case are refused on every system: the second
+  is ignored with an error (`Spec:add_fragment`). One plugin may be respelled.
+- The ignored one keeps what it has (the same review): its directory is never listed for
+  Clean, and its lockfile entry isn't dropped (`Spec.refused`). On a filesystem that tells
+  names apart both were installed until this became an error, and the next Sync would
+  otherwise have removed a checkout the user still has in their spec.
+- `shell`, `clutch.rex`, and the name of clutch.rex's own directory are reserved in any letter
+  case on every system (`validate_name`), and a directory with such a name is never listed for
+  Clean, whatever the filesystem.
+- The lockfile, the build records, and the shell hook approvals stay keyed by the name as
+  written. For the lockfile that is the rule it already has for a URL: an entry whose URL
+  differs from the spec's is not used, and a name derived from the repo changes its case
+  together with the URL, so an entry found by ignoring case would fail that check in the
+  common case and pass it only for an explicit `name`. What a respelling does instead
+  (`tests/name_case_spec.lua`): where names ignore case the checkout stays on its commit, an
+  Install moves nothing, and the next lockfile write records that commit under the new
+  spelling; until then `security.strict_lockfile` refuses to load the plugin, for want of an
+  entry. Where names are told apart it is a rename: a new clone, at the commit a plugin
+  without an entry gets.
+
+**Trade-offs:**
+- On a filesystem that tells names apart, two plugins named `Foo` and `foo` used to work and
+  are now an error; one of them needs a `name`. That spec never worked on a Mac or on Windows.
+  It is a change that breaks such a config: the ignored plugin stops loading until it is
+  renamed, and giving it a new `name` is a rename like any other (a new clone; its old
+  directory is then a stray, so work in it has to be moved by hand first).
+- A stray whose name is a plugin's in other case stays until the plugin is installed under its
+  own spelling. If that never happens (the install keeps failing), it stays for good and has to
+  be removed by hand.
+- A plugin whose repo is called `Shell` or `SHELL` needs a `name` everywhere now, not only
+  where it would have collided.
+- After a plugin's name is respelled, its build record and shell hook approvals start anew
+  under the new spelling: a plugin with a `build` is built again, and its shell hooks are
+  approved again. Its lockfile entry follows as described above; on a filesystem that tells
+  names apart the pin is lost with the old name, as in any rename.
+- Whether a plugin's directory is under the plugin root is still decided by comparing paths as
+  written (in lower case on Windows). A `dir` that reaches into the root through a path
+  spelled in other case on a Mac isn't recognized.
+- Not run on a Linux directory that ignores case (ext4 with `casefold`): the rule doesn't
+  depend on the system, and the tests' own check for an ignoring filesystem would take that
+  branch there. Run on macOS (ignores case), Ubuntu in a container (tells names apart), and
+  Windows.
+
+**Revisit if:** a plugin's records should follow it through a respelling (the lockfile would
+need an identity for a repository that survives its URL changing case), or a filesystem
+turns up where a name opens a directory that the listing spells differently for another reason
+(Unicode normalization: plugin names are ASCII, so that needs a name rule change first).

@@ -8,8 +8,10 @@
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Oplock = require("clutch.manage.oplock")
+local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
+local Win = require("clutch.core.win")
 
 ---@class ClutchManageJob
 local M = {}
@@ -162,10 +164,10 @@ end
 --- Record the pid of the `rex do` process running this script as run `id`'s owner. Inside Rex,
 --- a command started with `rex.exec` is a child of that process, so its `$PPID` is the pid. Not
 --- recorded elsewhere (the tests run the script inside their own interpreter), so such a run is
---- never pruned before it finishes.
+--- never pruned before it finishes. Nor on Windows, where nothing cheap tells a process its pid.
 ---@param id string
 function M.record_own_pid(id)
-  if type(rex) ~= "table" or rex.exec == nil then
+  if type(rex) ~= "table" or rex.exec == nil or Platform.windows then
     return
   end
   local res = Process.exec({ "/bin/sh", "-c", 'echo "$PPID"' }, { timeout = 5 })
@@ -203,6 +205,7 @@ M.PROC = "/proc"
 --- Whether process `pid` exists (whoever owns it). It counts as gone only on positive evidence
 --- (see `ALIVE_SH`): a `ps` that fails, rejects its options (BusyBox's), writes a diagnostic, or
 --- times out leaves it alive, and so does a reused pid. Each only delays pruning (review 6).
+--- On Windows nothing is asked and every pid counts as alive (no run records one there).
 ---@param pid number|string
 ---@return boolean
 function M.alive(pid)
@@ -211,6 +214,9 @@ function M.alive(pid)
   pid = tonumber(pid)
   if not pid or pid < 1 or pid > 2147483647 or pid ~= math.floor(pid) then
     -- Not a pid any system hands out: nothing proves it gone.
+    return true
+  end
+  if Platform.windows then
     return true
   end
   local res = Process.exec({ "/bin/sh", "-c", ALIVE_SH, "sh", ("%d"):format(pid), M.PROC }, { timeout = 5 })
@@ -569,24 +575,43 @@ function M.start(cmd, args, opts)
   -- The shell stays to record `rex do`'s exit status: if it exits before the script reports in
   -- (say the server went away between launch and connection), the run shows as failed. It also
   -- records `rex do`'s pid, so pruning can tell a run that is still going (however long, say
-  -- across a laptop's sleep) from one whose process died without an exit record.
-  local argv = {
-    "/bin/sh",
-    "-c",
-    'log=$1; exitf=$2; pidf=$3; shift 3; "$@" >"$log" 2>&1 </dev/null & pid=$!; '
-      .. 'printf \'%s\\n\' "$pid" >"$pidf"; wait "$pid"; printf \'%s\\n\' "$?" >"$exitf"',
-    "sh",
-    log,
-    M.exit_path(id),
-    M.pid_path(id),
-  }
-  for _, a in ipairs(M.script_argv(cli, cmd, script_args, server_address(opts.at_load, opts.ctx))) do
-    argv[#argv + 1] = a
+  -- across a laptop's sleep) from one whose process died without an exit record. On Windows
+  -- `cmd` does the first and no pid is recorded (`Win.job`), so a run is never pruned there
+  -- before it finishes.
+  local command = M.script_argv(cli, cmd, script_args, server_address(opts.at_load, opts.ctx))
+  local argv, handle, err
+  local start_opts = { detach = true, env = { REX_CLUTCH_NO_INSTALL = "1", CLUTCH_JOB_LOG = log } }
+  if Platform.windows then
+    local env
+    argv, env = Win.job(command, log, M.exit_path(id))
+    if argv then
+      ---@cast env table<string, string>
+      for name, value in pairs(env) do
+        start_opts.env[name] = value
+      end
+      -- `cmd` sends the run's output to the log and writes nothing itself.
+      start_opts.stdout, start_opts.stderr = false, false
+    else
+      err = tostring(env)
+    end
+  else
+    argv = {
+      "/bin/sh",
+      "-c",
+      'log=$1; exitf=$2; pidf=$3; shift 3; "$@" >"$log" 2>&1 </dev/null & pid=$!; '
+        .. 'printf \'%s\\n\' "$pid" >"$pidf"; wait "$pid"; printf \'%s\\n\' "$?" >"$exitf"',
+      "sh",
+      log,
+      M.exit_path(id),
+      M.pid_path(id),
+    }
+    for _, a in ipairs(command) do
+      argv[#argv + 1] = a
+    end
   end
-  local handle, err = Process.start(argv, {
-    detach = true,
-    env = { REX_CLUTCH_NO_INSTALL = "1", CLUTCH_JOB_LOG = log },
-  })
+  if argv then
+    handle, err = Process.start(argv, start_opts)
+  end
   if not handle then
     local msg = err or ("Failed to start " .. M.script_path())
     M.write_run(id, {

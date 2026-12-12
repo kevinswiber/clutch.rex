@@ -21,8 +21,14 @@ function M.norm(path)
     path = home .. path:sub(2)
   end
   path = path:gsub("\\", "/")
+  -- On Windows two leading slashes start a share's name (`//server/share`), and a drive's root
+  -- keeps its slash: `C:` alone is that drive's working directory.
+  local share = Platform.windows and path:match("^//[^/]") ~= nil
   path = path:gsub("/+", "/")
-  if #path > 1 and path:sub(-1) == "/" then
+  if share then
+    path = "/" .. path
+  end
+  if #path > 1 and path:sub(-1) == "/" and not (Platform.windows and path:match("^%a:/$")) then
     path = path:sub(1, -2)
   end
   return path
@@ -48,7 +54,7 @@ end
 ---@return string
 function M.dirname(path)
   path = M.norm(path)
-  if path == "/" or path == "" then
+  if path == "/" or path == "" or (Platform.windows and path:match("^%a:/$")) then
     return path
   end
   local dir = path:match("^(.*)/[^/]+$")
@@ -57,6 +63,9 @@ function M.dirname(path)
   end
   if dir == "" then
     return "/"
+  end
+  if Platform.windows and dir:match("^%a:$") then
+    return dir .. "/"
   end
   return dir
 end

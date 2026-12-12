@@ -16,6 +16,7 @@ local Git = require("clutch.manage.git")
 local Job = require("clutch.manage.job")
 local Manage = require("clutch.manage")
 local Pane = require("clutch.pane")
+local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
 local Report = require("clutch.report")
 local Script = require("clutch.script")
@@ -1464,6 +1465,10 @@ local function with_rex(new_layer, fn)
 end
 
 T.test("ui: a report opens the report viewer in a floating pane", function()
+  if Platform.windows then
+    io.stderr:write("  SKIP  (no floating pane on Windows; tests/win_spec.lua checks that)\n")
+    return
+  end
   setup("ui")
   local calls = {}
   with_rex(function(args)
@@ -1672,6 +1677,10 @@ T.test("ui: a session on another Rex server gets pickers, never a pane", functio
 end)
 
 T.test("ui: the hub and a plugin's picker choose; what there is to read opens in the pane", function()
+  if Platform.windows then
+    io.stderr:write("  SKIP  (no floating pane on Windows; tests/win_spec.lua checks that)\n")
+    return
+  end
   setup("ui_choose")
   local calls = {}
   with_rex(function(args)
@@ -1792,6 +1801,10 @@ T.test("ui: the hub and a plugin's picker choose; what there is to read opens in
 end)
 
 T.test("actions: from the palette a report opens the pane; asked by anything else it answers", function()
+  if Platform.windows then
+    io.stderr:write("  SKIP  (no floating pane on Windows; tests/win_spec.lua checks that)\n")
+    return
+  end
   setup("actions")
   Config.options.actions = { enabled = true }
   local calls = {}
