@@ -701,7 +701,7 @@ function M.start(cmd, args, opts)
     end
   end
 
-  Fs.mkdir_p(M.dir())
+  -- reserve creates the runs directory and its parents in one step.
   local id, rerr = M.reserve()
   if not id then
     return { started = false, cmd = cmd, error = rerr }

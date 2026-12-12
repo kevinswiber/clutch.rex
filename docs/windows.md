@@ -145,6 +145,12 @@ still uses pickers to choose an action. A session on a remote server or a Rex ve
 cannot open a layer also uses pickers. To always use pickers, pass
 `{ ui = { pane = false } }` as the second argument to `setup`.
 
+**Plugins: Log** runs Git in the pane to avoid flashing a console window for each checkout.
+If the pane can't find Git, a checkout path is relative, or the list is too long for the
+launch command, the server reads the logs instead. That fallback, the picker and
+`rex do clutch_log` can still flash. When the pane runs Git, it shows any checkout that
+failed alongside the history it could read.
+
 Long reports such as **Plugins: Health Check** start at the top. Windows reads a line at a time.
 After resizing the pane, submit a command to redraw the report.
 
@@ -158,6 +164,12 @@ After resizing the pane, submit a command to redraw the report.
 
 After a background run finishes, type `q` and press Enter to close the pane. Pressing
 Enter while the run is working won't dismiss its result.
+
+**Plugins: Sync** and other background operations can briefly open a console window to
+reserve a run directory. A second window belongs to `cmd.exe`, which waits for `rex do`
+to finish and records its exit code. It can look idle because the worker sends its output
+to the run log. Leave that console open until the run finishes. You can close the floating
+pane at any time without stopping the operation.
 
 After two minutes with no new output or change of state, the viewer pauses. Press Enter
 to resume following the log or type `q` and press Enter to close the pane. A quiet build

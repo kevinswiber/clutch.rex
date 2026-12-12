@@ -1619,23 +1619,28 @@ end)
 --- Run build hooks that need to run. See `build_unlocked`.
 M.build = locked(build_unlocked, BUILD_FIELDS)
 
---- Fetch git log entries for one or all installed git plugins.
----@param opts? {plugins?: string[]|string, limit?: integer}
----@return table<string, table[]>
-function M.log(opts)
-  opts = opts or {}
-  local extra = opts.limit and { "-" .. tostring(opts.limit) } or nil
+--- Select checkouts in the server, which owns the loaded spec, even when the pane runs Git.
+---@param opts? ClutchPluginSelection
+---@return {name: string, dir: string}[]
+function M.log_repos(opts)
   local out = {}
   for _, plugin in ipairs(select_plugins(opts)) do
     if plugin.dir and not plugin.virtual and plugin._.installed and Git.is_repo(plugin.dir) then
-      out[plugin.name] = Git.log(plugin.dir, extra)
+      out[#out + 1] = { name = plugin.name, dir = plugin.dir }
     end
   end
   local me = Me.selected(opts)
   if me and me.dir and Git.is_repo(me.dir) then
-    out[me.name] = Git.log(me.dir, extra)
+    out[#out + 1] = { name = me.name, dir = me.dir }
   end
   return out
+end
+
+--- Fetch git log entries for one or all installed git plugins.
+---@param opts? {plugins?: string[]|string, limit?: integer}
+---@return table<string, table[]>
+function M.log(opts)
+  return (Git.logs(M.log_repos(opts), opts and opts.limit))
 end
 
 --- Return structured status for all configured, disabled, and cleanable plugins.

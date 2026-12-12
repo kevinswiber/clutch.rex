@@ -504,6 +504,7 @@ T.test("the operation lock is held by one process at a time and freed when its h
   probe = assert(Win.exec(Win.PROBE, { A = Oplock.path() }))
   T.assert_eq(probe.code, 0, "free once released")
   T.assert_eq((Oplock.held()), false)
+  T.assert_eq(read(Oplock.path()), recorded, "the free probe never truncates the lock")
 
   -- Another process holds it: this one is told it is busy, and is free again when that one dies.
   local argv, env = command(Win.HOLD, { A = Oplock.path() }, { values = { ID = "9-9-9" } })
@@ -521,6 +522,7 @@ T.test("the operation lock is held by one process at a time and freed when its h
   end
   T.assert_eq(Util.trim(buf), "ok 0")
   T.assert_eq((Oplock.held()), true)
+  T.assert_eq(Util.trim(assert(read(Oplock.path()))), "9-9-9 0", "the busy probe leaves the holder alone")
   ok, err = Oplock.acquire()
   T.assert_eq(ok, false)
   T.assert_true(err and err:find("Another clutch.rex operation is running", 1, true), err)
