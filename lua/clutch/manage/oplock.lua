@@ -295,7 +295,7 @@ local function close(hold)
 end
 
 --- Whether anyone (this process's own helper included) holds the kernel lock on `.oplock`,
---- probed in a short-lived process.
+--- without changing its contents.
 ---@return boolean
 local function locked()
   local h = M.helper()
@@ -304,6 +304,13 @@ local function locked()
   end
   local argv
   if h.name == "cmd" then
+    -- Win.HOLD denies other writers. Opening the existing file for update proves it
+    -- is free without spawning a console. Never truncate it or infer busy from an error.
+    local f = io.open(M.path(), "r+")
+    if f then
+      f:close()
+      return false
+    end
     local res = Win.exec(Win.PROBE, { A = M.path() }, { timeout = 5 })
     return res ~= nil and res.code == h.busy
   end

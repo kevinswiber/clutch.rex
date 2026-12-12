@@ -165,6 +165,12 @@ After resizing the pane, submit a command to redraw the report.
 After a background run finishes, type `q` and press Enter to close the pane. Pressing
 Enter while the run is working won't dismiss its result.
 
+**Plugins: Sync** and other background operations can briefly open a console window to
+reserve a run directory. A second window belongs to `cmd.exe`, which waits for `rex do`
+to finish and records its exit code. It can look idle because the worker sends its output
+to the run log. Leave that console open until the run finishes. You can close the floating
+pane at any time without stopping the operation.
+
 After two minutes with no new output or change of state, the viewer pauses. Press Enter
 to resume following the log or type `q` and press Enter to close the pane. A quiet build
 may still be working. Closing the pane leaves the run alone. **Plugins: Last Background

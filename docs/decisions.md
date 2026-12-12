@@ -2414,6 +2414,15 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   (`PROGRA~1`), a junction, or a `\\?\` path that reaches the same directory is another name
   to them.
 - The launcher records only an exit code. The worker now records its own PID (decision 33).
+- Windows background launches (2026-12-12). A repeat Sync opened five console windows in
+  a local trace. Checking an idle lock and listing the runs and lock claims accounted for
+  three. Opening the existing lock file with `r+` proves no `Win.HOLD` is denying writes.
+  Close it without writing. Any failure still goes through `Win.PROBE`, and the worker
+  still has to take the lock. The worker prunes runs in the launcher's pinned state
+  directory after loading the config and reporting in. A failed launch or config load
+  leaves cleanup to a later run. Reservation and launch still opened two windows.
+  Starting the worker from the pane instead lost a run when the pane closed immediately,
+  so the server keeps launching it independently. Revisit if Rex offers windowless launches.
 - Windows opens the same floating panes by default. Rex starts the viewer directly in a
   terminal layer with line input. Unix uses this mode too if `stty` fails. Printing the whole
   report left the first issues above the visible area, so the viewer now draws the first page
