@@ -10,7 +10,7 @@
 -- tab shows it while the pane is out of sight), and waits for a key before the pane closes.
 -- The pane's command sets the terminal up so keys arrive one at a time without waiting
 -- (`keys=true`, see `M.PANE_SH`): `q` or Ctrl-C closes the view while the run works, any key
--- once it has ended. Without that it waits for Enter.
+-- once it has ended. Without single keys, type q then Enter at the prompt.
 -- Opened in place of an operation that didn't start because this run was going (`blocked=CMD`,
 -- see `UI.show_started`), it says so above the run's output.
 -- Run by hand it prints the output as it is, with no escape sequences, and returns when the run
@@ -32,6 +32,9 @@ M.SETTLE_SECONDS = 1
 
 --- Seconds between checks that an unfinished run's process still exists.
 M.ALIVE_SECONDS = 5
+
+--- Offer a way out when line input blocks and no process ID can confirm a quiet run.
+M.QUIET_SECONDS = 120
 
 --- Seconds between asking Rex for the pane's width.
 M.SIZE_SECONDS = Pane.SIZE_SECONDS
@@ -255,6 +258,8 @@ function M.main(o, env)
   local offset, partial = 0, ""
   local finished_at = nil
   local alive_at = now()
+  local activity_at, state = alive_at, st.state
+  local has_pid = false
   local how = nil
   local log = nil
   while true do
@@ -275,6 +280,7 @@ function M.main(o, env)
       alive_at = now()
       local raw = Fs.read_file(Job.pid_path(id))
       local pid = raw and tonumber(raw:match("^%s*(%d+)"))
+      has_pid = pid ~= nil and pid > 1
       -- Only when its exit still isn't recorded: the launcher records it right after.
       if pid and pid > 1 and not alive(pid) and not Fs.fast_file_exists(Job.exit_path(id)) then
         how = "gone"
@@ -298,6 +304,23 @@ function M.main(o, env)
     refocus()
     if pane then
       ---@cast st -?
+      if not keys and not has_pid then
+        if data ~= "" or state ~= st.state then
+          activity_at, state = now(), st.state
+        elseif not finished_at and now() - activity_at >= M.QUIET_SECONDS then
+          -- Silence doesn't prove a run died. Pause only this viewer and let
+          -- the reader decide whether to keep following the same files.
+          erase()
+          write(Pane.SHOW_CURSOR .. "No new output for 2 minutes. The run may still be working.\n")
+          write("Enter to keep watching, q then Enter to close\n")
+          local k = Pane.read_line(e.wait)
+          if not k or k == "q" or k == "Q" then
+            return 0
+          end
+          write(Pane.HIDE_CURSOR)
+          activity_at = now()
+        end
+      end
       status(st)
     end
     if keys then

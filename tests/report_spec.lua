@@ -40,7 +40,8 @@ end
 --- A viewer environment that records what is written and never really waits. `on_sleep(n, e)`
 --- runs at the nth sleep; each sleep takes `tick` seconds of the fake clock (default 0). Keys
 --- put in `typed` are read one at a time. The pane is `e.columns` by `e.rows`.
-local function env(on_sleep, tick)
+--- For line input, `on_wait(n, e)` supplies the nth line.
+local function env(on_sleep, tick, on_wait)
   local e = { out = {}, sleeps = 0, waits = 0, time = 1000, typed = {}, columns = 40, rows = 12, focused = 0 }
   e.key = function()
     return table.remove(e.typed, 1)
@@ -63,6 +64,10 @@ local function env(on_sleep, tick)
   end
   e.wait = function()
     e.waits = e.waits + 1
+    if on_wait then
+      return on_wait(e.waits, e)
+    end
+    return nil
   end
   e.now = function()
     return e.time
@@ -377,9 +382,9 @@ T.test("pane: a view taller than the pane scrolls", function()
   narrow.columns, narrow.rows = 16, 10
   Pane.view(view, { pane = true, keys = true }, narrow)
   has(screen(narrow), "\n\n✗ Twelve lines,\n  and a good\n  deal more to\n1–3 of 12")
-  -- Without keys it is printed whole.
+  -- The same headline fits in line mode.
   narrow = env()
-  narrow.columns = 30
+  narrow.columns, narrow.rows = 30, 30
   Pane.view(view, { pane = true }, narrow)
   has(plain(narrow.text()), "\n\n✗ Twelve lines, and a good\n  deal more to say about\n  every one of them\n")
 end)
@@ -425,21 +430,67 @@ T.test("pane: the view follows the pane's size", function()
   assert_eq(off, 1, "left the alternate screen when the view stopped scrolling")
 end)
 
-T.test("pane: without keys everything is printed and Enter closes; run by hand nothing is drawn", function()
+T.test("pane: without keys reports start at the top and page by line input; run by hand nothing is drawn", function()
   local items = {}
   for i = 1, 30 do
     items[i] = "  ok         line " .. i
   end
   local view = { title = "Plugins: Long", items = items, mark = "ok", headline = "Thirty\27[2J lines" }
-  local e = env()
-  e.typed = { "q" }
+  local commands = { "", "b", "G", "g", "j\r", "k", "q" }
+  local pages = {}
+  local e = env(nil, nil, function(n, pane)
+    pages[n] = screen(pane)
+    return commands[n]
+  end)
   Pane.view(view, { pane = true }, e)
-  local text = plain(e.text())
-  has(text, "Plugins: Long\n\n  ok         line 1\n")
-  has(text, "  ok         line 30\n\n✓ Thirty[2J lines\nPress Enter to close\n")
-  assert_eq(e.waits, 1)
-  assert_eq(#e.typed, 1, "no key is read")
-  lacks(e.text(), "\27[?1049h")
+  has(pages[1], "Plugins: Long")
+  has(pages[1], "1–7 of 30")
+  lacks(pages[1], "line 30")
+  has(pages[2], "7–13 of 30")
+  has(pages[3], "1–7 of 30")
+  has(pages[4], "line 30")
+  has(pages[4], "Enter close")
+  has(pages[5], "1–7 of 30")
+  has(pages[6], "2–8 of 30")
+  has(pages[7], "1–7 of 30")
+  assert_eq(#pages, 7)
+  has(e.text(), "\27[?1049l")
+  lacks(e.text(), "\27[?1007h", "wheel events must not enter the command line")
+
+  e = env(nil, nil, function(n)
+    if n <= 5 then
+      return ""
+    end
+    return nil
+  end)
+  Pane.view(view, { pane = true }, e)
+  assert_eq(e.waits, 5, "Enter closes at the end")
+
+  e = env(nil, nil, function(n, pane)
+    if n == 1 then
+      pane.rows = 40
+      return "G"
+    end
+    return nil
+  end)
+  Pane.view(view, { pane = true }, e)
+  has(screen(e), "Press Enter to close")
+  assert_eq(e.waits, 2, "EOF closes the resized view")
+
+  for _, wait in ipairs({
+    function()
+      return nil
+    end,
+    function()
+      error("closed stdin")
+    end,
+  }) do
+    e = env(nil, nil, wait)
+    Pane.view(view, { pane = true }, e)
+    has(screen(e), "line 1\n")
+    has(screen(e), "line 30\n\n✓ Thirty[2J lines")
+    has(e.text(), "\27[?1049l\27[2J", "return to the normal screen before printing the report")
+  end
 
   e = env()
   Pane.view(view, {}, e)
@@ -450,6 +501,33 @@ T.test("pane: without keys everything is printed and Enter closes; run by hand n
   want[#want + 1] = "Thirty[2J lines"
   assert_eq(e.text(), table.concat(want, "\n") .. "\n", "no escapes, no title, no wrapping, no wait")
   assert_eq(e.waits + e.sleeps + e.focused, 0)
+end)
+
+T.test("pane: line commands use the resized page before deciding to close", function()
+  local view = { title = "Resize", items = {} }
+  for i = 1, 20 do
+    view.items[i] = tostring(i)
+  end
+  local pages = {}
+  local e = env(nil, nil, function(n, pane)
+    pages[n] = screen(pane)
+    if n == 1 then
+      pane.rows = 12
+      return "j"
+    elseif n == 2 then
+      return "G"
+    elseif n == 3 then
+      pane.rows = 9
+      return ""
+    end
+    return "q"
+  end)
+  e.rows = 30
+  Pane.view(view, { pane = true }, e)
+  has(pages[1], "Press Enter to close")
+  has(pages[2], "2–9 of 20")
+  has(pages[3], "13–20 of 20")
+  has(pages[4], "16–20 of 20")
 end)
 
 --- The view of report `name` for `res`.
@@ -1305,13 +1383,23 @@ T.test("report: the viewer asks the report's action, and says when it can't", fu
   has(e.text(), "\27]2;Plugins: Health Check\27\\", "the pane's title")
   assert_eq(e.focused, 2, "focus at the start and when the answer is in")
 
+  local before_wait
+  e = env(nil, nil, function(_, pane)
+    before_wait = { pane.sleeps, pane.focused }
+    return "q"
+  end)
+  e.invoke = answering({ ok = true, checks = {} })
+  assert_eq(Report.main({ report = "health", pane = true }, e), 0)
+  assert_eq(before_wait[1], 1, "retry after the palette closes")
+  assert_eq(before_wait[2], 3, "focus again before the blocking read")
+
   -- Run by hand: the lines, and a status that says whether something is wrong.
   e = env()
   e.invoke = answering({ ok = false, issues = { { name = "a", problems = { "x" } } }, verified = {}, skipped = {} })
   assert_eq(Report.main({ report = "verify", plugin = "a" }, e), 1)
   assert_eq(e.text(), "  ISSUE      a: x\n1 plugin has issues\n")
-  assert_eq(asked[2].name, "clutch_verify")
-  assert_eq(asked[2].args.plugin, "a")
+  assert_eq(asked[3].name, "clutch_verify")
+  assert_eq(asked[3].args.plugin, "a")
   assert_eq(e.focused, 0)
 
   -- What each action is asked for.
@@ -1466,10 +1554,6 @@ local function with_rex(new_layer, fn)
 end
 
 T.test("ui: a report opens the report viewer in a floating pane", function()
-  if Platform.windows then
-    io.stderr:write("  SKIP  (no floating pane on Windows; tests/win_spec.lua checks that)\n")
-    return
-  end
   setup("ui")
   local calls = {}
   with_rex(function(args)
@@ -1482,9 +1566,13 @@ T.test("ui: a report opens the report viewer in a floating pane", function()
     assert_eq(a.focus, true)
     assert_eq(a.layout.block.options.shell, "none")
     local command = a.layout.block.options.command
-    assert_eq(command[1] .. " " .. command[2], "/bin/sh -c")
-    assert_eq(command[3], Pane.SH)
-    local line = table.concat(command, " ", 5)
+    if Platform.windows then
+      assert_eq(command[1], "/bin/rex")
+    else
+      assert_eq(command[1] .. " " .. command[2], "/bin/sh -c")
+      assert_eq(command[3], Pane.SH)
+    end
+    local line = table.concat(command, " ", Platform.windows and 1 or 5)
     has(line, "/bin/rex --autostart=false ")
     has(line, " do " .. Job.script_path() .. " cmd=report ")
     has(line, " report=log")
@@ -1678,10 +1766,6 @@ T.test("ui: a session on another Rex server gets pickers, never a pane", functio
 end)
 
 T.test("ui: the hub and a plugin's picker choose; what there is to read opens in the pane", function()
-  if Platform.windows then
-    io.stderr:write("  SKIP  (no floating pane on Windows; tests/win_spec.lua checks that)\n")
-    return
-  end
   setup("ui_choose")
   local calls = {}
   with_rex(function(args)
@@ -1811,10 +1895,6 @@ T.test("ui: the hub and a plugin's picker choose; what there is to read opens in
 end)
 
 T.test("actions: from the palette a report opens the pane; asked by anything else it answers", function()
-  if Platform.windows then
-    io.stderr:write("  SKIP  (no floating pane on Windows; tests/win_spec.lua checks that)\n")
-    return
-  end
   setup("actions")
   Config.options.actions = { enabled = true }
   local calls = {}

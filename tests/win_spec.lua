@@ -758,7 +758,7 @@ T.test("a program is found on PATH by opening files, with PATHEXT's extensions",
   Process.clear_cache()
 end)
 
-T.test("no floating pane opens on Windows: the pickers answer", function()
+T.test("Windows starts both pane viewers directly, even with spaces in the CLI path", function()
   local UI = require("clutch.ui")
   Config.setup({ root = Util.join(T.tmp, "pane root") })
   T.assert_eq(type(Config.options.ui.pane), "table", "the pane is on by default")
@@ -767,10 +767,18 @@ T.test("no floating pane opens on Windows: the pickers answer", function()
     ---@diagnostic disable-next-line: missing-fields -- a bare stand-in; the test fills in what is used
     _G.rex = {}
   end
-  local saved = { session = rex.session, layout = rex.layout }
+  local saved = { session = rex.session, layout = rex.layout, find = Process.find_rex_cli }
+  local cli = "C:/Program Files/Rex/rex.exe"
+  Process.find_rex_cli = function()
+    return cli
+  end
   local opened = 0
   rex.session = {
-    new_layer = function()
+    new_layer = function(args)
+      local options = args.layout.block.options
+      T.assert_eq(options.shell, "none")
+      T.assert_eq(options.command[1], cli)
+      T.assert_eq(options.command[2], "--autostart=false")
       opened = opened + 1
       return { layer_id = "layer:1", block_ids = { "block:1" }, revision = 2 }
     end,
@@ -781,12 +789,11 @@ T.test("no floating pane opens on Windows: the pickers answer", function()
     end,
   }
   local ok, err = pcall(on, true, nil, function()
-    local run, why = UI.open_run("1-2-3")
-    T.assert_eq(run, false)
-    T.assert_true(why and why:find("Windows", 1, true), tostring(why))
-    T.assert_eq((UI.open_report("health")), false)
-    T.assert_eq(opened, 0, "nothing was asked of Rex")
+    T.assert_true(UI.open_run("1-2-3"))
+    T.assert_true(UI.open_report("health"))
+    T.assert_eq(opened, 2)
   end)
+  Process.find_rex_cli = saved.find
   rex.session, rex.layout = saved.session, saved.layout
   if not had then
     _G.rex = nil

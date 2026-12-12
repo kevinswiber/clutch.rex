@@ -276,16 +276,15 @@ function M.show_plugin_detail(p, ctx)
 end
 
 --- Open one of the script's viewers in a floating pane over the active window (`ui.pane`
---- says where; `ui.pane = false` turns the pane off). The viewer runs through a shell that
---- first sets the terminal up for single keys (see `Pane.SH`).
+--- says where; `ui.pane = false` turns the pane off). On Unix a shell sets the terminal
+--- up for single keys (see `Pane.SH`).
 ---
 --- Never for an action whose session is on another Rex server (`ctx.server` is set): the pane
 --- would open in that session, so on that server's machine, and its command, the run's files,
 --- and this server's actions are all here (Rex docs, "Where Lua Runs"; docs/decisions.md 3). The
 --- pickers answer then. So every caller passes the context of the action it works for.
 ---
---- Never on Windows either, for now: the viewer needs `sh` and `stty` to read single keys, and
---- nothing there has been tried in Rex for Windows (docs/decisions.md 28).
+--- On Windows the viewer reads lines directly from the terminal.
 ---@param ctx? RexContext the context of the action that opens the pane
 ---@param build fun(): string[]?, string? the viewer's command (`Job.viewer_argv`), or nil and why not
 ---@return boolean opened
@@ -298,9 +297,6 @@ local function open_pane(ctx, build)
   if type(ctx) == "table" and ctx.server ~= nil then
     return false, "the session is on another Rex server"
   end
-  if Platform.windows then
-    return false, "the floating pane isn't available on Windows yet"
-  end
   if type(rex) ~= "table" or type(rex.session) ~= "table" or type(rex.layout) ~= "table" then
     return false, "Rex has no floating panes here"
   end
@@ -308,9 +304,13 @@ local function open_pane(ctx, build)
   if not argv then
     return false, aerr
   end
-  local command = { "/bin/sh", "-c", Pane.SH, "sh" }
-  for _, a in ipairs(argv) do
-    command[#command + 1] = a
+  -- Windows runs the viewer directly with line input. Only Unix uses stty.
+  local command = argv
+  if not Platform.windows then
+    command = { "/bin/sh", "-c", Pane.SH, "sh" }
+    for _, a in ipairs(argv) do
+      command[#command + 1] = a
+    end
   end
   local ok, layer, err = pcall(function()
     return rex.session.new_layer({
