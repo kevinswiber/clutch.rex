@@ -367,9 +367,11 @@ leaves your shell's startup files alone.
 2. If you trust the scripts, choose **Approve All Hooks** for that plugin.
    To approve just one shell, use a command such as
    `rex do clutch_shell action=approve plugin=NAME shell=powershell`.
-3. In **Overview and Setup**, copy the line for your shell into its startup file
+3. Select your shell in the approval result, or reopen **Plugins: Shell Hooks →
+   Overview and Setup**. Copy the line for your shell into its startup file
    once. Use the line shown there so it includes your configured root and the
-   correct quoting. Open a new shell to try it.
+   correct quoting. Open a new shell to try it. **Approved** means the loader
+   has a pinned copy. Clutch cannot tell whether your current shell loaded it.
 
 | Shell | Startup file |
 | --- | --- |

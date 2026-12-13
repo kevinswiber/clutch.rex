@@ -21,16 +21,33 @@ Install [Rex](https://www.superlogical.com/rex/docs) and Git on the machine
 running your Rex server. Check that `rex version` and `git --version` both work
 in your terminal. Rex includes Lua.
 
-**On Windows**, use the [Windows setup guide](docs/windows.md) for automatic
-or manual installation.
+### Find your Rex config
+
+Run `rex config check` in a local pane on the machine running your Rex server.
+Check `path:` for the config file and `exists:` to see whether you need to create it.
+If the server was started with an explicit `--config` path, check that
+file with `rex config check PATH`.
+
+| Platform | Default [Rex config file](https://www.superlogical.com/rex/docs/customize/config) |
+| --- | --- |
+| macOS and Linux | `~/.config/rex/init.lua` |
+| Windows | `%APPDATA%\rex\init.lua` |
+
+On macOS and Linux, `XDG_CONFIG_HOME` replaces `~/.config` when set.
+`REX_CONFIG` selects a different file. Clutch uses its parent directory for
+plugin imports by default. See [where files live](docs/operations.md#where-files-live)
+for custom paths.
 
 ### Quick start
 
-On **macOS and Linux**, try [session-names.rex](https://github.com/kevinswiber/session-names.rex)
+On **macOS and Linux**, follow the steps below. For **Windows**,
+use the [Windows setup guide](docs/windows.md).
+
+Try [session-names.rex](https://github.com/kevinswiber/session-names.rex)
 to name a new session and pick its working directory.
 
-**1. Set up clutch.rex.** Add this block to `~/.config/rex/init.lua`, creating
-the file if needed. On first load, it clones clutch.rex in the
+**1. Set up clutch.rex.** Add this block to the config file you found above,
+creating the file if needed. On first load, it clones clutch.rex in the
 background and asks Rex to reload. Later loads read your plugin specs.
 
 ```lua
@@ -56,8 +73,8 @@ else
 end
 ```
 
-**2. Add your first plugin.** Create `~/.config/rex/plugins/` and save this as
-`session-names.lua` inside it. Change `~/projects` to a directory you use.
+**2. Add your first plugin.** Create a `plugins/` folder beside the config
+file and save this as `session-names.lua` inside it. Change `~/projects` to a directory you use.
 
 ```lua
 return {
@@ -68,7 +85,7 @@ return {
 
 **3. Start Rex or run `rex config reload`.** Once **Plugins: Install** appears in
 the Command Palette, run it. It installs missing plugins, records their commits
-in `~/.config/rex/clutch-lock.json`, and reloads your config. You can close the
+in `clutch-lock.json` beside your config, and reloads Rex. You can close the
 progress pane while it runs.
 
 **4. Check the result.** Open **Plugins: Status** and look for
@@ -78,6 +95,10 @@ Palette. If the plugin didn't load, open **Plugins: Health Check** or
 
 For automatic naming on the first `cd` and the session picker at launch,
 [set up shell hooks](docs/operations.md#shell-hooks) for session-names.rex.
+
+**Approval alone leaves your shell profile unchanged.** After **Approve All Hooks**,
+select a row to open **Overview and Setup**. Copy your shell's loader line
+to its startup file (for example, `~/.zshrc` for zsh), then open a new pane.
 
 Commit `clutch-lock.json` alongside your Rex config. On another machine, use
 **Plugins: Restore from Lockfile** to install those exact commits.

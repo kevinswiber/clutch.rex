@@ -1171,7 +1171,7 @@ T.test("report: shell hooks are one table, what needs approval first, with the l
       "",
       "  changed    it differs from what you approved: your shells don't load it until you approve it again",
       "  pending    not approved yet: your shells don't load it",
-      "  approved   your shells load a copy of what you approved",
+      "  approved   approved copy ready for the shell loader",
       "  enabled    `shell` in your config turns it on: loaded as it is, without approval",
       "  disabled   `shell` in your config turns it off: never loaded",
       "",
@@ -1290,7 +1290,7 @@ T.test("report: one plugin's shell hooks are there to read, numbered, before the
       "           4 export A=1",
       "",
       "  approved   fish  shell/fish/conf.d/s.fish",
-      "             your shells load a copy of what you approved",
+      "             approved copy ready for the shell loader",
       "  file       /p/sneaky/shell/fish/conf.d/s.fish",
       "  sha256     cb7d7269",
       "             (empty)",
@@ -1848,6 +1848,8 @@ T.test("ui: the hub and a plugin's picker choose; what there is to read opens in
     Manage.shell_status = function()
       local st = hooks_status()
       st.plugins[3].pending = { "bash" }
+      st.plugins[3].shells.powershell = { { rel = "shell/powershell/init.ps1", state = "pending" } }
+      st.snippets.powershell = ". 'D:/My Plugins/shell/init.ps1'"
       return st
     end
     Manage.shell_approve = function(name)
@@ -1879,16 +1881,21 @@ T.test("ui: the hub and a plugin's picker choose; what there is to read opens in
       has(calls[4], " pane=true plugin=sneaky report=shell")
       assert_eq(#did, 0)
 
-      answers = { "plugin:sneaky", "approve" }
+      answers = { "plugin:sneaky", "approve", "setup:powershell" }
       UI.show_shell(ctx)
       assert_eq(did[1], "approve sneaky")
-      assert_eq(picks[11].items[1].title, "Approved shell hooks")
+      assert_eq(picks[11].title, "Approved shell hooks: sneaky")
+      assert_eq(ids(picks[11]), "overview setup:bash setup:powershell")
+      has(picks[11].items[3].title, "$PROFILE")
+      assert_eq(picks[11].items[3].subtitle, ". 'D:/My Plugins/shell/init.ps1'")
+      has(calls[5], " pane=true report=shell")
+      lacks(calls[5], "plugin=")
       answers = { "plugin:sneaky", "revoke" }
       UI.show_shell(ctx)
       assert_eq(did[2], "revoke sneaky")
       assert_eq(picks[14].items[1].title, "Not revoked")
       assert_eq(picks[14].items[1].subtitle, "another clutch.rex operation is running")
-      assert_eq(#calls, 4, "neither opens a pane")
+      assert_eq(#calls, 5, "revoking opens no pane")
 
       -- No plugin ships hooks: there is nothing to choose, so the overview opens at once.
       Manage.shell_status = function()
@@ -1896,9 +1903,9 @@ T.test("ui: the hub and a plugin's picker choose; what there is to read opens in
       end
       UI.show_shell(ctx)
       assert_eq(#picks, 14, "no picker")
-      assert_eq(#calls, 5)
-      has(calls[5], " pane=true report=shell")
-      lacks(calls[5], "plugin=")
+      assert_eq(#calls, 6)
+      has(calls[6], " pane=true report=shell")
+      lacks(calls[6], "plugin=")
 
       -- Every icon in these pickers is one Rex has.
       local known = {}
