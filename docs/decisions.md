@@ -2964,3 +2964,19 @@ toward the warning, since a lone carriage return can end a PowerShell line.
 
 **Revisit if** PowerShell changes how profiles or dot-sourced files are decoded, or users
 need a portable profile line across machines with different plugin roots.
+
+## 35. A detached job launcher prefixes the shell command
+
+An optional executable can change how Windows creates the console process.
+One path suffices. A callback that rewrote arguments or options could lose
+detachment or the environment that carries the fixed command's operands.
+Reservation, lock checks and server selection precede the wrapper. The viewer
+still only reads files, and the worker still records its own PID (decision 33).
+
+Rex can report a failure to start the wrapper. Once detached, only the wrapper
+knows if the shell failed to start, so it gets the paths for that failure
+record. A wrapper that dies without launching or reporting leaves an unconfirmed
+run. Retrying could start a second operation. Automatic installation keeps the
+built-in path because it precedes plugin startup.
+
+**Revisit if** Rex supports windowless detached commands directly.

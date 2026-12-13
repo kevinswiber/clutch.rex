@@ -143,6 +143,24 @@ clutch.rex doesn't load a plugin until its build has succeeded for the commit it
 
 While you develop a plugin from a local checkout (`dev = true` or `dir`), clutch.rex doesn't track its build or hold it back; run the build yourself.
 
+## Detached job launchers
+
+An eager plugin can call `require("clutch").set_job_launcher(path)` in its
+`setup` with the absolute path of a trusted executable. The last registration
+wins. Passing `nil` restores the default, as does the next `clutch.setup`.
+Automatic installation of missing plugins happens before eager plugins load.
+Skip registration if the executable is missing. Never build or download it
+during config load.
+
+Only detached jobs use the executable. Its first argument is the shell to run,
+followed by that shell's arguments. Pass them through individually, preserving
+the environment, working directory and streams. Never join or reparse them.
+The wrapper should wait for the shell and return its status. The shell handles
+logging and exit recording. **Only if the shell could not start**, write a
+diagnostic to `CLUTCH_JOB_LOG` and then a nonzero decimal code to
+`CLUTCH_JOB_EXIT`. Both are unquoted file paths. If Rex cannot start the
+wrapper, clutch.rex records a failed run. It never retries a launch.
+
 ## Testing Your Plugin
 
 Test directly inside Rex's actual GopherLua 5.1 runtime with `rex config check`:

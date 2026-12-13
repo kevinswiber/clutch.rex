@@ -134,6 +134,42 @@ local function run_launcher(argv, opts)
   return { pid = 1 }, nil
 end
 
+T.test("only detached jobs get the launcher, and a failed start is never retried", function()
+  setup("wrapper")
+  local path = Util.join(T.tmp, "space & ü.exe")
+  assert_true(not pcall(clutch.set_job_launcher, "relative"))
+  clutch.set_job_launcher(path)
+  local calls = 0
+  with_start(
+    function(argv, opts)
+      calls = calls + 1
+      assert_eq(argv[1], path)
+      assert_eq(argv[2], windows and require("clutch.core.win").comspec() or "/bin/sh")
+      assert_eq(opts.detach, true)
+      local id = Job.last().id
+      assert_eq(opts.env.CLUTCH_JOB_LOG, Job.log_path(id))
+      assert_eq(opts.env.CLUTCH_JOB_EXIT, Job.exit_path(id))
+      if windows then
+        assert_eq(opts.stderr, false)
+        assert_eq(opts.stdout, false)
+        assert_eq(opts.env.CLUTCH_C1, '"/fake/rex"')
+        assert_true(table.concat(argv, " "):find("!CLUTCH_C1!", 1, true) ~= nil)
+      end
+      return nil, "launcher unavailable"
+    end,
+    "/fake/rex",
+    function()
+      local res = Job.start("sync")
+      assert_eq(res.started, false)
+      assert_eq(res.error, "launcher unavailable")
+      assert_eq(Job.last().ok, false)
+    end
+  )
+  assert_eq(calls, 1)
+  setup("reset")
+  assert_eq(Job.launcher, nil)
+end)
+
 T.test("a run whose `rex do` exits before the script reports in is recorded as failed", function()
   setup("early_exit")
   local res
