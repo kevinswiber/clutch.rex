@@ -8,18 +8,27 @@
 </p>
 
 **clutch.rex is a Lua plugin manager for [Rex](https://www.superlogical.com/rex/docs).**
-Declare plugins in your Rex config, then install and update them from the Command
-Palette. Commit `clutch-lock.json` to use the same versions on another machine.
-Plugins can load at startup or the first time you press a key, run an action,
-or call `require()`.
+It works on macOS, Windows, and Linux.
+Declare plugins in your Rex config and manage them from the Command Palette or
+the terminal.
+
+## Features
+
+- Install, build, and update plugins in the background.
+- Load plugins at startup or on demand with a key binding, action, or `require()`.
+- Restore the same plugin versions on another machine with `clutch-lock.json`.
+- Review and approve [shell hooks](docs/operations.md#shell-hooks) before enabling them.
+
+## Requirements
+
+On the machine running your Rex server, you’ll need both tools on your `PATH`.
+
+- **Rex** (includes Lua) — run `rex version` to check.
+- **Git** ([Git for Windows](docs/windows.md) on Windows) — run `git --version` to check.
 
 [Installation](#installation) · [Example plugins](#example-plugins) · [Commands](#commands) · [Plugin specs](#plugin-specs) · [Options](#options) · [Write a plugin](docs/writing-plugins.md)
 
 ## Installation
-
-Install [Rex](https://www.superlogical.com/rex/docs) and Git on the machine
-running your Rex server. Check that `rex version` and `git --version` both work
-in your terminal. Rex includes Lua.
 
 ### Find your Rex config
 
