@@ -217,6 +217,32 @@ to build stays unloaded until its [build succeeds](operations.md#build-steps)
 for the current commit. For a local checkout (`dir` or `dev = true`), run
 builds yourself.
 
+## Detached job launchers
+
+An eager plugin can call `require("clutch").set_job_launcher(path)` in its
+`setup` with the absolute path of a trusted executable. The last registration
+wins. Passing `nil` restores the default, as does the next `clutch.setup`.
+Automatic installation of missing plugins happens before eager plugins load.
+Skip registration if the executable is missing. Never build or download it
+during config load.
+
+Only detached jobs use the executable. Its first argument is the shell to run,
+followed by that shell's arguments. Preserve the environment, working directory
+and streams. On Unix, pass the arguments directly to `/bin/sh` as an argument
+vector. On Windows, process creation takes a single command line. Use standard
+Windows argument quoting (for example Go's `os/exec`). Every argument after
+the `cmd.exe` path is nonempty and contains no whitespace or double quotes,
+so this reconstructs the fixed command without adding quotes. The executable
+path itself can contain spaces. Values travel in environment variables. Leave
+the variable references and redirection operators intact on the command line.
+Do not add another shell or expand the variables yourself.
+
+The wrapper should wait for the shell and return its status. The shell handles
+logging and exit recording. **Only if the shell could not start**, write a
+diagnostic to `CLUTCH_JOB_LOG` and then a nonzero decimal code to
+`CLUTCH_JOB_EXIT`. Both are unquoted file paths. If Rex cannot start the
+wrapper, clutch.rex records a failed run. It never retries a launch.
+
 ## Testing your plugin
 
 Use `rex config check` to check your config in Rex's Lua 5.1 runtime. If you

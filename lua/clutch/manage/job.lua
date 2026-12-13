@@ -16,6 +16,9 @@ local Win = require("clutch.core.win")
 ---@class ClutchManageJob
 local M = {}
 
+---@type string?
+M.launcher = nil
+
 --- Commands `bin/clutch.lua` accepts.
 M.COMMANDS = {
   sync = true,
@@ -760,6 +763,12 @@ function M.start(cmd, args, opts)
     end
   end
   if argv then
+    if M.launcher then
+      -- Keep the shell and its arguments intact. Only the wrapper can report a
+      -- failure to start the shell after Rex has detached it.
+      table.insert(argv, 1, M.launcher)
+      start_opts.env.CLUTCH_JOB_EXIT = M.exit_path(id)
+    end
     handle, err = Process.start(argv, start_opts)
   end
   if not handle then

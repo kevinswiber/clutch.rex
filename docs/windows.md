@@ -177,6 +177,10 @@ to finish and records its exit code. It can look idle because the worker sends i
 to the run log. Leave that console open until the run finishes. You can close the floating
 pane at any time without stopping the operation.
 
+To hide the second window, install [windowless.rex](https://github.com/kevinswiber/windowless.rex)
+and its executable. It leaves reservation alone. Automatic installation of missing plugins
+starts before startup plugins register their launchers, so it can still show both windows.
+
 After two minutes with no new output or change of state, the viewer pauses. Press Enter
 to resume following the log or type `q` and press Enter to close the pane. A quiet build
 may still be working. Closing the pane leaves the run alone. **Plugins: Last Background

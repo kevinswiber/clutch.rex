@@ -14,6 +14,13 @@ local M = {}
 
 M.version = Config.version
 
+--- Prefix detached job commands with an executable. Cleared by setup().
+---@param path string?
+function M.set_job_launcher(path)
+  assert(path == nil or (Platform.is_abs(path) and not path:find("%z")), "expected an absolute launcher path")
+  Job.launcher = path
+end
+
 --- Set by bin/clutch.lua while it runs the user's config: {config: string, sentinel: string}.
 ---@type table?
 M._script = nil
@@ -58,6 +65,7 @@ function M.setup(spec, opts)
 
   -- Clean state so `rex config reload` can re-run setup cleanly.
   Config.reset()
+  Job.launcher = nil
   Loader.reset()
   Lock.reset()
 

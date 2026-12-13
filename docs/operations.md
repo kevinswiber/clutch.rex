@@ -60,7 +60,9 @@ On Windows, or if `stty` fails on macOS or Linux, use the
 [line-based controls](windows.md#floating-panes) and press Enter after each
 command. On Windows, **Plugins: Log** normally runs Git inside the pane to
 avoid a console window per checkout. Starting a background run can briefly
-open a window and a second console can stay open until the worker finishes.
+open a window. The optional [windowless.rex](https://github.com/kevinswiber/windowless.rex)
+plugin hides the second console that can stay open until the worker finishes.
+See [detached job launchers](writing-plugins.md#detached-job-launchers) for the API.
 
 Set `ui.pane = false` to use Command Palette pickers instead. Rex also uses
 pickers when it can't open a pane or when your session belongs to a remote
