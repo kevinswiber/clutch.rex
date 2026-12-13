@@ -2075,11 +2075,12 @@ every new shell, and the picker asked for that approval showing a file name and 
 a SHA-256: nothing of what the hook runs. Now **Plugins: Shell Hooks** opens two reports. Its
 **Overview and Setup** lists every hook with its state, what waits for approval first, explains
 the states that occur, and ends with the line each shell's startup file needs, on a row of its
-own so it can be copied (in the picker it was a subtitle, cut off). The approval result links back to that report
-for the full loader lines. Approval records trust in specific bytes. It cannot establish
+own so it can be copied. The approval result links back to that report because the picker
+can truncate long loader lines. Approval records trust in specific bytes. It cannot establish
 whether a running shell sourced its startup file, so the UI makes no such claim.
-A plugin's **Review Hooks**
-(`report=shell plugin=NAME`) shows each hook's state, file, SHA-256, and text with line numbers.
+
+A plugin's **Review Hooks** (`report=shell plugin=NAME`) shows each hook's state, file,
+SHA-256, and text with line numbers.
 The text goes through `Pane.reveal`: what `Pane.clean` would drop is written out instead
 (`\x1b[2K`, `\x0d`), and so are the characters that format text without showing (zero width,
 direction overrides, tags), with a count, because a dropped escape sequence or an unseen

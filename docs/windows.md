@@ -4,9 +4,15 @@ Install [Rex](https://www.superlogical.com/rex/docs) and [Git for Windows](https
 run `rex version` and `git --version` to check that both commands are on your PATH.
 If you installed Git while Rex was running, restart Rex so its server sees the new PATH.
 
+Run `rex config check` in a local Rex pane. Look for `path:` and `exists:`
+before editing anything. The default is `%APPDATA%\rex\init.lua`.
+`REX_CONFIG` selects a different file. If your server starts with `--config PATH`,
+run `rex config check PATH` to check that file. Put the `plugins` folder in
+Clutch's [config directory](#files-and-builds), usually beside the config file.
+
 ## Automatic install
 
-Create `%APPDATA%\rex\plugins` and add this to `%APPDATA%\rex\init.lua`. Keep your existing
+Create the `plugins` folder and add this to your Rex config file. Keep your existing
 config and use only one call to `setup`. On first load, Windows PowerShell clones clutch.rex
 in the background and asks Rex to reload. Later loads use the installed copy.
 
@@ -75,7 +81,7 @@ else
 end
 ```
 
-Save a plugin spec in `%APPDATA%\rex\plugins\session-names.lua`, for example
+Save a plugin spec as `plugins\session-names.lua` beside your config, for example
 
 ```lua
 return { "kevinswiber/session-names.rex", opts = {} }
