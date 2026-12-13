@@ -2967,7 +2967,15 @@ need a portable profile line across machines with different plugin roots.
 
 ## 35. A detached job launcher prefixes the shell command
 
-An optional executable can change how Windows creates the console process.
+A plugin can register one executable on any platform. The original use is
+suppressing console windows on Windows. The same prefix works for the Unix
+`/bin/sh` argument vector. Only the Windows plugin needs a platform check.
+
+Windows reconstructs one command line. Standard argument quoting works with
+our `cmd.exe` invocation because every argument after the executable is
+nonempty and contains neither whitespace nor double quotes. Values remain in
+the environment. The launcher test protects that contract.
+
 One path suffices. A callback that rewrote arguments or options could lose
 detachment or the environment that carries the fixed command's operands.
 Reservation, lock checks and server selection precede the wrapper. The viewer

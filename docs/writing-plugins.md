@@ -153,8 +153,16 @@ Skip registration if the executable is missing. Never build or download it
 during config load.
 
 Only detached jobs use the executable. Its first argument is the shell to run,
-followed by that shell's arguments. Pass them through individually, preserving
-the environment, working directory and streams. Never join or reparse them.
+followed by that shell's arguments. Preserve the environment, working directory
+and streams. On Unix, pass the arguments directly to `/bin/sh` as an argument
+vector. On Windows, process creation takes a single command line. Use standard
+Windows argument quoting (for example Go's `os/exec`). Every argument after
+the `cmd.exe` path is nonempty and contains no whitespace or double quotes,
+so this reconstructs the fixed command without adding quotes. The executable
+path itself can contain spaces. Values travel in environment variables. Leave
+the variable references and redirection operators intact on the command line.
+Do not add another shell or expand the variables yourself.
+
 The wrapper should wait for the shell and return its status. The shell handles
 logging and exit recording. **Only if the shell could not start**, write a
 diagnostic to `CLUTCH_JOB_LOG` and then a nonzero decimal code to

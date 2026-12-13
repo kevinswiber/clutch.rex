@@ -150,6 +150,10 @@ T.test("only detached jobs get the launcher, and a failed start is never retried
       assert_eq(opts.env.CLUTCH_JOB_LOG, Job.log_path(id))
       assert_eq(opts.env.CLUTCH_JOB_EXIT, Job.exit_path(id))
       if windows then
+        -- Standard Windows quoting must leave every word after cmd.exe unchanged.
+        for i = 3, #argv do
+          assert_true(argv[i] ~= "" and not argv[i]:find('[%s"]'), "unsafe cmd argument: " .. argv[i])
+        end
         assert_eq(opts.stderr, false)
         assert_eq(opts.stdout, false)
         assert_eq(opts.env.CLUTCH_C1, '"/fake/rex"')
