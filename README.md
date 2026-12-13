@@ -79,6 +79,10 @@ Palette. If the plugin didn't load, open **Plugins: Health Check** or
 For automatic naming on the first `cd` and the session picker at launch,
 [set up shell hooks](docs/operations.md#shell-hooks) for session-names.rex.
 
+**Approval alone leaves your shell profile unchanged.** After **Approve All Hooks**,
+select your shell to see the loader line to copy. On Windows, add the
+[PowerShell loader](docs/windows.md#powershell-hooks) to `$PROFILE` and open a new pane.
+
 Commit `clutch-lock.json` alongside your Rex config. On another machine, use
 **Plugins: Restore from Lockfile** to install those exact commits.
 

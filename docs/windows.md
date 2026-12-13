@@ -218,11 +218,22 @@ to confirm that it exited. Check the run's `output.log` under
    Read each script. If you trust all of them, choose **Approve All Hooks**.
    To approve only that plugin's PowerShell hooks, replace `NAME` in
    `rex do clutch_shell action=approve plugin=NAME shell=powershell`.
-2. In **Plugins: Shell Hooks > Overview and Setup**, copy the PowerShell line.
+2. After approval, select **PowerShell — add to $PROFILE** to open the setup
+   report. You can also reopen **Plugins: Shell Hooks > Overview and Setup**.
+   Copy the PowerShell line for your configured Clutch directory.
    It starts with a dot and a space. Keep both so the hook's functions stay in scope.
 3. In each host you use (PowerShell 7 or Windows PowerShell 5.1), enter `$PROFILE`
    to see the file to edit. Create it if needed and add the line once, keeping
-   any existing contents. Open a new session to load the hooks.
+   any existing contents. Put it after prompt themes and PSReadLine settings.
+   Open a new pane to load the hooks. Approval alone leaves your profile unchanged.
+
+With the default Windows root, this guarded loader works in Rex panes:
+
+```powershell
+if ($env:REX_BLOCK -and (Test-Path -LiteralPath "$env:LOCALAPPDATA\rex\clutch\shell\init.ps1")) {
+    . "$env:LOCALAPPDATA\rex\clutch\shell\init.ps1"
+}
+```
 
 PowerShell hooks must be ASCII or valid UTF-8 with a BOM, even if you use only
 PowerShell 7. Windows PowerShell 5.1 can interpret an unmarked UTF-8 character

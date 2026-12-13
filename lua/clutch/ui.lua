@@ -663,7 +663,7 @@ function M.show_shell(ctx)
         {
           id = "approve",
           title = "Approve All Hooks",
-          subtitle = "Your shells load them from now on, as they are now (pinned by SHA-256)",
+          subtitle = "Pin these versions by SHA-256. Each shell also needs a loader line.",
           icon = "terminal",
         },
         {
@@ -677,13 +677,32 @@ function M.show_shell(ctx)
         M.report("shell", { plugin = name }, ctx)
       elseif act == "approve" then
         local ok, err = Manage.shell_approve(name)
-        M.show_report("Shell Hooks: " .. name, {
+        if not ok then
+          M.show_report("Shell Hooks: " .. name, { { title = "Not approved", subtitle = err, icon = "document" } })
+          return
+        end
+        local setup = {
           {
-            title = ok and "Approved shell hooks" or "Not approved",
-            subtitle = ok and ("Updated " .. st.loader_dir .. "/init.*") or err,
-            icon = "document",
+            id = "overview",
+            title = "Overview and Setup",
+            subtitle = "Copy each loader once into your shell's startup file, then open a new pane.",
+            icon = "terminal",
           },
-        })
+        }
+        for _, sh in ipairs(Shell.SHELLS) do
+          local hooks = by_name[name].shells[sh]
+          if hooks and #hooks > 0 and st.snippets[sh] then
+            setup[#setup + 1] = {
+              id = "setup:" .. sh,
+              title = sh == "powershell" and "PowerShell — add to $PROFILE" or sh .. " loader",
+              subtitle = st.snippets[sh],
+              icon = "terminal",
+            }
+          end
+        end
+        if pick("Approved shell hooks: " .. name, setup, "Select a row to see the lines to copy") then
+          M.report("shell", nil, ctx)
+        end
       elseif act == "revoke" then
         local ok, err = Manage.shell_revoke(name)
         M.show_report("Shell Hooks: " .. name, {
