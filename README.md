@@ -41,9 +41,11 @@ for custom paths.
 ### Quick start
 
 On **macOS and Linux**, follow the steps below. For **Windows**,
-use the [Windows setup guide](docs/windows.md). The optional
-[windowless.rex](https://github.com/kevinswiber/windowless.rex) plugin hides the
-console that can stay open while a background job runs.
+use the [Windows setup guide](docs/windows.md).
+
+We've only seen a console window stay open during background jobs on Windows.
+The [windowless.rex](https://github.com/kevinswiber/windowless.rex) plugin hides
+that window. It's optional, even on Windows.
 
 Try [session-names.rex](https://github.com/kevinswiber/session-names.rex)
 to name a new session and pick its working directory.
