@@ -40,7 +40,7 @@ for custom paths.
 
 ### Quick start
 
-On **macOS and Linux**, follow the steps below. For **Windows (alpha)**,
+On **macOS and Linux**, follow the steps below. For **Windows**,
 use the [Windows setup guide](docs/windows.md).
 
 Try [session-names.rex](https://github.com/kevinswiber/session-names.rex)
