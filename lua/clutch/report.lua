@@ -625,7 +625,7 @@ local HOOK_STATES = {
   error = { 1, "red", "its SHA-256 couldn't be computed, so whether it changed is unknown" },
   changed = { 2, "yellow", "it differs from what you approved: your shells don't load it until you approve it again" },
   pending = { 3, "yellow", "not approved yet: your shells don't load it" },
-  approved = { 4, "green", "your shells load a copy of what you approved" },
+  approved = { 4, "green", "approved copy ready for the shell loader" },
   enabled = { 5, "green", "`shell` in your config turns it on: loaded as it is, without approval" },
   disabled = { 6, "dim", "`shell` in your config turns it off: never loaded" },
 }

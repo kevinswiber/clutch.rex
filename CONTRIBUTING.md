@@ -1,0 +1,109 @@
+# Contributing to clutch.rex
+
+If you want to build a plugin, start with the [plugin authoring guide](docs/writing-plugins.md).
+For changes to the manager itself, see [AGENTS.md](AGENTS.md) for the code layout,
+runtime constraints and conventions. The [decision log](docs/decisions.md) explains
+why the project works this way.
+
+## Reporting a problem
+
+[Open an issue](https://github.com/kevinswiber/clutch.rex/issues) with your OS, Rex
+version, a small config that reproduces the problem, and what you expected to happen.
+Include the relevant lines from **Plugins: Health Check** or **Plugins: Last Background
+Run**. Remove credentials, private URLs and any sensitive paths from configs and logs.
+
+## Running a local checkout
+
+Clone the repository, then set `REX_CLUTCH_PATH` to its absolute path in the
+environment that starts Rex. The [README bootstrap](README.md#installation)
+will use that checkout. Update it with Git. Keep your work outside the managed
+plugin directory so a self-update cannot replace it.
+
+For a checkout in `~/projects/clutch.rex` on macOS or Linux, you can also use
+this block in place of the bootstrap in `init.lua`.
+
+```lua
+local clutchpath = os.getenv("REX_CLUTCH_PATH") or (assert(os.getenv("HOME")) .. "/projects/clutch.rex")
+package.path = clutchpath .. "/lua/?.lua;" .. clutchpath .. "/lua/?/init.lua;" .. package.path
+require("clutch").setup({ { import = "plugins" } })
+```
+
+## Running tests
+
+### Windows
+
+Run `python tests/run-windows.py` with Python 3.9 or newer, Git for Windows
+and `rex.exe` on PATH. Use `--list` to see the Windows CI selection, or name files to run them
+individually, for example `python tests/run-windows.py tests/win_fs_spec.lua`.
+The runner starts a private Rex server on a unique named pipe. It prints the scratch directory
+on failure so you can inspect the log and fixtures. Tests use the tools bundled with Git
+for Windows. `win_bootstrap_spec.lua` exercises the Windows guide against a local Git repository
+and the private server. The Windows suite leaves out the Unix bootstrap and action timeout tests
+and the Unix-specific mkdir and lock handshake tests.
+
+### macOS and Linux
+
+Put `rex`, `luajit`, and `lua5.4` on your PATH. Run a focused
+test first, then all three suites before committing. Run the suites one at a time
+so that other test processes don't compete with Rex's config load time limit.
+
+```sh
+# One file
+tests/run.sh rex "$PWD/tests/update_spec.lua"
+tests/run.sh luajit "$PWD/tests/win_spec.lua"
+
+# All three runtimes
+tests/run.sh rex && tests/run.sh luajit && tests/run.sh lua5.4
+
+# The README bootstrap has its own test
+env CLUTCH_BOOTSTRAP_REQUIRE_REX=1 luajit tests/bootstrap_spec.lua
+```
+
+Use absolute paths for individual tests to match the full runner. For example,
+the Windows pane test expects the manager's checkout to have an absolute path
+when it builds the log viewer command.
+
+By default each suite runs several files in parallel. Use `tests/run.sh -j 1 luajit`
+to run one file at a time in order. The [CI workflow](.github/workflows/ci.yml)
+also runs the bootstrap under Lua 5.4.
+
+| To test | Where to look |
+| --- | --- |
+| First install | [bootstrap_spec.lua](tests/bootstrap_spec.lua) exercises the README snippet against a local clone with a temporary home directory. It runs under a standalone interpreter and tests both Rex config loads and a Lua shim. |
+| Config loads and actions | [Runner notes](AGENTS.md#tests) explain which files run as a config load and which use `rex do` against a scratch server. |
+| Script reloads | [script_spec.lua](tests/script_spec.lua) and [script_reload_spec.lua](tests/script_reload_spec.lua) cover the CLI and a failed reload. |
+| Self-updates | [self_update_spec.lua](tests/self_update_spec.lua) and the other `self_update_*` tests use a disposable checkout. |
+| Plugin trust | [trust_spec.lua](tests/trust_spec.lua) covers metadata, shell loaders and locking. The `strict_load*` and `strict_read*` tests cover lockfile checks during loading and later module reads. |
+
+## Formatting, linting, and types
+
+CI checks formatting with [StyLua](https://github.com/JohnnyMorganz/StyLua),
+lints with [Luacheck](https://github.com/lunarmodules/luacheck), and checks
+types with [lua-language-server](https://github.com/LuaLS/lua-language-server).
+
+```sh
+stylua .     # use stylua --check . for a read-only check
+luacheck .
+lua-language-server --check . --checklevel=Warning
+python3 tests/ci/test-rex-types.py  # check which example calls LuaLS accepts and rejects
+```
+
+The type checker reads Rex's Lua API from stubs in `meta/`. Rex never loads
+these files at runtime. Update `meta/rex_api.lua` by hand from the
+[Lua reference](https://www.superlogical.com/rex/docs/reference/lua).
+After a Rex update, regenerate the session and client method signatures in
+`meta/rex_methods.lua` using the `rex` on your `PATH`.
+
+```sh
+tools/update-rex-meta.sh
+```
+
+The script starts a scratch Rex server, reads `rex api list --json` from it, and stops it. Your running server stays separate.
+
+## Pull requests
+
+- Add a test for each behavior change. Update the [README](README.md) for user-facing
+  changes and the [plugin authoring guide](docs/writing-plugins.md) for plugin authors.
+- Sign your commits. Use scope-free Conventional Commits for commit subjects and PR
+  titles, for example `fix: handle empty plugin lists`.
+- Describe the change, how to try it, and which checks you ran.

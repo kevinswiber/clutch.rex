@@ -1,12 +1,18 @@
 # Install clutch.rex with Rex on Windows
 
-Install Rex and [Git for Windows](https://git-scm.com/download/win). Open PowerShell and
+Install [Rex](https://www.superlogical.com/rex/docs) and [Git for Windows](https://git-scm.com/download/win). Open PowerShell and
 run `rex version` and `git --version` to check that both commands are on your PATH.
 If you installed Git while Rex was running, restart Rex so its server sees the new PATH.
 
+Run `rex config check` in a local Rex pane. Look for `path:` and `exists:`
+before editing anything. The default is `%APPDATA%\rex\init.lua`.
+`REX_CONFIG` selects a different file. If your server starts with `--config PATH`,
+run `rex config check PATH` to check that file. Put the `plugins` folder in
+Clutch's [config directory](#files-and-builds), usually beside the config file.
+
 ## Automatic install
 
-Create `%APPDATA%\rex\plugins` and add this to `%APPDATA%\rex\init.lua`. Keep your existing
+Create the `plugins` folder and add this to your Rex config file. Keep your existing
 config and use only one call to `setup`. On first load, Windows PowerShell clones clutch.rex
 in the background and asks Rex to reload. Later loads use the installed copy.
 
@@ -75,7 +81,7 @@ else
 end
 ```
 
-Save a plugin spec in `%APPDATA%\rex\plugins\session-names.lua`, for example
+Save a plugin spec as `plugins\session-names.lua` beside your config, for example
 
 ```lua
 return { "kevinswiber/session-names.rex", opts = {} }
@@ -136,7 +142,7 @@ If you already added the automatic bootstrap, keep it and skip step 2.
 
 If you already have a development checkout, skip the clone and set `REX_CLUTCH_PATH` to the
 checkout directory in the environment that starts Rex. Update that checkout with Git.
-Clutch only updates its own managed installation.
+clutch.rex only updates its own [managed installation](operations.md#updating-clutchrex).
 
 ## Floating panes
 
@@ -190,8 +196,8 @@ Run** reopens the log.
 | Installed plugins | `%LOCALAPPDATA%\rex\clutch\<name>\` |
 | Build records, approvals and job logs | `%LOCALAPPDATA%\rex\state\clutch\` |
 
-`REX_CONFIG` selects a different config file. Clutch honors `XDG_CONFIG_HOME`, `XDG_DATA_HOME`
-and `XDG_STATE_HOME` when set. Adjust the paths in step 1 accordingly. Use forward slashes
+`REX_CONFIG` selects a different config file. clutch.rex honors `XDG_CONFIG_HOME`, `XDG_DATA_HOME`
+and `XDG_STATE_HOME` when set. Adjust the [manual install paths](#manual-install) accordingly. Use forward slashes
 in Lua strings or escape each backslash as `\\`.
 
 A string `build` runs in Git's `sh`, with Git's tools first on PATH. To run PowerShell 7
@@ -222,11 +228,22 @@ to confirm that it exited. Check the run's `output.log` under
    Read each script. If you trust all of them, choose **Approve All Hooks**.
    To approve only that plugin's PowerShell hooks, replace `NAME` in
    `rex do clutch_shell action=approve plugin=NAME shell=powershell`.
-2. In **Plugins: Shell Hooks > Overview and Setup**, copy the PowerShell line.
+2. After approval, select **PowerShell — add to $PROFILE** to open the setup
+   report. You can also reopen **Plugins: Shell Hooks > Overview and Setup**.
+   Copy the PowerShell line for your configured Clutch directory.
    It starts with a dot and a space. Keep both so the hook's functions stay in scope.
 3. In each host you use (PowerShell 7 or Windows PowerShell 5.1), enter `$PROFILE`
    to see the file to edit. Create it if needed and add the line once, keeping
-   any existing contents. Open a new session to load the hooks.
+   any existing contents. Put it after prompt themes and PSReadLine settings.
+   Open a new pane to load the hooks. Approval alone leaves your profile unchanged.
+
+With the default Windows root, this guarded loader works in Rex panes:
+
+```powershell
+if ($env:REX_BLOCK -and (Test-Path -LiteralPath "$env:LOCALAPPDATA\rex\clutch\shell\init.ps1")) {
+    . "$env:LOCALAPPDATA\rex\clutch\shell\init.ps1"
+}
+```
 
 PowerShell hooks must be ASCII or valid UTF-8 with a BOM, even if you use only
 PowerShell 7. Windows PowerShell 5.1 can interpret an unmarked UTF-8 character
@@ -241,4 +258,4 @@ PowerShell. These settings override revocation and refresh the PowerShell copy
 whenever loaders sync. Use `false` to disable hooks. Open a fresh session to drop
 functions already defined in the current one.
 
-[Back to the README](../README.md)
+[Example plugins](../README.md#example-plugins) · [Commands and troubleshooting](operations.md) · [Back to the README](../README.md)

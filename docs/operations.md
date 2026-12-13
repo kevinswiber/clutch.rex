@@ -1,0 +1,539 @@
+# Managing plugins with clutch.rex
+
+[Installation](../README.md#installation) · [Plugin specs](../README.md#plugin-specs) · [Options](../README.md#options) · [Windows](windows.md)
+
+| Task | Read |
+| --- | --- |
+| Look up a palette action or follow a run | [Commands](#commands) · [Floating pane](#the-floating-pane) |
+| Run a script and wait for its exit code | [From a terminal](#from-a-terminal) · [Time limits](#time-limits) |
+| Update or roll back | [Plugin updates](#keeping-plugins-up-to-date) · [Lockfile](#restoring-from-the-lockfile) · [Updating clutch.rex](#updating-clutchrex) |
+| Fix a plugin that won't load | [Build steps](#build-steps) · [Interrupted checkouts](#interrupted-checkouts) · [Invalid pins](#invalid-lockfile-entries) |
+| Review what runs on your machine | [Shell hooks](#shell-hooks) · [Security](#security) |
+| Find a checkout, log or snapshot | [Where files live](#where-files-live) · [Letter case in names](#letter-case-in-names) |
+
+## Commands
+
+| Command Palette | CLI (`rex do ...`) | Description |
+| --- | --- | --- |
+| **Plugins: Manage…** | `rex do clutch --json` | Open the menu, including **Manage a Plugin…** for a single plugin. The CLI returns status |
+| **Plugins: Status** ² | `rex do clutch_status --json` | Show each plugin's state, commit and load time, plus disabled plugins and unused directories |
+| **Plugins: Sync** ¹ | `rex do clutch_sync --json` | Install missing plugins, remove unused directories, update installed plugins, then run pending builds |
+| **Plugins: Install** ¹ | `rex do clutch_install --json` | Clone missing plugins and run their builds |
+| **Plugins: Update** ¹ | `rex do clutch_update --json` | Fetch and update non-pinned plugins, then clutch.rex itself |
+| **Plugins: Update clutch.rex** ¹ | `rex do clutch_self_update --json` | Update only clutch.rex (see [Updating clutch.rex](#updating-clutchrex)) |
+| **Plugins: Check for Updates** ¹ | `rex do clutch_check --json` | Check remotes without modifying checkouts |
+| **Plugins: Clean Unused** ¹ | `rex do clutch_clean dry_run=true --json` | Remove unused plugin directories. The CLI example previews the list without deleting anything |
+| **Plugins: Restore from Lockfile** ¹ | `rex do clutch_restore --json` | Check out exact commits from `clutch-lock.json` |
+| **Plugins: Build** ¹ | `rex do clutch_build --json` | Run pending builds. Add `force=true` to rebuild all |
+| **Plugins: Last Background Run** | `rex do clutch_job --json` | Follow a background run or read its result in [the floating pane](#the-floating-pane) |
+| **Plugins: Log** ² | `rex do clutch_log plugin=panes.rex --json` | Show recent commits for one plugin or omit `plugin` for all. Set `limit=N` for the number of commits per plugin |
+| **Plugins: Health Check** ² | `rex do clutch_health --json` | Diagnose git, specs, dirty repos, lockfile drift |
+| **Plugins: Verify Integrity** ² | `rex do clutch_verify --json` | Verify lockfile SHAs, allowed URLs, dirty trees, and signatures |
+| **Plugins: Shell Hooks** | `rex do clutch_shell --json` | [Read, approve or revoke hooks](#shell-hooks). Add `action=review plugin=NAME` to inspect one plugin's scripts |
+| **Plugins: Startup Profile** ² | `rex do clutch_profile --json` | Inspect setup and per-plugin load timings |
+| **Plugins: Reload Rex Config** | `rex do clutch_reload --json` | Run `rex config reload` |
+
+¹ **Background run.** The action returns immediately with a result such as
+`{ "started": true, "log": "..." }`. When an operation changes plugins, it
+reloads your Rex config unless you pass `reload=false`. Follow the run in the
+[floating pane](#the-floating-pane) or read
+`~/.local/state/rex/clutch/jobs/runs/<id>/output.log`. If the worker exits
+before reporting in, the result includes its exit code. A worker that hasn't
+exited or reported in after a minute is flagged in the run status.
+
+² **Report.** The palette and key bindings open the report in a pane. Other
+callers get the data directly. `clutch_clean dry_run=true` is also a report.
+
+### The floating pane
+
+Open **Plugins: Last Background Run** to return to a running job or read the
+result of the last one. The pane shows the current step, elapsed time, any
+failures, and the log path. **Closing the pane leaves the job running.**
+
+| While viewing | macOS and Linux with single-key input |
+| --- | --- |
+| Active job | `q` or Ctrl-C closes the pane |
+| Finished job or a report that fits | Any key closes the pane |
+| Long report | Arrow keys or `j`/`k` scroll one line. Space and `b` or Page Down and Page Up move a page. `g` and `G` jump to the start and end. `q` or Esc closes the pane. |
+
+On Windows, or if `stty` fails on macOS or Linux, use the
+[line-based controls](windows.md#floating-panes) and press Enter after each
+command. On Windows, **Plugins: Log** normally runs Git inside the pane to
+avoid a console window per checkout. Starting a background run can briefly
+open a window. The optional [windowless.rex](https://github.com/kevinswiber/windowless.rex)
+plugin hides the second console that can stay open until the worker finishes.
+See [detached job launchers](writing-plugins.md#detached-job-launchers) for the API.
+
+Set `ui.pane = false` to use Command Palette pickers instead. Rex also uses
+pickers when it can't open a pane or when your session belongs to a remote
+server. The plugin manager runs on the server that loaded your config.
+
+**If another operation is running**, the palette shows the job holding the
+[operation lock](#one-operation-at-a-time) when it can identify it. Otherwise
+it gives the lock path. Wait for that operation to finish, then run yours
+again. A check started directly with `rex do bin/clutch.lua cmd=check` can run
+alongside an update because it only fetches into temporary Git refs.
+
+### Diagnosing a plugin
+
+- **Plugins: Status** puts missing, failed and held-back plugins first. Each row
+  shows the checkout, state, and load time when available. After fixing an
+  incomplete checkout or build you may only need to reload the config.
+- **Plugins: Manage… → Manage a Plugin… → Details** shows one plugin's actual and
+  locked commits, paths, dependencies, build result and any Lua traceback.
+- **Plugins: Shell Hooks → Overview and Setup** lists pending approvals first
+  and gives the startup line for each shell. **Review Hooks** shows a hook's
+  path, digest and first 400 lines. It spells out invisible characters such as
+  `\x1b`, `\x0d`, `\u{202e}` and `\u{200b}`. Read any remaining lines in the
+  file before [approving a hook](#shell-hooks).
+
+### From a terminal
+
+Use `rex do clutch_install --json` to start a background install. To wait for
+completion, pass a command to `bin/clutch.lua` instead. The examples below
+use the [default paths](#where-files-live) for macOS and Linux.
+
+```sh
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=install
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=update plugin=session-names.rex
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=check json=true
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=self-update
+```
+
+Each slow step starts with a `> ` line unless you pass `json=true`. The script
+prints a summary and exits with status 1 for a failed operation or 2 for a
+usage error. To watch an existing job or ask the running server for a report,
+use `watch` or `report`. They exit with status 1 for a failed job or a report
+that found problems.
+
+```sh
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=watch          # the latest run
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=watch job=ID   # one run, by the id in its log's path
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=report report=health   # or status, verify, profile, log, clean, shell
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=report report=status plugin=NAME   # one plugin in detail
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=report report=shell plugin=NAME    # one plugin's shell hooks, to read
+```
+
+| Argument | What it does |
+| --- | --- |
+| `cmd=` | Choose `sync`, `install`, `update`, `self-update`, `clean`, `restore`, `build`, `check`, `status`, `verify`, or `health`. Use `watch` or `report` for the [pane viewers](#the-floating-pane) |
+| `plugin=NAME` | Select one plugin or a comma-separated list for install, update, sync, restore, check, verify, or build. A named build runs even if current. **Clean and the cleanup step of Sync always cover the whole plugin root** |
+| `force=true` | With `update`, `restore`, or `sync`, [discard tracked edits](#forced-updates-and-restores). With `build`, rebuild even if the last build succeeded |
+| `dry_run=true` | With `clean`, list what would be removed |
+| `json=true` | Print the result as JSON |
+| `reload=false` | Don't reload the Rex config after a change |
+| `config=PATH` | Read specs from this Rex config file. Defaults to `REX_CONFIG` or `init.lua` in [Rex's config directory](#where-files-live) |
+
+### Config reloads
+
+The script runs your config up to `require("clutch").setup()` to read the same
+specs and options as Rex, then stops before loading plugins. If the operation
+changes anything a config load uses, the script asks its server to reload.
+This includes a new or changed checkout, a pending build, an incomplete update
+or a new strict lockfile pin. Even a failed step can change files. A run with
+nothing to do skips the reload.
+
+The summary's `changes` field records affected plugins. Look for “touched”,
+“changed”, “held back” or “pinned” in the output. If the operation raises an
+error, `Git.partially_changed(err)` exposes these changes. A reload with error
+diagnostics fails the run and leaves the previous config active. Look in
+**Plugins: Last Background Run** for the error.
+
+If keys are stale, use `require` to load files from your config. Rex uses its
+module searcher to detect changes. clutch.rex includes plugin specs, loaded
+files and registered bindings in that check. Changes to files loaded only
+with `dofile` can leave the app using its old keys until you reload from the app.
+
+In Rex for Mac and Windows, palette actions manage the app's own server even
+when the focused session is remote. In that case, and for jobs started at
+config load, background commands use `REX_SERVER` or the CLI default. If you
+run a server with a custom `--listen`, set `REX_SERVER` in its environment.
+
+## Time limits
+
+| Where the Lua runs | Time limit | What happens at the limit |
+| --- | --- | --- |
+| Config load at startup, reload, or `rex config check` | 5 seconds total | The load fails with “context deadline exceeded”. On reload, Rex keeps the previous config. |
+| Command Palette action or `rex do <action>` | 30 seconds, independent of `rex --timeout` | Rex stops the action and the commands it started. |
+| `rex do <file>.lua` | No script deadline | Individual Git and build commands still have a timeout. |
+
+The config never waits for a clone, fetch, or build. Actions start that work
+in a detached `bin/clutch.lua` script and return immediately. The script
+writes a log and requests a reload when needed. The [floating pane](#the-floating-pane)
+reads the log in a separate process. Status, Health Check, Verify Integrity,
+Log, and Startup Profile return reports directly to CLI callers.
+
+## Keeping plugins up to date
+
+**Plugins: Check for Updates** previews changes without touching the checkout.
+It fetches from the spec URL into `refs/clutch/check/<run>/*`. Each check uses
+its own namespace and removes it afterwards. A killed check can leave refs
+behind. Other checks leave those alone because the original run could still be
+active. Checks preserve `origin`, its remote-tracking branches, tags and, on Git
+2.29 or later, `FETCH_HEAD`. A missing remote branch is an error.
+
+**Plugins: Update** fetches new commits for unpinned plugins, then updates
+clutch.rex itself and rewrites the lockfile. If a spec's URL changed, Update
+first points `origin` at the new URL. It checks out the exact commit it resolved
+even if a later fetch moves the remote branch. If a stopped run left branch
+tracking unset, a later update can repair it. An otherwise up-to-date branch
+keeps tracking you set yourself.
+
+If a build fails after the checkout moved, the result shows both the update
+and the failure. The script exits with status 1 and reloads the config so
+the plugin stays [held back](#build-steps) until its build succeeds.
+
+### Restoring from the lockfile
+
+Commit `clutch-lock.json` with your config. **Plugins: Restore from Lockfile**
+installs missing plugins and checks out the locked commits, verifying signatures
+first where required. Restore uses the pinned commit even if
+`security.lockfile_install = false` or the spec URL has changed. If the clone
+lacks that commit, Restore fails for that plugin.
+
+An unreadable commit in a configured checkout leaves the existing pin in place.
+This lets you retry after a failed clone without losing the version you wanted.
+
+A symlink in the plugin root counts as a local plugin. clutch.rex loads it but
+leaves its target out of updates, restores, checks, cleanup, the lockfile and
+build tracking. If the target is missing, fix or remove the broken symlink
+yourself. Install won't overwrite it.
+
+### Invalid lockfile entries
+
+Each entry must be an object with a full 40-character commit SHA. If present,
+`branch` and `url` must be strings. A null entry, short SHA, missing commit
+or null branch or URL fails that plugin before install or restore changes the
+checkout. The same rules apply to clutch.rex itself.
+
+Routine operations preserve the bad entry. Update and Sync report the failure
+and skip that plugin's checkout and build. To recover, restore a good lockfile,
+correct or remove the entry by hand, or explicitly update the affected plugin
+to record a new commit. Use **Update NAME** in its picker, `cmd=update plugin=NAME`,
+`cmd=sync plugin=NAME`, or `clutch.update({ plugins = { "NAME" } })`. For
+clutch.rex use **Plugins: Update clutch.rex** or `cmd=self-update`. With
+`pin = true`, even a named update skips the plugin. Fix its entry by hand or
+unpin it first.
+
+### Forced updates and restores
+
+**Save local work before using `force=true`.** For update, restore and sync,
+this discards edits to tracked files, even at the target commit. It does
+not apply to clutch.rex's own checkout.
+
+- Untracked and ignored files, including staged additions and `git add -N`
+  entries, are protected. Staged additions become untracked. Git checks for
+  conflicts against both commits using `core.ignorecase`. A conflict stops
+  the change before tracked edits are discarded.
+- Resolve conflicts from a merge, rebase or `git stash pop` first. A locked or
+  unreadable index also stops the operation. A checkout with a `gitdir:` file
+  in place of the `.git` directory supports ordinary updates only.
+- The plugin repository keeps the discarded edits at `refs/clutch/discarded`.
+  Run these commands **inside that plugin's checkout** to inspect the working
+  tree, staged version and prior saves respectively.
+
+```sh
+git show refs/clutch/discarded
+git show refs/clutch/discarded^2
+git reflog refs/clutch/discarded
+```
+
+### Interrupted checkouts
+
+An interrupted change can appear as both updated or restored and failed.
+“Files partly changed” means the plugin stays unloaded and the run requests a
+config reload. If the operation lost its lock or couldn't save its results,
+the error also lists plugins already installed, updated, restored, removed or
+built, including changes from earlier Sync steps.
+
+- **Missing submodules.** Retry Update or Restore to set them up. The build
+  waits for this to finish.
+- **Ordinary checkout.** Fix the reported cause, then retry normally. If the
+  files or index no longer match the target, save your work before using
+  [a forced retry](#forced-updates-and-restores).
+- **Forced checkout.** A plain retry leaves the plugin alone. After saving your
+  work, retry with `force=true`, even if upstream has moved on. Recovery reclaims
+  only files the stopped run could have created where no untracked file existed
+  before, and only if their bytes still match Git's committed copy.
+- **File in the way.** Move the named file outside the checkout before retrying.
+  This can happen with a partial write, an edit, line ending conversion,
+  `ident`, a smudge filter, `working-tree-encoding`, or an old startup file that
+  became untracked or ignored when the target changed.
+
+clutch.rex keeps the plugin on hold while `.git/clutch-discard-record` or the
+submodule marker exists, even if unreadable. It also holds the plugin if it
+can't search `.git` or read `.git/HEAD`. Already loaded modules keep working.
+The loader checks again before reading a new module or `plugin/*.lua` file.
+
+### Updating clutch.rex
+
+Update, Check for Updates, Restore from Lockfile, Verify Integrity, Status,
+and the lockfile all include clutch.rex. Use **Plugins: Update clutch.rex**
+(`cmd=self-update`) to update just the manager. Install and Clean leave it alone.
+
+clutch.rex updates itself last. It can replace its own checkout only if it's
+a Git checkout directly inside the plugin root and has no uncommitted changes
+or untracked files. Even `force=true` respects these checks. If you see “not in
+the plugin root” for a checkout you chose with `REX_CLUTCH_PATH`, update that
+checkout yourself with Git.
+
+**Keep development branches and stashes elsewhere.** The replacement preserves
+the remote and branch tracking settings but leaves local branches and stashes
+behind. clutch.rex prepares the new version in a hidden `.staging-*` directory
+and checks any required signature. If preparation fails, the current checkout
+stays in place.
+
+To swap versions, clutch.rex moves the old directory to `.old-clutch.rex-*`,
+moves the new one into place, then removes the old one. If the run stops between
+the moves, the next Install or Update tries to put the old checkout back.
+
+If the new version fails to load, Rex keeps the previous config active.
+Use **Plugins: Restore from Lockfile** with a known good lockfile. If the
+manager can't run, check out the known good commit manually with
+`git -C ~/.local/share/rex/clutch/clutch.rex checkout <commit>` on macOS or
+Linux, then reload your config.
+
+To keep the current version, add this spec.
+
+```lua
+return {
+  -- Stay at the commit you have now.
+  { "kevinswiber/clutch.rex", pin = true },
+}
+```
+
+A spec for clutch.rex accepts `branch`, `tag`, `commit`, `version`, `pin`,
+`verify_signature`, and `url` (to update from a fork). Other fields produce
+a warning and are ignored. By default, clutch.rex follows the default branch
+of [its repository](https://github.com/kevinswiber/clutch.rex).
+`security.verify_signature` applies to the manager. `defaults.version` does not.
+
+## Build steps
+
+A managed plugin's `build` runs after install and whenever Update or Restore
+moves it to a different commit. A failed build, a different commit (even after
+a manual `git pull`), or a change to the build command makes the plugin need
+another build. If you edit the body of a Lua build function, request a rebuild
+yourself. clutch.rex can only tell that the setting is still a function.
+
+While the plugin needs a build, clutch.rex skips its modules, `init`, `setup()`,
+actions, keys, settings and modes. The Rex log warns once per plugin at config
+load. Status, Health Check, Verify Integrity and Check for Updates show the
+reason and the last error. Missing submodules and [interrupted checkouts](#interrupted-checkouts)
+can also hold back a plugin that has no build step.
+
+### Retrying a build
+
+Run **Plugins: Build** to retry pending builds, or run the script in a terminal.
+
+```sh
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=build
+```
+
+Add `plugin=NAME` to rebuild one plugin, even if it is current. Add
+`force=true` without a name to rebuild all plugins with a build step.
+**Plugins: Sync** finishes pending builds after installing, cleaning and
+updating. With `install.missing = true`, config load can start a background
+build once all plugins are installed.
+
+Build local plugins (`dir`, `dev`, or a symlink in the plugin root) yourself.
+clutch.rex skips build tracking for them. The manager itself has no build step.
+
+### Build records
+
+The local file `~/.local/state/rex/clutch/builds.json` stores each build's
+commit, spec, time, result and any error. Keep this file on the machine where
+you built the plugins. Share `clutch-lock.json` across machines.
+
+- **No record.** Existing installs from before build tracking count as built at
+  their current commit. Install, Update, Restore, Clean, Sync or Build records
+  that commit on the next run.
+- **Interrupted build.** Before publishing a fresh install or starting a build,
+  clutch.rex records the plugin as pending. Failure to save this record stops
+  the operation. If the final result can't be saved, the build counts as failed
+  and the plugin stays on hold.
+- **Unreadable file.** Plugins that require a recorded build stay on hold.
+  Restore read access or a valid backup. Moving the file aside resets **all**
+  build history. If you must do this, run `cmd=build force=true` before reloading
+  or existing installations will count as built.
+
+## Shell hooks
+
+A plugin can ship startup scripts for zsh, bash, fish and PowerShell.
+By default you approve individual versions of those scripts. clutch.rex
+leaves your shell's startup files alone.
+
+1. Choose **Plugins: Shell Hooks**, select a plugin, then open **Review Hooks**.
+   Check the file paths, contents and SHA-256 digests. If a file exceeds 400
+   lines, open it to read the remaining lines.
+2. If you trust the scripts, choose **Approve All Hooks** for that plugin.
+   To approve just one shell, use a command such as
+   `rex do clutch_shell action=approve plugin=NAME shell=powershell`.
+3. Select your shell in the approval result, or reopen **Plugins: Shell Hooks →
+   Overview and Setup**. Copy the line for your shell into its startup file
+   once. Use the line shown there so it includes your configured root and the
+   correct quoting. Open a new shell to try it. **Approved** means the loader
+   has a pinned copy. Clutch cannot tell whether your current shell loaded it.
+
+| Shell | Startup file |
+| --- | --- |
+| zsh | `~/.zshrc` |
+| bash | `~/.bashrc` |
+| fish | `~/.config/fish/config.fish` |
+| PowerShell 7 or Windows PowerShell 5.1 | `$PROFILE` for each host. Keep the leading dot and space in the [PowerShell setup line](windows.md#powershell-hooks). |
+
+After an install or update, **Plugins: Last Background Run** and the terminal
+summary list hooks awaiting approval. Use `shell = false` to disable all of a
+plugin's hooks, or `shell = { powershell = false }` for one shell.
+
+### What approval covers
+
+Review Hooks saves a record per plugin under `shell-reviewed/` in the state
+directory. It computes the digest from the same bytes it displays. Approval
+fails if a hook has changed, a new one appeared, a file couldn't be read or
+hashed, or the saved record is unreadable. A review that found no hooks still
+counts. If you skip review entirely, approval covers the current files.
+
+If the review reports that the record couldn't be written, **review again
+before approving**. Approval is blocked in that config until a review succeeds.
+After a reload the last saved record applies. If there was never a saved
+record, approval can cover the current files without a prior review.
+
+The default approval stores SHA-256 digests in `shell-trust.json`. Loaders
+source verified copies from `shell/hooks/<sha256>.<extension>` under the plugin
+root. A changed hook stays out until you approve it again. If a hook cannot be
+read or copied, or a loader cannot be written, the operation reports failure
+and the previous loaders stay in place. Approval, revocation and loader
+generation use the same [operation lock](#one-operation-at-a-time) as updates.
+
+### Trusting future changes
+
+Set `shell = true` to trust all of a plugin's current and future hooks, or
+`shell = { powershell = true }` for its PowerShell hooks alone. These settings
+take precedence over saved approvals and revocations. Enabled zsh, bash and
+fish hooks run directly from the checkout. PowerShell refreshes its checked
+copy whenever loaders sync. Remove the setting to return to pinning.
+
+PowerShell scripts must be ASCII or valid UTF-8 with a byte order mark (BOM).
+Windows PowerShell 5.1 can interpret unmarked non-ASCII text as different
+commands. **Review Hooks** reports an encoding problem and approval refuses the
+script on every system. A leading UTF-8 BOM and CRLF line endings appear as
+format notes. A lone carriage return still appears as `\x0d` with a warning.
+
+## Security
+
+A plugin's Lua code runs with access to Rex. Only install plugins you trust.
+The sandbox below applies specifically to plugin metadata.
+
+### Plugin metadata and names
+
+clutch.rex evaluates `clutch.lua` in an empty sandbox without globals or
+bytecode. The allowed fields are `name`, `main`, `dependencies`, `opts` and
+`shell`. Metadata cannot supply builds, lifecycle callbacks, settings, keys
+or actions. These restrictions apply at every depth of the dependency tree.
+Your spec wins for the same plugin. A plugin can't configure clutch.rex itself.
+
+Plugin names must be single directory names containing only letters, digits,
+`.`, `_` and `-`. Names starting with `.`, ending in `.cloning`, or matching
+reserved names are rejected. A user spec for `clutch.rex` configures
+[self-updates](#updating-clutchrex). See [letter case in names](#letter-case-in-names).
+
+Shell hook paths may not contain control characters. The loader percent-encodes
+labels in its comments. See [what approval covers](#what-approval-covers).
+
+### Git and staged installs
+
+For plugin operations, clutch.rex disables Git hooks, filesystem monitoring and
+the `ext` protocol. It uses `NUL` for the hooks path on Windows because Git for
+Windows can treat `/dev/null` as a real directory on the current drive.
+`http://` and `git://` URLs are rejected by default.
+
+clutch.rex sets `core.autocrlf=false` to keep hook digests consistent across
+machines. A plugin's own `.gitattributes` still applies. A checkout previously
+converted to CRLF can show local changes. Read the
+[forced update precautions](#forced-updates-and-restores) before rewriting it.
+
+Installs clone into a hidden `.staging-*` directory under the plugin root,
+check out the selected revision and verify any required signature before
+moving the checkout into place. An existing directory, file or symlink blocks
+the move, even if the directory is empty. On macOS and Linux the move first
+claims a directory with an exclusive `mkdir`. On Ubuntu 25.10 and later,
+clutch.rex uses GNU's `gnumkdir` or Perl for this step. On Windows the move
+fails if the destination already exists. Install and Update sweep staging
+directories left by interrupted runs.
+
+### One operation at a time
+
+Install, Update, Clean, Restore, Sync and Build use an OS lock on
+`<root>/.oplock`. The helper uses `flock`, `lockf` or Perl on macOS and Linux,
+and `cmd.exe` on Windows. A second caller gets “another clutch.rex operation
+is running”. If the helper dies, the operation stops before its next change
+with “clutch.rex lost the operation lock”. The OS releases the lock when the
+holder exits. **Leave the lock file in place.**
+
+### Lockfile integrity
+
+By default, Install uses the full commit SHA recorded in `clutch-lock.json`
+(`security.lockfile_install = true`). If the URL in the spec changes, Install
+ignores the old pin and Verify Integrity reports the mismatch. [Restore from
+Lockfile](#restoring-from-the-lockfile) still requests the locked commit.
+Set `security.verify_signature = true` globally or `verify_signature = true`
+on one plugin to require signed commits or tags.
+
+With `security.strict_lockfile = true`, a remote plugin must match its locked
+commit at startup, during `clutch.load` and on a lazy `require()`. Modified
+tracked files, unreadable working trees, and untracked or ignored Lua files
+anywhere in the checkout prevent loading.
+
+On the first read of each module or `plugin/*.lua` file, HEAD must still be the
+verified commit. After config load, the loader also checks that the file is
+a regular file in the locked commit and runs the exact bytes it checked.
+Staged edits, tracked symlinks and converted line endings fail this check. It
+costs one Git process per file plus one per plugin.
+
+## Where files live
+
+The table uses the default macOS and Linux paths. `XDG_CONFIG_HOME`,
+`XDG_DATA_HOME` and `XDG_STATE_HOME` move the corresponding directories.
+`REX_CONFIG` selects a config file and its parent becomes the config directory.
+See [Windows paths](windows.md#files-and-builds) for the Windows defaults.
+
+| Path | Contents |
+| --- | --- |
+| `~/.config/rex/init.lua` | Rex config and the clutch.rex bootstrap |
+| `~/.config/rex/plugins/` | Plugin specs imported with `{ import = "plugins" }` |
+| `~/.local/share/rex/clutch/clutch.rex/` | clutch.rex itself (set `REX_CLUTCH_PATH` to use another checkout) |
+| `~/.local/share/rex/clutch/<name>/` | Installed plugins |
+| `~/.local/share/rex/clutch/shell/` | Generated shell hook loaders, and snapshots of approved hooks under `hooks/` |
+| `~/.config/rex/clutch-lock.json` | Lockfile |
+| `~/.local/state/rex/clutch/` | Shell hook approvals and other state |
+| `~/.local/state/rex/clutch/shell-reviewed/` | SHA-256 digests of the last review, used to check that the hooks you approve match what you read |
+| `~/.local/state/rex/clutch/builds.json` | Which commit each plugin's `build` last ran for, and whether it worked |
+| `~/.local/state/rex/clutch/config-load/` | A digest of loaded plugins and registrations, used by Rex to refresh key bindings. Safe to delete |
+| `~/.local/state/rex/clutch/jobs/` | `last.json` names the latest run. Files in `locks/` identify background runs holding the operation lock |
+| `~/.local/state/rex/clutch/jobs/runs/` | Status, log and process ID for each active run and the latest 20 finished runs |
+
+## Letter case in names
+
+Plugin names are case-insensitive on every system. `shell` and `clutch.rex`
+are reserved in any case. If two specs use names that differ only in case,
+clutch.rex reports an error, ignores the second declaration, and preserves
+its directory and lockfile entry. Give one plugin a different `name`.
+
+**Before renaming a plugin**, move any work you want to keep out of its
+checkout. A new name normally means a fresh clone without the previous
+lockfile pin. The next Clean can remove the old directory.
+
+If you change only the case, the result depends on the filesystem.
+
+- **Case-sensitive** filesystems treat this as a regular rename.
+- **Case-insensitive** filesystems, the usual macOS and Windows defaults, keep
+  the same directory and commit. Run **Plugins: Install** to write the new
+  spelling to the lockfile. With `security.strict_lockfile`, the plugin stays
+  unloaded until that entry exists. Builds and shell approvals also use the
+  exact spelling, so expect a new build and fresh approval requests.
+
+Clean keeps a differently capitalized directory if there's no exact match
+for the configured name. It could be the active checkout.
+
+[Back to the README](../README.md)
