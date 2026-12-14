@@ -552,6 +552,24 @@ function M.read_log(path, max)
   return content
 end
 
+--- The primary listener from this process's server.status, when available.
+---@return string?
+function M.listener(st)
+  if type(st) == "table" and type(st.listeners) == "table" then
+    local first
+    for _, l in ipairs(st.listeners) do
+      if type(l) == "table" and type(l.endpoint) == "string" and l.endpoint ~= "" then
+        if l.primary then
+          return l.endpoint
+        end
+        first = first or l.endpoint
+      end
+    end
+    return first
+  end
+  return nil
+end
+
 --- The address of the Rex server running this Lua, so the background run talks to it and not
 --- to some other server.
 ---
@@ -568,25 +586,19 @@ end
 --- An action must therefore pass its context: without it a session on another server can't be
 --- told from one here. See docs/decisions.md (3).
 ---@param at_load? boolean
----@param ctx? RexContext the context of the action that starts the run
+---@param ctx? ClutchContext the context of the action that starts the run
 ---@return string?
 local function server_address(at_load, ctx)
   local elsewhere = type(ctx) == "table" and ctx.server ~= nil
+  -- A forwarded action already checked its identity and listener on this server.
+  if not at_load and ctx and not elsewhere and ctx.listener then
+    return ctx.listener
+  end
   if not at_load and not elsewhere and type(rex) == "table" and type(rex.call) == "function" then
     local ok, st = pcall(rex.call, "server.status")
-    if ok and type(st) == "table" and type(st.listeners) == "table" then
-      local first
-      for _, l in ipairs(st.listeners) do
-        if type(l) == "table" and type(l.endpoint) == "string" then
-          if l.primary then
-            return l.endpoint
-          end
-          first = first or l.endpoint
-        end
-      end
-      if first then
-        return first
-      end
+    local listener = ok and M.listener(st)
+    if listener then
+      return listener
     end
   end
   local env = os.getenv("REX_SERVER")
@@ -613,14 +625,19 @@ end
 ---@param cmd string
 ---@param args? table<string, any>
 ---@param server? string
+---@param session? string viewer session on the selected host
 ---@return string[]
-function M.script_argv(cli, cmd, args, server)
+function M.script_argv(cli, cmd, args, server, session)
   local argv = { cli, "--autostart=false" }
   if server then
     argv[#argv + 1] = "--server"
     argv[#argv + 1] = server
   end
   argv[#argv + 1] = "do"
+  if session then
+    argv[#argv + 1] = "-s"
+    argv[#argv + 1] = session
+  end
   argv[#argv + 1] = M.script_path()
   argv[#argv + 1] = "cmd=" .. cmd
   if Config.config_file then
@@ -643,7 +660,7 @@ end
 --- this server. An action passes its context, as it does to `M.start` (see `server_address`).
 ---@param cmd string
 ---@param args table the script's arguments
----@param ctx? RexContext the context of the action that opens the viewer
+---@param ctx? ClutchContext the context of the action that opens the viewer
 ---@return string[]? argv
 ---@return string? err
 function M.viewer_argv(cmd, args, ctx)
@@ -651,13 +668,17 @@ function M.viewer_argv(cmd, args, ctx)
   if not cli then
     return nil, "Could not locate the `rex` CLI"
   end
-  return M.script_argv(cli, cmd, args, server_address(false, ctx)), nil
+  -- A remote terminal can set REX_BLOCK without REX_SESSION. Give the viewer
+  -- its session so Pane can refocus the new block after the picker closes.
+  -- ctx.block_id is the original pane, never the viewer.
+  local session = ctx and ctx.viewer_host and ctx.session_id
+  return M.script_argv(cli, cmd, args, server_address(false, ctx), session), nil
 end
 
 --- The command that follows run `id` (`clutch.watch`).
 ---@param id string
 ---@param args? table more script arguments
----@param ctx? RexContext the context of the action that opens the viewer
+---@param ctx? ClutchContext the context of the action that opens the viewer
 ---@return string[]? argv
 ---@return string? err
 function M.watch_argv(id, args, ctx)
@@ -675,7 +696,7 @@ end
 --- `opts.at_load` (see `server_address`).
 ---@param cmd string
 ---@param args? table<string, any> script arguments (plugin, force, dry_run, reload, ...)
----@param opts? {at_load?: boolean, ctx?: RexContext}
+---@param opts? {at_load?: boolean, ctx?: ClutchContext}
 ---@return {started: boolean, cmd: string, id?: string, log?: string, error?: string, busy?: string, blocker?: string} `blocker`: with `busy`, the id of the background run that holds the lock, when the lock names one (`M.lock_holder`)
 function M.start(cmd, args, opts)
   opts = opts or {}

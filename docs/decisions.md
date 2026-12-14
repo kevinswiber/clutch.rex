@@ -153,7 +153,11 @@ the CLI's default server. Every action and picker that starts a run passes its c
 `tests/job_server_spec.lua` checks each of them: a caller in an action that passes none still
 blocks, or picks up the other machine's address, when its session is on another server.
 
-*Remaining limitation:* a job started while the session is on another server reaches the wrong
+Revisited 2026-12-14 in decision 37. Choosing the session host starts the job
+inside that host's own action, where `server.status` identifies its local listener.
+Choosing the desktop keeps the fallback above.
+
+*Remaining limitation:* a desktop job started while the session is on another server reaches the wrong
 server, or none (it then shows as failed in Last Background Run), when the server running the
 action was started on a custom `--listen` without `REX_SERVER` pointing at it. The servers Rex
 starts itself aren't affected (above).
@@ -2244,18 +2248,16 @@ close than the run view, and nothing to build on when a view needs to act on a r
   in the app (checked there on 2026-12-11, and on a scratch server by handing focus back right
   after the pane opened). If an app closes its prompt later than half a second after the pane
   starts, the pane stays unfocused until it is clicked.
-- No pane for a session on another Rex server (the action's `ctx.server` is set; see decision
-  3). Lua runs on the machine of the server that loaded the config, but its session calls go to
-  the server that owns the session, so `rex.session.new_layer` would open the pane on the other
-  machine, where the viewer's command, the run's files, and this server's actions are not (and
-  the call waits on the client to relay it). Every function that opens the pane takes the
-  action's context and answers with the pickers then. Not reproduced with a second server: this
-  follows from the Rex docs ("Where Lua Runs") and decision 3's measurements.
-- Every report is a picker when the pane is off (Status is then the list of plugins, Details a
-  list of facts, the shell overview the three loader lines, and Review Hooks a list of hook
-  files without their text: with `ui.pane = false`, or from a session on another Rex server,
-  `cmd=report report=shell plugin=NAME` in a terminal is the way to read a hook). Reading a hook
-  and approving it are two trips through the palette.
+- A desktop action with `ctx.server` set cannot open its own viewer in that session.
+  The command and files belong to the desktop, while `rex.session.new_layer` runs on the
+  session host. Choosing the desktop therefore keeps the picker fallback. As of
+  2026-12-14, choosing the session host lets its own action open the viewer there
+  (decision 37).
+- When a report falls back to a picker, Status lists plugins, Details lists facts,
+  the shell overview lists loader lines, and Review Hooks lists files without their
+  text. To read a hook in full, run `cmd=report report=shell plugin=NAME` with the
+  Clutch script in a terminal on the chosen host. Reviewing and approving a hook
+  take separate trips through the palette.
 - A report is made inside an action, so it has the action's 30 seconds, as it had in the
   picker; the pane shows no progress meanwhile, only what it is waiting for.
 - A report needs clutch.rex's actions (`actions.enabled`); with them off there is no palette
@@ -3012,3 +3014,46 @@ run. Retrying could start a second operation. Automatic installation keeps the
 built-in path because it precedes plugin startup.
 
 **Revisit if** Rex supports windowless detached commands directly.
+
+## 37. Choose the plugin installation when the focused session is remote
+
+**Decision** (2026-12-14)
+
+In Rex for Mac and Windows the desktop loads the palette action even when a
+remote pane has focus. Both machines can have their own plugin configurations.
+Focus tells us where the session lives. It cannot tell us which plugins the
+user wants to change. Ask once at the start of a palette or key action.
+Local panes and API calls keep their existing behavior.
+
+The desktop keeps the pickers. It asks the session host's `clutch` action for
+a count and the server and client identities over the app's existing
+`rex.server(ctx.server).call("client.action", …)` connection. Count configured
+plugins in memory so opening the picker needs no Git commands. A versioned
+reply distinguishes a compatible Clutch from an older action returning status.
+The choice lives only in this invocation's context.
+
+Each remote request carries the original session and block. Rex supplies the
+calling connection's client ID there. The receiving action checks that ID and
+its own server instance before doing any work. It accepts named Clutch
+operations and builds commands from its own config. It never takes a listener,
+viewer command or checkout path from the desktop. Only the result comes back
+to the picker. A lost reply can mean the operation already started, so never
+retry it automatically or run it on another host.
+
+The desktop choice preserves `ctx.server` and the restrictions in decision 3.
+The remote choice runs jobs, hook review and approval, reloads and viewers in
+the session host's Clutch installation. Its own `ui.pane` controls its viewer.
+Keeping prompts on the desktop also lets each remote action finish without
+waiting for the user to answer a menu.
+
+On Ubuntu the viewer process had `REX_BLOCK` but no `REX_SESSION`. When the Mac
+picker closed, focus returned to the pane underneath and the viewer's
+`session.focus_block` failed with `session_id is required`. Pass the session
+explicitly with `rex do -s` on both remote viewers. The new terminal supplies
+its own block ID. In Rex for Mac the Ubuntu Log pane then kept keyboard focus
+and closed with `q`.
+
+**Trade-offs.** Opening the picker costs one remote request. The remote option
+needs support on both hosts. An unavailable viewer falls back to a picker on
+the same target, with the existing limits on reading long reports and hook
+text. Revisit if Rex supplies a native host choice for configuration actions.

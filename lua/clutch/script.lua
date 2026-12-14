@@ -679,6 +679,7 @@ local function watch(args, opts)
   return Watch.main({
     id = args.job,
     pane = args.pane == true,
+    host = args.host,
     keys = args.keys == true,
     -- Only a command's name is taken from the command line: the viewer prints its title.
     blocked = Job.COMMANDS[args.blocked] and args.blocked or nil,
@@ -696,6 +697,7 @@ local function report(args, opts)
     plugin = args.plugin,
     limit = args.limit,
     pane = args.pane == true,
+    host = args.host,
     keys = args.keys == true,
   }, opts.report)
 end

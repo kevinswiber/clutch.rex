@@ -1,4 +1,5 @@
 local Config = require("clutch.core.config")
+local Host = require("clutch.host")
 local Job = require("clutch.manage.job")
 local Manage = require("clutch.manage")
 local UI = require("clutch.ui")
@@ -16,13 +17,36 @@ function M.register()
 
   local category = Config.options.actions.category or "Plugins"
 
-  rex.action({
+  -- Select once, before even the first picker or background start. API calls
+  -- (including a viewer asking for data) always stay where they were invoked.
+  local function register(spec)
+    local run = spec.run
+    spec.run = function(ctx, args)
+      if ctx and ctx.server ~= nil and (ctx.origin == "palette" or ctx.origin == "key") then
+        if not UI.is_interactive(ctx) then
+          error("Cannot choose a plugin host here. Run the command with rex do on the intended host.", 0)
+        end
+        ctx = UI.choose_host(ctx, spec.title)
+        if not ctx then
+          return
+        end
+      end
+      return run(ctx, args)
+    end
+    rex.action(spec)
+  end
+
+  register({
     name = "clutch",
     title = "Plugins: Manage…",
     description = "Open the interactive plugin manager menu.",
     category = category,
     keywords = "plugins clutch install update sync clean",
-    run = function(ctx)
+    args = Host.args,
+    run = function(ctx, args)
+      if args and args.host_op then
+        return Host.serve(ctx, args)
+      end
       if UI.is_interactive(ctx) then
         UI.show_home(ctx)
         return
@@ -31,7 +55,7 @@ function M.register()
     end,
   })
 
-  rex.action({
+  register({
     name = "clutch_status",
     title = "Plugins: Status",
     description = "List every plugin: loaded, lazy, missing, or broken, and what it is checked out at.",
@@ -55,7 +79,7 @@ function M.register()
   -- Long operations run as a background `bin/clutch.lua` script: an action has 30 seconds, and
   -- Rex stops whatever it started when it returns. They return { started = true, log = ... }.
   local function long_action(spec)
-    rex.action({
+    register({
       name = spec.name,
       title = spec.title,
       description = spec.description,
@@ -71,7 +95,7 @@ function M.register()
           end
           return spec.sync_run(args)
         end
-        local res = Job.start(spec.cmd, spec.script_args(args), { ctx = ctx })
+        local res = Host.start(ctx, spec.cmd, spec.script_args(args))
         if UI.is_interactive(ctx) then
           UI.show_started(spec.title, res, ctx)
         end
@@ -178,7 +202,7 @@ function M.register()
     script_args = plugin_args,
   })
 
-  rex.action({
+  register({
     name = "clutch_job",
     title = "Plugins: Last Background Run",
     description = "Show the result and log of the last background Plugins operation.",
@@ -195,7 +219,7 @@ function M.register()
     end,
   })
 
-  rex.action({
+  register({
     name = "clutch_log",
     title = "Plugins: Log",
     description = "Show recent git commits for installed plugins.",
@@ -213,7 +237,7 @@ function M.register()
     end,
   })
 
-  rex.action({
+  register({
     name = "clutch_shell",
     title = "Plugins: Shell Hooks",
     description = "Read, approve, or revoke the shell hooks plugins ship (zsh, bash, fish, PowerShell).",
@@ -222,27 +246,21 @@ function M.register()
     args = { action = "string?", plugin = "string?", shell = "string?" },
     run = function(ctx, args)
       local act = args and args.action or nil
-      if act == "approve" then
-        local ok, err = Manage.shell_approve(args.plugin, args.shell)
-        if not ok then
-          error(err or "Failed to approve shell hooks", 0)
+      if act == "approve" or act == "revoke" then
+        local res = Host.call(ctx, act, { plugin = args.plugin, shell = args.shell })
+        if not res.ok then
+          error(res.error or ("Failed to " .. act .. " shell hooks"), 0)
         end
-        return Manage.shell_status({ plugins = args.plugin })
-      elseif act == "revoke" then
-        local ok, err = Manage.shell_revoke(args.plugin, args.shell)
-        if not ok then
-          error(err or "Failed to revoke shell hooks", 0)
-        end
-        return Manage.shell_status({ plugins = args.plugin })
+        return Host.call(ctx, "shell", { plugin = args.plugin })
       elseif act == "sync" then
-        return Manage.shell_sync()
+        return Host.call(ctx, "shell_sync")
       elseif act == "review" then
         -- One plugin's hooks with their text: what the report viewer shows (`report=shell
         -- plugin=NAME`), so they can be read before they are approved.
         if type(args.plugin) ~= "string" or args.plugin == "" then
           error("action=review needs plugin=NAME", 0)
         end
-        return Manage.shell_review(args.plugin)
+        return Host.call(ctx, "review", { plugin = args.plugin })
       end
       if UI.is_interactive(ctx) then
         UI.show_shell(ctx)
@@ -252,7 +270,7 @@ function M.register()
     end,
   })
 
-  rex.action({
+  register({
     name = "clutch_verify",
     title = "Plugins: Verify Integrity",
     description = "Verify installed plugins match exact clutch-lock.json SHAs, allowed URLs, and signatures.",
@@ -269,7 +287,7 @@ function M.register()
     end,
   })
 
-  rex.action({
+  register({
     name = "clutch_health",
     title = "Plugins: Health Check",
     description = "Diagnose git, plugin specs, missing repos, dirty trees, and lockfile drift.",
@@ -284,7 +302,7 @@ function M.register()
     end,
   })
 
-  rex.action({
+  register({
     name = "clutch_profile",
     title = "Plugins: Startup Profile",
     description = "Inspect clutch.setup() and per-plugin load timings.",
@@ -299,15 +317,15 @@ function M.register()
     end,
   })
 
-  rex.action({
+  register({
     name = "clutch_reload",
     title = "Plugins: Reload Rex Config",
-    description = "Ask the local Rex server to reload init.lua.",
+    description = "Ask the selected Rex server to reload init.lua.",
     category = category,
     keywords = "plugins clutch reload config",
     run = function(ctx)
       if UI.is_interactive(ctx) then
-        return UI.reload()
+        return UI.reload(ctx)
       end
       return Manage.reload_config()
     end,

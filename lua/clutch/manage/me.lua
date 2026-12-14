@@ -26,6 +26,7 @@ M.NAME = "clutch.rex"
 M.MODULES = {
   "clutch",
   "clutch.actions",
+  "clutch.host",
   "clutch.pane",
   "clutch.report",
   "clutch.script",

@@ -127,7 +127,12 @@ Commit `clutch-lock.json` alongside your Rex config. On another machine, use
 ## Commands
 
 Open **Plugins: Manage…** in the Command Palette to manage everything or pick a
-single plugin. You can also run actions from a terminal.
+single plugin. With a remote pane focused, the palette and key bindings
+[ask which host to manage](docs/operations.md#choosing-a-host). For example,
+choose **This Mac** to sync the Mac's plugins or **ubuntu** to sync Ubuntu's.
+Install a version of Clutch with the host picker on both machines to use the
+remote option. A local pane skips this step. Terminal commands use the Rex
+server you connect to.
 
 | Command Palette | Terminal | What it does |
 | --- | --- | --- |

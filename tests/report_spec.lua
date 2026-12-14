@@ -1552,6 +1552,9 @@ local function with_rex(new_layer, fn)
   }
   rex.ui = {
     pick = function(p)
+      if p.items[1] and p.items[1].id == "local" then
+        return "local"
+      end
       picks[#picks + 1] = p
       return nil, "cancelled"
     end,
@@ -1734,11 +1737,12 @@ T.test("ui: without a pane the reports are pickers", function()
   end)
 end)
 
-T.test("ui: a session on another Rex server gets pickers, never a pane", function()
+T.test("ui: choosing the desktop from a remote pane keeps its reports in labeled pickers", function()
   -- There the pane would open on the other server's machine, where neither the viewer's
   -- command nor this server's actions are; and asking for it would wait on the client.
   setup("ui_remote")
   local remote = { origin = "palette", server = "windows" }
+  local prefix = require("clutch.core.platform").windows and "This PC · " or "This Mac · "
   local asked = 0
   with_rex(function()
     error("a pane was asked for", 0)
@@ -1760,21 +1764,21 @@ T.test("ui: a session on another Rex server gets pickers, never a pane", functio
       assert_eq(asked, 0, "and no server was asked for its address")
 
       UI.report("health", nil, remote)
-      assert_eq(picks[1].title, "Plugins: Health")
+      assert_eq(picks[1].title, prefix .. "Plugins: Health")
       UI.report("log", { plugin = "nope" }, remote)
-      assert_eq(picks[2].title, "Log: nope")
+      assert_eq(picks[2].title, prefix .. "Log: nope")
       UI.show_started("Plugins: Sync", { started = true, id = "1-1-1", log = "/x/output.log" }, remote)
       assert_eq(picks[3].items[1].title, "Started in the background")
       UI.show_job(remote)
-      assert_eq(picks[4].title, "Plugins: Last Background Run")
+      assert_eq(picks[4].title, prefix .. "Plugins: Last Background Run")
       UI.report("status", nil, remote)
-      assert_true(picks[5].title:find("^Plugins %("), picks[5].title)
+      assert_true(picks[5].title:find("^" .. prefix .. "Plugins %("), picks[5].title)
       UI.report("status", { plugin = "clutch.rex" }, remote)
-      assert_eq(picks[6].title, "Plugin: clutch.rex")
+      assert_eq(picks[6].title, prefix .. "Plugin: clutch.rex")
       UI.report("shell", nil, remote)
-      assert_eq(picks[7].title, "Shell Hook Loader Snippets")
+      assert_eq(picks[7].title, prefix .. "Shell Hook Loader Snippets")
       UI.report("shell", { plugin = "nope" }, remote)
-      assert_eq(picks[8].title, "Shell Hooks: nope")
+      assert_eq(picks[8].title, prefix .. "Shell Hooks: nope")
 
       -- The viewer's command is given this server's address the way a background run is: asked
       -- of the server for a session here, never for a session elsewhere.
@@ -2084,7 +2088,7 @@ T.test("actions: from the palette a report opens the pane; asked by anything els
       assert_eq(picks[8].title, "Plugins: Shell Hooks")
       actions.clutch_shell.run(remote, {})
       assert_eq(#picks, 9)
-      assert_eq(picks[9].title, "Plugins: Shell Hooks")
+      assert_true(picks[9].title:find(" · Plugins: Shell Hooks$"))
     end)
     Manage.shell_status = shell_status
     assert_true(chose, why_not)

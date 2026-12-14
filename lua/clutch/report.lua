@@ -847,7 +847,7 @@ end
 ---@return fun(args: table): string
 local function titled(name)
   return function(args)
-    return "Plugins: " .. name .. (args.plugin and (" · " .. tostring(args.plugin)) or "")
+    return Pane.host_title("Plugins: " .. name .. (args.plugin and (" · " .. tostring(args.plugin)) or ""), args.host)
   end
 end
 
@@ -987,7 +987,7 @@ end
 
 --- Show a report. Returns 0, 1 when the report found something wrong or couldn't be made, or 2
 --- for a report that doesn't exist.
----@param o {report?: any, plugin?: any, limit?: any, pane?: boolean, keys?: boolean, checkouts?: any}
+---@param o {host?: string, report?: any, plugin?: any, limit?: any, pane?: boolean, keys?: boolean, checkouts?: any}
 ---@param env? ClutchReportEnv
 ---@return integer
 function M.main(o, env)
@@ -1008,6 +1008,7 @@ function M.main(o, env)
   local args = {
     plugin = (type(o.plugin) == "string" and o.plugin ~= "") and o.plugin or nil,
     limit = tonumber(o.limit),
+    host = o.host,
   }
   local refocus = Pane.focuser(pane, e.focus)
 

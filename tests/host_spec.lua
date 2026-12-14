@@ -1,0 +1,452 @@
+-- Drive the desktop's real actions through both sides of the host picker. A
+-- standalone run also exercises the RPC and both viewers on a scratch server.
+local script_path = debug.getinfo(1, "S").source:gsub("^@", "")
+local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."
+package.path = root_dir
+  .. "/lua/?.lua;"
+  .. root_dir
+  .. "/lua/?/init.lua;"
+  .. root_dir
+  .. "/tests/?.lua;"
+  .. package.path
+
+local clutch = require("clutch")
+local Fs = require("clutch.core.fs")
+local Job = require("clutch.manage.job")
+local Manage = require("clutch.manage")
+local Platform = require("clutch.core.platform")
+local Process = require("clutch.core.process")
+local Util = require("clutch.core.util")
+local Server = require("helpers.server")
+local T = require("helpers.build").new("host")
+local eq, check = T.assert_eq, T.assert_true
+
+local here = Platform.windows and "This PC" or "This Mac"
+local desktop =
+  { origin = "palette", server = "ubuntu", client_id = "mac", session_id = "session:1", block_id = "block:2" }
+local listener = "unix:///session-host.sock"
+
+-- The same app has different client IDs on the two servers. Only the host that
+-- received client.action may supply an address, start a viewer or change plugins.
+local function fixture(fn)
+  local saved, undo = rex, {}
+  local f = {
+    menus = {},
+    calls = {},
+    jobs = {},
+    panes = {},
+    choices = {},
+    instance = "server-1",
+    client = "there",
+    actions = {},
+  }
+  local remote = false
+  local function replace(t, k, v)
+    local old = t[k]
+    undo[#undo + 1] = function()
+      t[k] = old
+    end
+    t[k] = v
+  end
+  local function relay(method, request)
+    eq(method, "client.action")
+    eq(request.action, "clutch")
+    eq(request.session_id, desktop.session_id)
+    eq(request.block_id, desktop.block_id)
+    check(not request.origin and not request.server and not request.servers and not request.client_id)
+    local args = request.args
+    f.calls[#f.calls + 1] = args
+    if f.fail then
+      return f.fail(args)
+    end
+    remote = true
+    local ok, result = pcall(f.actions.clutch.run, {
+      origin = "api",
+      session_id = request.session_id,
+      block_id = request.block_id,
+      client_id = f.client,
+    }, args)
+    remote = false
+    if not ok then
+      return nil, result
+    end
+    return { result = result, client_actions = { { action = "never replay" } } }
+  end
+  local fake = {
+    exec = saved and saved.exec,
+    action = function(spec)
+      f.actions[spec.name] = spec
+    end,
+    server = function(label)
+      eq(label, "ubuntu")
+      return { call = relay }
+    end,
+    call = function(method)
+      check(remote or f.local_pane, "desktop tried to use the session's listener")
+      eq(method, "server.status")
+      return { instance_id = f.instance, listeners = { { primary = true, endpoint = listener } } }
+    end,
+    layout = {
+      block = function(b)
+        return b
+      end,
+    },
+    session = {
+      new_layer = function(layer)
+        check(remote or f.local_pane, "the desktop tried to open a local command on Ubuntu")
+        f.panes[#f.panes + 1] = table.concat(layer.layout.options.command, " ")
+        if not f.no_pane then
+          return {}
+        end
+      end,
+    },
+    ui = {
+      pick = function(menu)
+        check(not remote, "the desktop must own pickers")
+        f.menus[#f.menus + 1] = menu
+        local choice = table.remove(f.choices, 1)
+        if type(choice) == "function" then
+          choice = choice(menu)
+        end
+        if choice then
+          return choice
+        end
+        return nil, "cancelled"
+      end,
+    },
+  }
+  function f.run(name, choices, args, ctx)
+    f.choices = choices
+    return f.actions[name].run(ctx or desktop, args)
+  end
+  function f.on_host()
+    check(remote, "operation used the desktop")
+  end
+  f.replace = replace
+  function f.respond(response)
+    f.fail = response
+  end
+  -- The fake implements only what the actions below use.
+  ---@diagnostic disable-next-line: assign-type-mismatch
+  _G.rex = fake
+  replace(Process, "find_rex_cli", function()
+    return "/bin/rex"
+  end)
+  replace(Job, "start", function(cmd, args, opts)
+    f.jobs[#f.jobs + 1] = { cmd = cmd, args = args, ctx = opts.ctx, remote = remote }
+    return { started = true, cmd = cmd, id = "1-2-3" }
+  end)
+  local ok, err = pcall(function()
+    clutch.setup({}, T.options(T.tmp, { actions = { enabled = true } }))
+    fn(f)
+  end)
+  _G.rex = saved
+  for i = #undo, 1, -1 do
+    undo[i]()
+  end
+  if not ok then
+    error(err, 0)
+  end
+end
+
+T.test("each interactive command offers both hosts once and Escape cancels before it runs", function()
+  fixture(function(f)
+    for name, spec in pairs(f.actions) do
+      local before = #f.calls
+      f.run(name, {})
+      eq(#f.calls, before + 1)
+      eq(f.calls[#f.calls].host_op, "probe")
+      local menu = f.menus[#f.menus]
+      eq(menu.title, spec.title)
+      eq(menu.items[1].title, here)
+      eq(menu.items[1].subtitle, "1 plugin · Local configuration")
+      eq(menu.items[2].title, "ubuntu")
+      eq(menu.items[2].subtitle, "1 plugin · Remote configuration")
+    end
+    eq(#f.jobs, 0)
+    eq(#f.panes, 0)
+    local n = #f.menus
+    f.run("clutch_sync", {}, nil, { origin = "api", server = "ubuntu" })
+    f.local_pane = true
+    f.run("clutch_log", {}, nil, { origin = "palette" })
+    eq(#f.panes, 1)
+    check(not f.panes[1]:find("host="))
+    eq(#f.menus, n)
+    eq(#f.jobs, 1)
+    check(not f.jobs[1].remote)
+  end)
+end)
+
+T.test("a remote key action starts once, forwards options and follows the right run", function()
+  fixture(function(f)
+    local key = Util.deepcopy(desktop)
+    key.origin = "key"
+    f.run("clutch_sync", { "remote" }, { plugin = "one", reload = false, force = true }, key)
+    eq(#f.jobs, 1)
+    local j = f.jobs[1]
+    check(j.remote)
+    eq(j.cmd, "sync")
+    eq(j.args.plugin, "one")
+    eq(j.args.reload, false)
+    eq(j.args.force, true)
+    eq(j.ctx.server, nil)
+    eq(j.ctx.listener, listener)
+    eq(#f.menus, 1)
+    check(f.panes[1]:find("--server " .. listener, 1, true))
+    check(f.panes[1]:find("do -s session:1 ", 1, true))
+    check(not f.panes[1]:find("block:2", 1, true))
+    check(f.panes[1]:find("host=ubuntu job=1-2-3", 1, true))
+    f.run("clutch_sync", { "local" }, nil, key)
+    check(not f.jobs[2].remote and f.jobs[2].ctx == key)
+    eq(#f.panes, 1)
+    eq(f.menus[3].title, here .. " · Plugins: Sync")
+  end)
+end)
+
+T.test("nested management, dry runs, picker fallback and reload use only the selected installation", function()
+  fixture(function(f)
+    f.replace(Manage, "status", function()
+      f.on_host()
+      return { plugins = { { name = "there", installed = true } }, root = "/remote", to_clean = {} }
+    end)
+    f.replace(Job, "last", function()
+      f.on_host()
+    end)
+    f.run("clutch", { "remote", "plugin", "plugin:there", "update" })
+    eq(f.jobs[1].args.plugin, "there")
+    check(f.jobs[1].remote)
+    for i = 2, 4 do
+      check(f.menus[i].title:find("Remote · ubuntu", 1, true))
+    end
+    f.run("clutch_clean", { "remote" }, { dry_run = true })
+    eq(#f.jobs, 1)
+    check(f.panes[2]:find("report=clean", 1, true))
+    check(f.panes[2]:find("do -s session:1 ", 1, true))
+    f.no_pane = true
+    f.replace(Manage, "log", function(opts)
+      f.on_host()
+      eq(opts.limit, 4)
+      eq(opts.plugins, "there")
+      return { there = { { short = "abc", subject = "remote commit", author = "A", date = "now" } } }
+    end)
+    f.run("clutch_log", { "remote" }, { plugin = "there", limit = 4 })
+    eq(f.menus[#f.menus].title, "Remote · ubuntu · Log: there")
+    eq(f.menus[#f.menus].items[1].title, "abc  remote commit")
+    f.replace(Manage, "reload_config", function(opts)
+      f.on_host()
+      eq(opts.server, listener)
+      return { reloaded = false, error = "reload failed" }
+    end)
+    f.run("clutch", { "remote", "reload" })
+    eq(f.menus[#f.menus].items[1].subtitle, "reload failed")
+  end)
+end)
+
+T.test("shell overview, review, approval and revocation stay with the plugin", function()
+  fixture(function(f)
+    local changed = {}
+    f.replace(Manage, "shell_status", function()
+      f.on_host()
+      return {
+        plugins = { { name = "one", shells = { fish = { { state = "pending" } } } } },
+        snippets = { fish = "source /remote/init.fish" },
+        loader_dir = "/remote",
+      }
+    end)
+    for _, action in ipairs({ "approve", "revoke" }) do
+      f.replace(Manage, "shell_" .. action, function(name)
+        f.on_host()
+        eq(name, "one")
+        changed[#changed + 1] = action
+        return true
+      end)
+    end
+    f.run("clutch_shell", { "remote", "plugin:one", "review" })
+    check(f.panes[1]:find("plugin=one report=shell", 1, true))
+    f.run("clutch_shell", { "remote", "plugin:one", "approve", "overview" })
+    check(f.panes[2]:find("report=shell", 1, true))
+    f.run("clutch_shell", { "remote", "plugin:one", "revoke" })
+    eq(table.concat(changed, ","), "approve,revoke")
+    eq(f.menus[#f.menus].title, "Remote · ubuntu · Shell Hooks: one")
+  end)
+end)
+
+T.test("missing support, stale connections and lost replies never retry or switch hosts", function()
+  fixture(function(f)
+    f.respond(function()
+      return { result = { plugins = {} } }
+    end)
+    check(not pcall(f.run, "clutch_sync", { "remote" }))
+    check(f.menus[1].items[2].subtitle:find("unavailable"))
+    f.respond(function()
+      error("offline")
+    end)
+    check(not pcall(f.run, "clutch_sync", { "remote" }))
+    f.respond(nil)
+    for _, field in ipairs({ "client", "instance" }) do
+      local ok, err = pcall(f.run, "clutch_sync", {
+        function()
+          f[field] = f[field] .. "-changed"
+          return "remote"
+        end,
+      })
+      check(not ok and tostring(err):find("connection changed"), err)
+    end
+    local n = #f.calls
+    local ok, err = pcall(f.run, "clutch_sync", {
+      function()
+        f.respond(function()
+          return nil, "lost reply"
+        end)
+        return "remote"
+      end,
+    })
+    check(not ok and tostring(err):find("lost reply"))
+    eq(#f.calls, n + 2)
+    eq(#f.jobs, 0)
+    f.run("clutch_sync", { "local" })
+    eq(#f.jobs, 1)
+    check(not f.jobs[1].remote)
+  end)
+end)
+
+T.test("a busy host shows its lock holder, and Last Background Run uses its own record", function()
+  fixture(function(f)
+    f.replace(Job, "start", function()
+      f.on_host()
+      return { started = false, busy = "locked", blocker = "1-2-3", cmd = "update" }
+    end)
+    f.replace(Job, "last", function()
+      f.on_host()
+      return { id = "4-5-6" }
+    end)
+    f.run("clutch_update", { "remote" })
+    f.run("clutch_job", { "remote" })
+    check(f.panes[1]:find("blocked=update host=ubuntu job=1-2-3", 1, true))
+    check(f.panes[2]:find("host=ubuntu job=4-5-6", 1, true))
+  end)
+end)
+
+T.test("reload checks and schedules against the selected listener on Unix and Windows", function()
+  fixture(function(f)
+    local checked, scheduled = 0, 0
+    f.replace(Process, "_backend", {
+      exec = function(_, opts)
+        eq(opts.env.REX_SERVER, listener)
+        checked = checked + 1
+        return { ok = true }
+      end,
+      start = function(_, opts)
+        eq(opts.env.REX_SERVER, listener)
+        scheduled = scheduled + 1
+        return {}
+      end,
+    })
+    for _, windows in ipairs({ false, true }) do
+      f.replace(Platform, "windows", windows)
+      check(f.run("clutch_reload", { "remote" }).scheduled)
+    end
+    eq(checked, 2)
+    eq(scheduled, 2)
+  end)
+end)
+
+T.test("without a picker a remote key cannot implicitly start a local Sync", function()
+  fixture(function(f)
+    f.replace(rex, "ui", nil)
+    local ok, err = pcall(f.run, "clutch_sync", {}, nil, { origin = "key", server = "ubuntu" })
+    check(not ok and tostring(err):find("choose a plugin host"), err)
+    eq(#f.jobs, 0)
+  end)
+end)
+
+local bin, why = Server.find_rex()
+if not bin then
+  io.stderr:write("  SKIP  scratch server: " .. why .. "\n")
+else
+  T.test("the session server runs Sync and opens both labeled viewers on its own listener", function()
+    local base = Util.join(T.tmp, "srv")
+    local config = Util.join(base, "xdg", "config", "rex", "init.lua")
+    local root = require("helpers.host").root(root_dir)
+    local path = ("package.path=%q..package.path\n"):format(root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;")
+    Fs.write_file(config, path .. [[
+      require("clutch").setup({{name="remote-only",virtual=true,lazy=true}},{install={missing=false}})
+    ]])
+    -- A rex do client substitutes its own connection for the desktop's relay.
+    -- Only the picker's answers are scripted. Rex serializes and runs each
+    -- client.action, launches the real worker and creates both terminal layers.
+    local script = Util.join(base, "client.lua")
+    Fs.write_file(script, path .. [[
+      local actions, picks = {}, {}
+      local ctx = {origin="palette",server="ubuntu",session_id=rex.args.sid,block_id=rex.args.bid}
+      rex.server = function(name)
+        assert(name=="ubuntu")
+        return {call=rex.call}
+      end
+      rex.action = function(spec) actions[spec.name]=spec end
+      rex.ui = {pick=function(menu)
+        local choice=assert(table.remove(picks,1),menu.title)
+        if choice=="remote" then
+          assert(menu.items[2].subtitle:match("^2 plugins"),menu.items[2].subtitle)
+        else
+          assert(menu.title:find("Remote · ubuntu",1,true),menu.title)
+        end
+        return choice
+      end}
+      require("clutch.core.config").options.actions={enabled=true}
+      require("clutch.actions").register()
+      picks={"remote","plugin","plugin:remote-only","details"}
+      actions.clutch.run(ctx)
+      assert(#picks==0)
+      picks={"remote"}
+      local job=actions.clutch_sync.run(ctx,{reload=false})
+      assert(job.started,job.error)
+      assert(#picks==0)
+      return {job=job.id}
+    ]])
+    Server.with({ rex = bin, base = base, config = config }, function(server)
+      local function run(argv)
+        local res, err = server.exec(argv, 15)
+        assert(res, err)
+        check(res.ok, res.stdout .. res.stderr)
+        return res.stdout
+      end
+      local session = Util.json_decode(run({ "new", "fixture", "--shell=none", "--json", "--", "/bin/sleep", "60" }))
+      local sid, bid = session.session_id, session.initial_windows[1].block_ids[1]
+      local started =
+        Util.json_decode(run({ "do", "-s", sid, "-b", bid, script, "sid=" .. sid, "bid=" .. bid, "--json" }))
+      local job
+      for _ = 1, 60 do
+        job = Util.json_decode(run({ "do", "clutch_job", "--json" }))
+        if job.state == "finished" then
+          break
+        end
+        Process.exec({ "sleep", "0.05" }, { timeout = 5 })
+      end
+      eq(job.id, started.job)
+      check(job.ok, job.output)
+      local blocks = Util.json_decode(run({ "block", "ls", "-s", sid, "--json" }))
+      eq(#blocks.blocks, 3)
+      local screens = {}
+      for _, b in ipairs(blocks.blocks) do
+        if b.block_id ~= bid then
+          local screen
+          for _ = 1, 40 do
+            screen = run({ "capture", "-s", sid, "-b", b.block_id, "--trim" })
+            if screen:find("Press any key", 1, true) then
+              break
+            end
+            Process.exec({ "sleep", "0.05" }, { timeout = 5 })
+          end
+          screens[#screens + 1] = screen
+        end
+      end
+      local text = table.concat(screens, "\n")
+      check(text:find("Remote · ubuntu · Plugins: Status · remote-only", 1, true), text)
+      check(text:find("virtual: it has no directory", 1, true), text)
+      check(text:find("Remote · ubuntu · Plugins: Sync", 1, true), text)
+    end)
+  end)
+end
+
+T.finish()

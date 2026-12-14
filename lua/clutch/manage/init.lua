@@ -2047,7 +2047,7 @@ end
 --- Trigger `rex config reload` on the local Rex server.
 --- Runs detached after a brief delay by default so the calling Rex action exits
 --- cleanly before the server cancels in-flight Lua actions during reload.
----@param opts? {delay?: number, sync?: boolean, check?: boolean}
+---@param opts? {delay?: number, sync?: boolean, check?: boolean, server?: string}
 ---@return {reloaded: boolean, scheduled?: boolean, output?: string, error?: string}
 function M.reload_config(opts)
   opts = opts or {}
@@ -2056,8 +2056,9 @@ function M.reload_config(opts)
     return { reloaded = false, error = "Could not locate the `rex` CLI executable" }
   end
 
+  local env = opts.server and { REX_SERVER = opts.server } or nil
   if opts.check ~= false then
-    local chk, cerr = Process.exec({ cli, "--autostart=false", "config", "check" }, { timeout = 15 })
+    local chk, cerr = Process.exec({ cli, "--autostart=false", "config", "check" }, { timeout = 15, env = env })
     if not chk or not chk.ok then
       return {
         reloaded = false,
@@ -2067,7 +2068,7 @@ function M.reload_config(opts)
   end
 
   if opts.sync then
-    local res, err = Process.exec({ cli, "--autostart=false", "config", "reload" }, { timeout = 15 })
+    local res, err = Process.exec({ cli, "--autostart=false", "config", "reload" }, { timeout = 15, env = env })
     if not res or not res.ok then
       return {
         reloaded = false,
@@ -2084,12 +2085,13 @@ function M.reload_config(opts)
   local handle, err
   if Platform.windows then
     -- Whole seconds there: `ping` is the clock (`Win.later`).
-    local argv, env = Win.later({ cli, "--autostart=false", "config", "reload" }, math.max(1, math.ceil(delay)))
+    local argv, values = Win.later({ cli, "--autostart=false", "config", "reload" }, math.max(1, math.ceil(delay)))
     if argv then
-      ---@cast env table<string, string>
-      handle, err = Process.start(argv, { detach = true, stdout = false, stderr = false, env = env })
+      ---@cast values table<string, string>
+      values.REX_SERVER = opts.server
+      handle, err = Process.start(argv, { detach = true, stdout = false, stderr = false, env = values })
     else
-      err = tostring(env)
+      err = tostring(values)
     end
   else
     handle, err = Process.start({
@@ -2099,7 +2101,7 @@ function M.reload_config(opts)
       "sh",
       tostring(delay),
       cli,
-    }, { detach = true, stdout = false, stderr = false })
+    }, { detach = true, stdout = false, stderr = false, env = env })
   end
   if not handle then
     return { reloaded = false, error = err or "Failed to schedule rex config reload" }

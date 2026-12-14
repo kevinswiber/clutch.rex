@@ -44,6 +44,32 @@ exited or reported in after a minute is flagged in the run status.
 ² **Report.** The palette and key bindings open the report in a pane. Other
 callers get the data directly. `clutch_clean dry_run=true` is also a report.
 
+### Choosing a host
+
+When a pane on **ubuntu** has focus in Rex for Mac, **Plugins: Sync** offers
+two choices. The counts include clutch.rex itself.
+
+| Choice | What Sync changes | Where you see the result |
+| --- | --- | --- |
+| **This Mac** (**This PC** on Windows) | The desktop's plugin directory, lockfile and config | A picker on the desktop |
+| **ubuntu** | Ubuntu's plugin directory, lockfile and config | A floating pane in the Ubuntu session, or a picker if the pane is unavailable |
+
+The palette and key bindings ask once per command. **Plugins: Manage…** keeps
+your choice through its menus, including individual plugin operations and shell
+hook approvals. The host appears in picker and pane titles. Press Esc at the
+host picker to cancel. Open **Plugins: Last Background Run** and choose the
+same host to check on a previous Sync.
+
+For the remote option, install a version of clutch.rex with host selection on
+both machines and enable its actions on both. If the remote host is unavailable,
+you can still choose the desktop. If a connection drops after you choose the
+remote host, check its last run before trying again. Clutch never retries a
+remote operation on the desktop.
+
+Local panes skip the host picker. So do CLI and API calls. For example,
+`rex do clutch_sync` uses the server your terminal connects to, and
+`rex -S ubuntu do clutch_sync` explicitly selects Ubuntu.
+
 ### The floating pane
 
 Open **Plugins: Last Background Run** to return to a running job or read the
@@ -64,9 +90,9 @@ open a window. The optional [windowless.rex](https://github.com/kevinswiber/wind
 plugin hides the second console that can stay open until the worker finishes.
 See [detached job launchers](writing-plugins.md#detached-job-launchers) for the API.
 
-Set `ui.pane = false` to use Command Palette pickers instead. Rex also uses
-pickers when it can't open a pane or when your session belongs to a remote
-server. The plugin manager runs on the server that loaded your config.
+Set `ui.pane = false` on the selected host to use Command Palette pickers
+instead. Clutch also uses pickers when it can't open a pane or when you
+choose the desktop while working in a remote session.
 
 **If another operation is running**, the palette shows the job holding the
 [operation lock](#one-operation-at-a-time) when it can identify it. Otherwise
@@ -144,10 +170,11 @@ module searcher to detect changes. clutch.rex includes plugin specs, loaded
 files and registered bindings in that check. Changes to files loaded only
 with `dofile` can leave the app using its old keys until you reload from the app.
 
-In Rex for Mac and Windows, palette actions manage the app's own server even
-when the focused session is remote. In that case, and for jobs started at
-config load, background commands use `REX_SERVER` or the CLI default. If you
-run a server with a custom `--listen`, set `REX_SERVER` in its environment.
+When you choose the desktop from a remote pane, background commands use
+`REX_SERVER` or the CLI default, as they do for jobs started at config load.
+If you run a server with a custom `--listen`, set `REX_SERVER` in its
+environment. When you choose the session host, its Clutch installation uses
+that server's own listener for jobs, viewers and config reloads.
 
 ## Time limits
 

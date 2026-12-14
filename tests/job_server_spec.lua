@@ -249,14 +249,14 @@ end)
 T.test("the pickers pass the context of the action that opened them", function()
   local ctx = { origin = "palette", server = "windows" }
   -- Plugins: Manage… > Sync.
-  with_actions("home", { "sync" }, function(actions, calls)
+  with_actions("home", { "local", "sync" }, function(actions, calls)
     actions.clutch.run(ctx)
     assert_eq(#calls, 1, "Sync starts a background run")
     assert_eq(calls[1].cmd, "sync")
     assert_true(calls[1].opts and calls[1].opts.ctx == ctx, "the hub passes the context")
   end)
   -- Plugins: Manage… > Manage a Plugin… > a plugin > Update.
-  with_actions("home_detail", { "plugin", first_plugin, "update" }, function(actions, calls)
+  with_actions("home_detail", { "local", "plugin", first_plugin, "update" }, function(actions, calls)
     actions.clutch.run(ctx)
     assert_eq(#calls, 1, "Update starts a background run")
     assert_eq(calls[1].cmd, "update")
@@ -265,7 +265,7 @@ T.test("the pickers pass the context of the action that opened them", function()
   end)
   -- Plugins: Status > clutch.rex > Update clutch.rex. Status is a picker here: the session is on
   -- another server, so no pane opens.
-  with_actions("status", { first_plugin, "self-update" }, function(actions, calls)
+  with_actions("status", { "local", first_plugin, "self-update" }, function(actions, calls)
     actions.clutch_status.run(ctx)
     assert_eq(#calls, 1, "Update clutch.rex starts a background run")
     assert_eq(calls[1].cmd, "self-update")

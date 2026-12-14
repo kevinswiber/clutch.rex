@@ -222,6 +222,11 @@ function M.reveal(line)
   return text, count
 end
 
+--- A viewer gets the session host's display name only, never a server address to connect to.
+function M.host_title(title, host)
+  return type(host) == "string" and ("Remote · " .. M.reveal(host) .. " · " .. title) or title
+end
+
 --- Whether `line` is laid out as a summary line: two spaces, a label of ten columns, a space.
 ---@param line string
 ---@return boolean
