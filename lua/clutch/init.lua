@@ -145,6 +145,49 @@ function M.stats()
   return Manage.profile()
 end
 
+--- Call a configuration action on the server that owns the remote session.
+--- A successful reply can omit result. Leave client_actions for the caller to inspect.
+---@param ctx RexContext
+---@param name string
+---@param args? table
+---@return RexClientActionResult? reply
+---@return string? error
+function M.remote_action(ctx, name, args)
+  if Loader.in_config_load() then
+    return nil, "cannot call a remote action during config load"
+  end
+  if type(ctx) ~= "table" or type(ctx.server) ~= "string" or ctx.server == "" then
+    return nil, "remote action requires ctx.server"
+  end
+  if ctx.block_id and not ctx.session_id then
+    return nil, "a block requires a session"
+  end
+  if type(name) ~= "string" or not name:match("^[a-z0-9_]+$") then
+    return nil, "expected a Rex configuration action name"
+  end
+  if type(rex) ~= "table" or type(rex.server) ~= "function" then
+    return nil, "rex.server is unavailable"
+  end
+
+  -- The app has its own client ID on that connection. Let Rex supply it and the API origin.
+  -- Looking up a disconnected server can raise, and a failed call can also return nil, err.
+  local ok, reply, err = pcall(function()
+    return rex.server(ctx.server).call("client.action", {
+      action = name,
+      args = args,
+      session_id = ctx.session_id,
+      block_id = ctx.block_id,
+    })
+  end)
+  if not ok then
+    return nil, tostring(reply)
+  end
+  if type(reply) ~= "table" then
+    return nil, err or "no reply from remote action"
+  end
+  return reply, nil
+end
+
 -- Expose management operations directly on `require("clutch")` (matching lazy.nvim).
 M.install = Manage.install
 M.update = Manage.update

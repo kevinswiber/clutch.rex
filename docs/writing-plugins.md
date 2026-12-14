@@ -132,6 +132,56 @@ contains exactly one top-level module, clutch.rex uses that module.
    3. Declarative `modes`, `settings`, `actions`, and `keys` are applied.
    4. `config(plugin, opts)` runs (or `require(main).setup(opts)` when `opts` is provided or `config = true`).
 
+## Call an action on a remote server
+
+Rex for Mac and Rex for Windows [run your plugin's actions on the desktop](https://www.superlogical.com/rex/docs/reference/lua#where-lua-runs)
+even when a pane on another machine has focus. If the plugin needs data
+from that machine, register a Lua action in the remote server's config.
+An action supplied by a plugin needs that plugin installed and enabled there.
+
+For example, load the [hello plugin](#try-a-local-plugin) on the remote
+server. In your desktop plugin's `setup()`, register this action. Focus a
+remote pane and choose **Ask the Remote Server** in the Command Palette.
+
+```lua
+local clutch = require("clutch")
+rex.action({
+  name = "ask_remote",
+  title = "Ask the Remote Server",
+  run = function(ctx)
+    local reply, err = clutch.remote_action(ctx, "hello", { name = "Rex" })
+    if not reply then
+      error(err, 0)
+    end
+    rex.log("info", reply.result.message)
+    return reply.result
+  end,
+})
+```
+
+The desktop server logs `Hello, Rex!` with the example's greeting.
+`clutch.remote_action(ctx, name [, args])` sends one
+[`client.action`](https://www.superlogical.com/rex/docs/reference/api#clientaction)
+request through `rex.server(ctx.server)`. Pass the action's context, a
+configuration action name such as `hello`, and optionally a table of named
+arguments. Dotted names refer to client or block operations and are rejected.
+
+- The helper forwards `session_id` and `block_id` when present. The app must
+  already be attached to the session. The remote handler sees origin `api`
+  and the app's client ID on that server. Keep prompts in the desktop action.
+- Check `reply` for success. `reply.result` can be `false` or absent. If the
+  remote action used `rex.client.queue`, inspect `reply.client_actions` as data.
+  clutch.rex never runs those requests. Let the desktop plugin decide which
+  UI action, if any, to perform.
+- On Rex for Mac build 2402, the remote handler returned data with
+  **Remote Control** on and off. A separate `client.perform` asking the
+  app to switch sessions required Remote Control. See the
+  [Mac to Linux test](decisions.md#37-remote-actions-return-the-full-rex-reply).
+- Call from an action after config load. A missing `ctx.server`, an unknown
+  action or a failed request returns `nil, err`. There is no local fallback
+  or automatic retry. After a timeout, check whether the remote work took
+  effect before asking for it again.
+
 ## Plugin metadata (`clutch.lua`)
 
 A plugin repo can include a root `clutch.lua` (or `rex-plugin.lua`) to declare its own dependencies or default spec metadata:

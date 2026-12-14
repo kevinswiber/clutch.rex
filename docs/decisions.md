@@ -3012,3 +3012,38 @@ run. Retrying could start a second operation. Automatic installation keeps the
 built-in path because it precedes plugin startup.
 
 **Revisit if** Rex supports windowless detached commands directly.
+
+## 37. Remote actions return the full Rex reply
+
+**Status** Active (2026-12-14)
+
+A desktop action can ask a plugin on the focused pane's host for data.
+In a config action, `rex.invoke` only knows actions in that config. We use
+`rex.server(ctx.server).call("client.action", ...)` and resolve the host on
+each call. Forwarding the session and block preserves the pane context.
+Rex supplies the client identity on the other connection. A local client ID
+can identify a different connection there.
+
+In a Mac to Linux test (Mac build 2402, server API 41), the Linux handler
+saw the same client ID that a forwarded `session.attach` returned. When it
+queued `session.select`, the request came back in `reply.client_actions`
+and the Mac stayed on the original session. Explicit `client.perform` on
+the verified remote connection selected the intended session.
+
+We then ran the same desktop action twice, once with Remote Control on
+and once with it off. In each run the Linux plugin returned fresh data
+through `client.action`. A separate
+[`client.perform`](https://www.superlogical.com/rex/docs/reference/api#clientperform)
+asked the Mac to switch sessions. With Remote Control off, the Mac refused
+that request and stayed on the original session. We haven't tested this
+setting on Windows.
+
+Returning only `reply.result` would lose those requests and make an absent
+result ambiguous. Replaying requests would let the remote handler choose
+desktop actions. The caller gets the full reply and decides what to use.
+It must handle a missing remote plugin and an uncertain outcome after a
+timeout. Retrying could repeat a write. Falling back to a local action
+could change the wrong machine.
+
+**Revisit if** Rex adds remote invocation to `rex.invoke` or changes how
+clients handle queued actions in a forwarded reply.

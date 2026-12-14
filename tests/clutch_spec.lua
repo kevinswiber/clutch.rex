@@ -380,6 +380,13 @@ test("handlers: lazy action triggers plugin load before running", function()
   assert_true(p._.loaded ~= nil, "invoking lazy action should load plugin")
 end)
 
+test("remote actions are unavailable while the config loads", function()
+  Loader.record_config_chunk()
+  local reply, err = clutch.remote_action({ origin = "api", server = "build" }, "probe")
+  assert_eq(reply, nil)
+  assert_eq(err, "cannot call a remote action during config load")
+end)
+
 test("pkg metadata: clutch.lua inside plugin repo merges optional base spec", function()
   local pkg_dir = Util.join(tmp_root, "pkg_plug")
   Fs.mkdir_p(Util.join(pkg_dir, "lua"))

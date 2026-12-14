@@ -302,7 +302,9 @@ separate and requires approval by default.
 Start with the [single-file example](examples/minimal-plugin/hello.lua) or the
 [structured plugin](examples/structured-plugin). The
 [plugin authoring guide](docs/writing-plugins.md) explains how clutch.rex finds
-your module, passes options, and registers actions and keys.
+your module, passes options, and registers actions and keys. When a remote
+pane has focus, a desktop plugin can use `clutch.remote_action` to
+[call an action on the session's server](docs/writing-plugins.md#call-an-action-on-a-remote-server).
 
 ## Developing clutch.rex
 
