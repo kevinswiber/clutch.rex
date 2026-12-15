@@ -92,8 +92,9 @@ the tab. Press `r` to refresh the summary (`r` then Enter on Windows). Close
 and reopen a report for fresh data. Asking again for a report or run that's
 still open brings its existing pane forward.
 
-Use Rex's Back command (⌥⌘[ on Mac) or the sidebar to return. Back follows
-pane history, so it can take more than one press. If a viewer comes forward
+Close the viewer with `q` (then Enter on Windows). From the Plugins tab,
+use Rex's Back command (⌥⌘[ on Mac) or the sidebar to return. With Remote
+Control enabled, one Back usually suffices. If a viewer comes forward
 without keyboard focus, click inside it before typing.
 
 Only the app that invoked the command switches sessions. The floating pane
@@ -130,6 +131,18 @@ failures, and the log path. **Closing the pane leaves the job running.**
 | Active job | `q` or Ctrl-C closes the pane |
 | Finished job or a report that fits | Any key closes the pane |
 | Long report | Arrow keys or `j`/`k` scroll one line. Space and `b` or Page Down and Page Up move a page. `g` and `G` jump to the start and end. `q` or Esc closes the pane. |
+
+When you press `q` or another close key, Clutch asks the app that opened
+the viewer to **Navigate Back** once before the pane closes. This applies
+in the current session too. If you visit another pane or session while the
+viewer is open, closing it can take you there. When you use the palette
+to bring an existing desktop viewer forward, Clutch skips the automatic
+Back because Rex can land directly on that viewer.
+
+The pane still closes normally if Remote Control is off, Back is unavailable,
+or the opening app no longer owns the focused viewer. In those cases you
+may need an extra Back. Closing the pane in Rex bypasses this step. Ctrl-C
+normally interrupts the viewer and skips it too. Use `q` for navigation.
 
 On Windows, or if `stty` fails on macOS or Linux, use the
 [line-based controls](windows.md#floating-panes) and press Enter after each

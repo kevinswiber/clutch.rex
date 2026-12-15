@@ -3088,8 +3088,9 @@ app ID and viewer request on stdin. Check the default server's local listener,
 the exact connected app, its platform and support for `session.select`. The
 helper opens the viewer and returns the session and window IDs. Only the
 initiating action queues `session.select` on its client. No client search by
-name, remote `client.perform` or automatic return is needed. Several clients
-can see a session's layout even though navigation is per client.
+name or remote `client.perform` is needed to open a viewer. Several clients
+can see a session's layout even though navigation is per client. For the
+separate Back request when a viewer closes, see decision 39.
 
 Record the session, window and home block IDs in `desktop/session.json`
 under the state directory. Use a separate operation lock here so a run
@@ -3110,6 +3111,44 @@ block as part of client navigation.
 
 **Trade-offs.** The desktop session stays in the sidebar with an idle Plugins
 tab. It refreshes on request and performs no polling. A raised report keeps
-its original snapshot. Rex's native Back history can include both the home
-pane and the viewer. A custom server outside the default desktop connection
-may get the picker instead.
+its original snapshot. A custom server outside the default desktop
+connection may get the picker instead.
+
+## 39. Step back before dismissing a floating viewer
+
+**2026-12-14.** Rex for Mac can keep a closed viewer in navigation history.
+From Ubuntu, opening a desktop report visits the Plugins tab and then the
+report. After closing the report, the first Back stayed on the Plugins tab.
+Asking the app to go back while the report still existed left one Back to
+reach Ubuntu. The same approach worked for a run viewer in the current tab.
+
+Pass the opening app's client ID on the viewer's server to each report
+and run viewer. On an explicit dismissal, check that the same app is
+connected, offers `client.navigate.back` and owns the focused floating
+block in the active window. Ask once through `client.perform`, scoped to
+that session and block, with a 500 ms client timeout. A lost reply can
+mean the action already ran. Never retry, guess a replacement client or
+change the viewer's exit code. EOF, startup errors and ordinary terminal
+output do not request Back. The background job is independent of the viewer.
+
+An existing desktop viewer takes a different route. Clutch raises it before
+the app switches sessions, so the app can go directly from Ubuntu to that
+viewer. With automatic Back, `q` went straight to Ubuntu and the next Back
+returned to the Plugins tab. The desktop helper now records `back = true`
+for a new viewer in `desktop/session.json` and clears it under the same
+lock before raising that viewer again. At dismissal the record must still
+match the session, window, block and layer. Missing or unreadable records
+skip the request. On Mac, both a fresh report and a raised report then
+stayed on the Plugins tab after `q` and returned to Ubuntu with one Back.
+
+**Trade-offs.** Remote Control is optional. Without it, closing works as
+before and Back can take an extra press. Ctrl-C normally interrupts the
+viewer and bypasses this step, as can closing the pane from outside the
+viewer. The server can report focus within a session even if the app is
+showing another session. Rex exposes no atomic check of the app's visible
+pane or previous destination. Visiting a pane or session at any time while
+a viewer is open can make dismissal navigate there. After a viewer has
+been raised, it keeps skipping automatic Back until it closes.
+
+**Revisit if** Rex can exclude a temporary pane from navigation history
+or discard the entry for a specific block on close.

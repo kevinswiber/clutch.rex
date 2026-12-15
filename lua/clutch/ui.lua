@@ -328,6 +328,10 @@ local function open_pane(ctx, request)
     return false, "Rex has no floating panes here"
   end
   request.pane = true
+  -- On a session host this is the app's connection to that server.
+  if ctx and (ctx.viewer_host or M.is_interactive(ctx)) then
+    request.back_client = ctx.client_id
+  end
   request.host = ctx and ctx.viewer_host
   request.defer_focus = request.host and true or nil
   local argv, aerr

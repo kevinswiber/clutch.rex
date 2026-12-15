@@ -218,6 +218,9 @@ T.test("current skips only the host choice for palette commands and keys", funct
     eq(#f.menus, 1)
     eq(f.menus[1].title, "Remote · ubuntu · Plugins (clutch)")
     eq(#f.panes, 3)
+    for _, command in ipairs(f.panes) do
+      check(command:find("back_client=" .. f.client, 1, true))
+    end
 
     local calls = #f.calls
     f.local_pane = true
@@ -370,8 +373,9 @@ T.test("cross_host picker keeps desktop reports and runs in the picker without c
     f.run("clutch_status", { press_enter })
     check(f.panes[1]:find("host=ubuntu", 1, true))
     f.local_pane = true
-    f.run("clutch_status", {}, nil, { origin = "palette" })
+    f.run("clutch_status", {}, nil, { origin = "palette", client_id = "client:local" })
     eq(#f.panes, 2)
+    check(f.panes[2]:find("back_client=client:local", 1, true))
     check(not f.panes[2]:find("host=", 1, true))
   end, { pane = { cross_host = "picker" } })
 end)

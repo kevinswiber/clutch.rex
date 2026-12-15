@@ -135,6 +135,11 @@ pane in the current session. **This Mac** opens or reuses a local **Clutch**
 session for the same viewer. If a pane can't open, the palette shows the
 result for the chosen host.
 
+Close a floating report or run with its [viewer controls](docs/operations.md#the-floating-pane).
+From the desktop Clutch session, pressing `q` and then Back (⌥⌘[ on Mac)
+normally returns you to the remote pane. With Remote Control enabled, Clutch
+can take care of the extra Back step for a new viewer. Remote Control is optional.
+
 Set `ui.host = "current"` on the desktop to skip the host question and
 always manage the focused pane's server. To keep the question and stay
 in your current session when choosing the desktop, set

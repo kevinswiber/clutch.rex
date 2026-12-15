@@ -55,7 +55,7 @@ local function desktop_listener(client_id)
   assert(listener and (listener:match("^unix://") or listener:match("^npipe://")), "Expected a desktop listener")
   local info = call("client.inspect", { client_id = client_id })
   local app = info.client
-  assert(app.client_id == client_id and app.connection_state == "connected" and app.info.kind == "app")
+  assert(app.client_id == client_id and app.connection_state ~= "lost" and app.info.kind == "app")
   assert(app.info.platform == (Platform.windows and "windows" or "macos"))
   for _, action in ipairs(info.actions or {}) do
     if action.name == "session.select" and action.kind == "client" then
@@ -150,6 +150,13 @@ local function display(req, cli, listener, path)
   Oplock.ensure()
   for _, existing in pairs(record.viewers) do
     if existing.key == key then
+      -- Raising the viewer focuses it before session.select. The app can
+      -- arrive directly from the remote pane, with no intervening home step.
+      if existing.back then
+        existing.back = nil
+        save(path, record)
+        Oplock.ensure()
+      end
       call("session.set_layer_state", { session_id = id, layer_id = existing.layer, state = "normal", focus = true })
       return { session_id = id, window_id = record.window_id }
     end
@@ -157,6 +164,8 @@ local function display(req, cli, listener, path)
   local args = {
     pane = true,
     defer_focus = true,
+    back_client = req.client,
+    desktop_record = path,
     report = v.report,
     plugin = v.plugin,
     limit = v.limit,
@@ -173,7 +182,7 @@ local function display(req, cli, listener, path)
     focus = false, -- The viewer takes focus after the app has switched tabs.
     layout = terminal(Pane.command(argv)),
   })
-  record.viewers[layer.block_ids[1]] = { key = key, layer = layer.layer_id }
+  record.viewers[layer.block_ids[1]] = { key = key, layer = layer.layer_id, back = true }
   save(path, record)
   return { session_id = id, window_id = record.window_id }
 end
