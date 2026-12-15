@@ -112,6 +112,17 @@ jobs:
           CLUTCH_BOOTSTRAP_REQUIRE_REX: ${{ steps.rex.outcome == 'success' && '1' || '0' }}
         run: '"$RUNTIME" tests/bootstrap_spec.lua'
 
+  alpine:
+    name: test (Alpine, BusyBox)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check tool discovery and exclusive mkdir on Alpine
+        run: sh tests/ci/test-alpine.sh
+
   network-smoke:
     name: network smoke (GitHub)
     runs-on: ubuntu-latest
