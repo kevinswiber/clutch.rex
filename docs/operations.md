@@ -229,10 +229,15 @@ error, `Git.partially_changed(err)` exposes these changes. A reload with error
 diagnostics fails the run and leaves the previous config active. Look in
 **Plugins: Last Background Run** for the error.
 
-If keys are stale, use `require` to load files from your config. Rex uses its
-module searcher to detect changes. clutch.rex includes plugin specs, loaded
-files and registered bindings in that check. Changes to files loaded only
-with `dofile` can leave the app using its old keys until you reload from the app.
+If `rex keymap` shows a new binding but the app still uses the old one, reload
+the config from the Rex app. Older servers track changes to `init.lua` and
+modules loaded through `require`. clutch.rex also makes plugin files and
+registrations count. For your own Lua modules, use `require` so those servers
+notice edits.
+
+Servers that hash the resulting keymap, including `1.0.2-snapshot.3291`, pick
+up binding changes on `rex config reload` even when the key comes from
+`dofile` or a data file. Appending a comment leaves the keymap hash unchanged.
 
 When you choose the desktop from a remote pane, background commands use
 `REX_SERVER` or the CLI default, as they do for jobs started at config load.
@@ -600,7 +605,7 @@ See [Windows paths](windows.md#files-and-builds) for the Windows defaults.
 | `~/.local/state/rex/clutch/` | Shell hook approvals and other state |
 | `~/.local/state/rex/clutch/shell-reviewed/` | SHA-256 digests of the last review, used to check that the hooks you approve match what you read |
 | `~/.local/state/rex/clutch/builds.json` | Which commit each plugin's `build` last ran for, and whether it worked |
-| `~/.local/state/rex/clutch/config-load/` | A digest of loaded plugins and registrations, used by Rex to refresh key bindings. Safe to delete |
+| `~/.local/state/rex/clutch/config-load/` | Digests of loaded plugins and registrations, kept so older Rex servers notice key changes. Safe to delete |
 | `~/.local/state/rex/clutch/jobs/` | `last.json` names the latest run. Files in `locks/` identify background runs holding the operation lock |
 | `~/.local/state/rex/clutch/jobs/runs/` | Status, log and process ID for each active run and the latest 20 finished runs |
 

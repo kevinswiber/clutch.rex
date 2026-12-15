@@ -191,6 +191,8 @@ return { "kevinswiber/panes.rex", opts = {} }
 An empty `opts` table calls the plugin's `setup()` with its defaults. Use
 `lazy = true` for a plugin you can load on demand. Declare its action or key in
 the spec so Rex knows the trigger before the plugin loads.
+If `rex keymap` shows the new key but the app still uses the old one, see
+[config reloads](docs/operations.md#config-reloads).
 
 To work on a plugin locally, set `dir` to its checkout or add `dev = true` to
 use the copy under `dev.path`. The [sample specs](examples/config-specs/plugins/example.lua)

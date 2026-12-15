@@ -109,10 +109,10 @@ contains exactly one top-level module, clutch.rex uses that module.
   The server's own config load has no client in scope.
 - Use `rex.exec` or `rex.exec.start` for commands. Rex disables `os.execute`
   and `io.popen`. Keep [config load times](operations.md#time-limits) short.
-- Load modules with `require`. Rex uses changes to loaded Lua files to decide
-  when to fetch new key bindings. clutch.rex includes modules, `plugin/*.lua`
-  and `clutch.lua` in that check. If only a data file or a file you read with
-  `dofile`, `loadfile` or `load` changes, reload from the Rex app to refresh keys.
+- Load modules with `require` for compatibility with older Rex servers. They
+  can miss a key change if only a data file or a file read with `dofile`,
+  `loadfile` or `load` changed. Servers that hash the resulting keymap see
+  those bindings on [config reload](operations.md#config-reloads) too.
 - Target Lua 5.1 (GopherLua). Avoid LuaJIT-only APIs like `jit` and `ffi`,
   newer syntax like `goto` and `//`, `table.unpack` without a fallback, and C
   modules. Rex leaves `package.cpath` empty.

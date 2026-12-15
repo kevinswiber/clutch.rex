@@ -1,12 +1,8 @@
--- Rex's hash of the config covers what clutch.rex loads and registers (docs/decisions.md 32).
+-- A Rex client can keep its keymap after a reload with the same hash (docs/decisions.md 32).
 --
--- A Rex client keeps its keymap after a reload when the reload's hash is the one it has, and
--- Rex's hash covers only the config file and what Rex's own module searcher read. So the hash
--- has to change whenever a file clutch.rex loaded at config load did (a plugin's modules and
--- `plugin/*.lua` files, its metadata file, the spec files), and whenever clutch.rex did
--- something else for a plugin than the load before: a plugin whose actions and keys are
--- declared in its spec gets them once it is installed, with no file of its own read. Otherwise
--- the Rex app keeps its old keys after a run installs or updates a plugin.
+-- Older servers hash the config file and the files their module searcher reads. Newer ones
+-- hash the keymap itself. On both, changing a binding must change the hash, even when the
+-- only thing that changed on disk was the presence of a plugin with keys in its spec.
 --
 -- This needs a server to ask for the hash, so it runs only under a standalone interpreter,
 -- when a `rex` binary is found, against a scratch Rex server of its own (the code under test
@@ -102,10 +98,24 @@ local function has_action(server, name)
   return actions_of(server):find(name, 1, true) ~= nil
 end
 
---- Whether the keymap a client gets from the server binds something to the action `name`.
-local function has_key_for(server, name)
+--- Read the bindings themselves. An action can appear in the action list without a key.
+local function bindings_of(server, expected_hash)
   local res = assert(server.exec({ "api", "call", "client.keymap" }, 10))
-  return res.stdout:find(name, 1, true) ~= nil
+  local keymap = Util.json_decode(res.stdout)
+  T.assert_true(res.ok and type(keymap) == "table" and type(keymap.bindings) == "table", res.stdout .. res.stderr)
+  if expected_hash then
+    T.assert_eq(keymap.config.hash, expected_hash, "client.keymap and server.status agree")
+  end
+  return keymap.bindings
+end
+
+local function binding_for(server, name)
+  for _, binding in ipairs(bindings_of(server)) do
+    if binding.action == name then
+      return binding
+    end
+  end
+  error("no binding for " .. name)
 end
 
 --- Run `bin/clutch.lua cmd=sync` against the server; returns what it printed.
@@ -152,14 +162,14 @@ else
       local after = config_of(server)
       T.assert_true(after.generation > before.generation + 1, "the run reloaded the config")
       T.assert_true(actions_of(server):find("hk_act", 1, true), "the plugin's action is there after the run's reload")
-      T.assert_true(has_key_for(server, "hk_act"), "its key is in the keymap")
+      T.assert_eq(binding_for(server, "hk_act").keys[1], "ctrl+cmd+9")
       -- The Rex app fetches its keymap again only when this differs.
       T.assert_true(after.hash ~= before.hash, "the hash changed with the plugin: " .. after.hash)
       T.assert_eq(reload(server).hash, after.hash, "and stays while nothing changes")
     end)
   end)
 
-  T.test("the hash follows each file clutch.rex loads at config load, and only those", function()
+  T.test("the hash follows key changes in each kind of file clutch.rex loads", function()
     local base = Util.join(T.tmp, "files")
     local plugin = Util.join(base, "loc")
     local files = {
@@ -175,27 +185,28 @@ else
     }
     write(
       files.spec,
-      ("return { { dir = %q, name = 'loc', opts = {} }, { './rel', name = 'rel', opts = {} } }\n"):format(plugin)
+      ("return { { dir = %q, name = 'loc', opts = { spec_key = 'ctrl+cmd+1' } }, "):format(plugin)
+        .. "{ './rel', name = 'rel', opts = {} } }\n"
     )
-    write(
-      files.relative,
-      "return { setup = function() rex.action({ name = 'rel_ready', title = 'Rel', run = function() end }) end }\n"
-    )
+    write(files.relative, "return { setup = function() rex.bind('ctrl+cmd+6', 'pane.split') end }\n")
     write(
       files.main,
       table.concat({
         "local Extra = require('loc.extra')",
         "local M = {}",
-        "function M.setup()",
-        "  rex.action({ name = Extra.name, title = 'Loc', run = function() end })",
+        "function M.setup(opts)",
+        "  rex.bind(opts.spec_key, 'pane.split')",
+        "  rex.bind('ctrl+cmd+2', 'pane.split')",
+        "  rex.bind(Extra.key, 'pane.split')",
+        "  rex.bind(opts.metadata_key, 'pane.split')",
         "end",
         "return M",
         "",
       }, "\n")
     )
-    write(files.required, "return { name = 'loc_ready' }\n")
-    write(files.sourced, "rex.action({ name = 'loc_auto', title = 'Loc auto', run = function() end })\n")
-    write(files.metadata, "return { opts = { from_metadata = true } }\n")
+    write(files.required, "return { key = 'ctrl+cmd+3' }\n")
+    write(files.sourced, "rex.bind('ctrl+cmd+4', 'pane.split')\n")
+    write(files.metadata, "return { opts = { metadata_key = 'ctrl+cmd+5' } }\n")
     write(files.unused, "return {}\n")
     write(files.readme, "# loc\n")
 
@@ -207,34 +218,49 @@ else
       cwd = base,
       env = { "REX_CLUTCH_PATH=" .. root_dir },
     }, function(server)
-      local actions = actions_of(server)
-      T.assert_true(actions:find("loc_ready", 1, true), "the plugin's module loaded: " .. actions)
-      T.assert_true(actions:find("loc_auto", 1, true), "its plugin/ file was sourced: " .. actions)
-      T.assert_true(actions:find("rel_ready", 1, true), "the plugin at ./rel loaded: " .. actions)
+      local function split_keys(expected_hash)
+        local keys = {}
+        for _, binding in ipairs(bindings_of(server, expected_hash)) do
+          if binding.action == "pane.split" then
+            keys[binding.keys[1]] = true
+          end
+        end
+        return keys
+      end
       local hash = config_of(server).hash
       T.assert_eq(reload(server).hash, hash, "a reload that changes nothing keeps the hash")
 
-      for _, case in ipairs({
-        { "spec", "a spec file", true },
-        { "main", "the plugin's main module", true },
-        { "required", "a module the plugin requires", true },
-        { "sourced", "a plugin/ file", true },
-        { "metadata", "the plugin's metadata file", true },
-        { "relative", "the module of a plugin given by a relative path", true },
-        { "unused", "a module nothing loads", false },
-        { "readme", "a file that isn't Lua", false },
-      }) do
-        local name, what, changes = case[1], case[2], case[3]
+      -- A trailing comment in init.lua tells us whether this server hashes files.
+      -- Only the comment checks depend on the answer. Key changes always count.
+      append(config, "\n-- changed\n")
+      local now = reload(server).hash
+      local hashes_files = now ~= hash
+      hash = now
+      for _, name in ipairs({ "unused", "readme" }) do
         append(files[name], "\n-- changed\n")
-        local now = reload(server).hash
-        if changes then
-          T.assert_true(now ~= hash, "a change to " .. what .. " changes the hash")
-        else
-          T.assert_eq(now, hash, "a change to " .. what .. " leaves the hash alone")
-        end
+        T.assert_eq(reload(server).hash, hash, name .. " isn't loaded")
+      end
+
+      local keys = split_keys(hash)
+      for i, name in ipairs({ "spec", "main", "required", "sourced", "metadata", "relative" }) do
+        local path = files[name]
+        append(path, "\n-- changed\n")
+        now = reload(server).hash
+        T.assert_eq(now ~= hash, hashes_files, name .. " treats a trailing comment like init.lua")
+        hash = now
+
+        local old = "ctrl+cmd+" .. i
+        local new = "ctrl+" .. i
+        T.assert_true(keys[old] and not keys[new], name .. " supplies " .. old)
+        local text = assert(Fs.read_file(path))
+        write(path, (text:gsub("ctrl%+cmd%+" .. i, new)))
+        now = reload(server).hash
+        keys = split_keys(now)
+        T.assert_true(keys[new] and not keys[old], name .. " changed " .. old .. " to " .. new)
+        T.assert_true(now ~= hash, name .. " changed the binding but kept the hash")
         hash = now
       end
-      T.assert_true(actions_of(server):find("loc_ready", 1, true), "the plugin still loads after the edits")
+      T.assert_eq(reload(server).hash, hash, "the edited keymap keeps its hash on another reload")
     end)
   end)
 
@@ -265,11 +291,14 @@ else
       config = config,
       env = { "REX_CLUTCH_PATH=" .. root_dir },
     }, function(server)
-      for _, case in ipairs({ { "dlazy", "a lazy plugin" }, { "deager", "a plugin that loads at startup" } }) do
-        local name, what = case[1], case[2]
+      for _, case in ipairs({
+        { "dlazy", "a lazy plugin", "ctrl+cmd+7" },
+        { "deager", "a plugin that loads at startup", "ctrl+cmd+6" },
+      }) do
+        local name, what, key = case[1], case[2], case[3]
         local act = name .. "_act"
         if name == "deager" then
-          declare(name, false, "ctrl+cmd+6")
+          declare(name, false, key)
         end
         local before = reload(server).hash
         T.assert_true(not has_action(server, act), what .. " isn't installed yet")
@@ -278,7 +307,7 @@ else
         local text = sync(server, config)
         T.assert_true(text:find("installed  " .. name, 1, true), text)
         T.assert_true(has_action(server, act), "the action of " .. what .. " is there after the run's reload")
-        T.assert_true(has_key_for(server, act), "and its key is in the keymap")
+        T.assert_eq(binding_for(server, act).keys[1], key, "the key of " .. what)
         local after = config_of(server).hash
         T.assert_true(after ~= before, "installing " .. what .. " changes the hash: " .. after)
         T.assert_eq(reload(server).hash, after, "and it stays while nothing changes")
@@ -336,10 +365,12 @@ else
       changed("a `cond` that turns true", function()
         write(flag, "")
       end)
-      T.assert_true(has_action(server, "lz_act") and has_key_for(server, "lz_act"), "the action and key are registered")
+      T.assert_true(has_action(server, "lz_act"), "the action is registered")
+      T.assert_eq(binding_for(server, "lz_act").args.value, "one")
       changed("a declared key whose arguments changed", function()
         write(values, "two")
       end)
+      T.assert_eq(binding_for(server, "lz_act").args.value, "two")
       changed("a plugin directory that appears", function()
         write(Util.join(eager_dir, "README.md"), "# eg\n")
       end)
@@ -403,11 +434,8 @@ else
     }, function(server)
       --- The actions bound to the key, in the keymap's order.
       local function bound()
-        local res = assert(server.exec({ "api", "call", "client.keymap" }, 10))
-        local keymap = Util.json_decode(res.stdout)
-        T.assert_true(type(keymap) == "table" and type(keymap.bindings) == "table", res.stdout .. res.stderr)
         local actions = {}
-        for _, binding in ipairs(keymap.bindings) do
+        for _, binding in ipairs(bindings_of(server)) do
           if type(binding.keys) == "table" and binding.keys[1] == "ctrl+cmd+5" then
             actions[#actions + 1] = tostring(binding.action)
           end
@@ -494,16 +522,13 @@ else
       config = config,
       env = { "REX_CLUTCH_PATH=" .. root_dir },
     }, function(server)
-      local function keymap()
-        return assert(server.exec({ "api", "call", "client.keymap" }, 10)).stdout
-      end
       local hash = config_of(server).hash
-      T.assert_true(keymap():find('"one"', 1, true), "the key's argument: " .. keymap())
+      T.assert_eq(binding_for(server, "lz_act").args.value, "one")
       T.assert_eq(reload(server).hash, hash, "the other load did the same: the hash stays")
 
       write(values, "two")
       local now = reload(server).hash
-      T.assert_true(keymap():find('"two"', 1, true), "the key has its new argument")
+      T.assert_eq(binding_for(server, "lz_act").args.value, "two")
       T.assert_true(now ~= hash, "the hash changed, though the other load gave the record of the load before")
       hash = now
       T.assert_eq(reload(server).hash, hash, "and it stays while nothing changes")
@@ -514,7 +539,7 @@ else
       write(values, "three")
       now = reload(server).hash
       T.assert_true(not Fs.fast_file_exists(tidy), "the directory was tidied during the load")
-      T.assert_true(keymap():find('"three"', 1, true), "the key has its new argument")
+      T.assert_eq(binding_for(server, "lz_act").args.value, "three")
       T.assert_true(now ~= hash, "the hash changed, though this load's record was removed once before Rex read it")
       T.assert_eq(reload(server).hash, now, "and it stays while nothing changes")
     end)

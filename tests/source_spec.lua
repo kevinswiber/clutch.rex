@@ -1,9 +1,8 @@
 -- `clutch.core.source`: compiling a Lua file through the host's own module searcher (the second
--- `package.loaders` entry, with `package.path` set to the file for the call), which is how Rex
--- comes to count the file as part of the config; falling back to `loadfile` wherever the
--- searcher gives no chunk; and the record of what a config load did for plugins, which the
--- searcher reads as a file named after the record's SHA-256. What Rex's hash then covers is
--- tests/config_hash_spec.lua's.
+-- `package.loaders` entry, with `package.path` set to the file for the call), which lets older
+-- Rex servers count the file as part of the config. It falls back to `loadfile` wherever the
+-- searcher gives no chunk. The searcher also reads a file named after the SHA-256 of what
+-- the load did for plugins. See tests/config_hash_spec.lua for the server's hash.
 --
 --   tests/run.sh rex tests/source_spec.lua
 --   luajit tests/source_spec.lua
