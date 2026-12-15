@@ -2,6 +2,8 @@
 local root = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)/tests/[^/]+$") or "."
 package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. root .. "/tests/?.lua;" .. package.path
 local Job = require("clutch.manage.job")
+local Util = require("clutch.core.util")
+local Fs = require("clutch.core.fs")
 local Script = require("clutch.script")
 local T = require("helpers.build").new("navigation")
 local eq = T.assert_eq
@@ -91,6 +93,7 @@ local function fixture(fn)
       pane = pane ~= false,
       keys = keys,
       back_client = f.client,
+      desktop_record = f.record,
     }, { report = env, watch = env })
   end
   local ok, err = pcall(fn, f)
@@ -157,6 +160,37 @@ T.test("terminal output, EOF and early errors never navigate", function()
     eq(f.show("report", true), 0)
     eq(f.inspected, nil)
     eq(#f.calls, 0)
+  end)
+end)
+
+T.test("Rex treats missing and unknown connection states as connected", function()
+  fixture(function(f)
+    f.info.client.connection_state = nil
+    eq(f.show("report", true), 0)
+    f.info.client.connection_state = "new-state"
+    eq(f.show("report", true), 0)
+    eq(#f.calls, 2)
+  end)
+end)
+
+T.test("both desktop viewers need an intact record matching this exact layer", function()
+  fixture(function(f)
+    f.record = Util.join(T.tmp, "desktop.json")
+    f.layer.layer_id = "layer:one"
+    eq(f.show("report", true), 0)
+    assert(Fs.write_file(f.record, "{"))
+    eq(f.show("watch", true), 1)
+    local entry = { layer = "layer:other", back = true }
+    local record =
+      { session_id = f.view.session_id, window_id = f.window.window_id, viewers = { [f.block.block_id] = entry } }
+    assert(Fs.write_file(f.record, assert(Util.json_encode(record))))
+    eq(f.show("report", true), 0)
+    eq(#f.calls, 0)
+    entry.layer = f.layer.layer_id
+    assert(Fs.write_file(f.record, assert(Util.json_encode(record))))
+    eq(f.show("report", true), 0)
+    eq(f.show("watch", true), 1)
+    eq(#f.calls, 2)
   end)
 end)
 

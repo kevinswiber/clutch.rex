@@ -592,7 +592,7 @@ local function supports_back(client)
     return false
   end
   local app = info.client
-  if not app or app.client_id ~= client or app.connection_state ~= "connected" or app.info.kind ~= "app" then
+  if not app or app.client_id ~= client or app.connection_state == "lost" or not app.info or app.info.kind ~= "app" then
     return false
   end
   for _, action in ipairs(info.actions or {}) do
@@ -603,17 +603,34 @@ local function supports_back(client)
   return false
 end
 
+-- The desktop helper clears this permission before reusing a viewer.
+-- Only an intact record for this exact pane can authorize the extra step.
+local function desktop_back(path, view, block, layer)
+  local bytes = require("clutch.core.fs").read_all(path)
+  local record = bytes and Util.json_decode(bytes)
+  local viewer = record and record.viewers and record.viewers[block]
+  return viewer
+    and viewer.back == true
+    and record.session_id == view.session_id
+    and record.window_id == view.active_window_id
+    and layer
+    and viewer.layer == layer
+end
+
 -- A closed, moved or minimized viewer may no longer be the focused float.
 -- Another app looking at this session can also have taken ownership.
 ---@param view RexSessionViewResult
-local function focused_viewer(view, block, client)
+local function focused_viewer(view, block, client, desktop_record)
   for _, window in ipairs(view.windows or {}) do
     if window.window_id == view.active_window_id and window.focused_block_id == block then
       for _, layer in ipairs(window.layers or {}) do
         if layer.kind == "floating" and (not layer.state or layer.state == "normal") then
           for _, b in ipairs(layer.blocks or {}) do
-            if b.block_id == block then
-              return b.owner == client
+            if b.block_id == block and b.owner == client then
+              if not desktop_record then
+                return true
+              end
+              return desktop_back(desktop_record, view, block, layer.layer_id)
             end
           end
         end
@@ -623,13 +640,13 @@ local function focused_viewer(view, block, client)
   return false
 end
 
-local function back(client)
+local function back(client, desktop_record)
   local block = os.getenv("REX_BLOCK")
   if not block or block == "" or not supports_back(client) then
     return
   end
   local view = rex.session.view({})
-  if view and view.active_window_id and view.session_id and focused_viewer(view, block, client) then
+  if view and view.active_window_id and view.session_id and focused_viewer(view, block, client, desktop_record) then
     -- Client history can move even if the answer is lost. Never retry.
     rex.call("client.perform", {
       client_id = client,
@@ -643,10 +660,11 @@ end
 
 --- Consume the viewer's history step before its terminal exits. A missing
 --- connection or disabled Remote Control must never get in the way of closing.
----@param client? string
-function M.navigate_back(client)
+---@param opts {back_client?: string, desktop_record?: string}
+function M.navigate_back(opts)
+  local client = opts.back_client
   if type(client) == "string" and client:match("^client:.+") then
-    pcall(back, client)
+    pcall(back, client, opts.desktop_record)
   end
 end
 

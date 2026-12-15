@@ -131,7 +131,7 @@ end
 ---@field alive? fun(pid: number): boolean (default: `Job.alive`)
 
 --- Follow a run until it ends. Returns 0 when it succeeded, 1 otherwise.
----@param o? {id?: string, back_client?: string, host?: string, pane?: boolean, keys?: boolean, blocked?: string} the run (default: the latest), whether this is the pane, whether it may poll for keys, and the command that didn't start because this run was going
+---@param o? {id?: string, back_client?: string, desktop_record?: string, host?: string, pane?: boolean, keys?: boolean, blocked?: string} the run (default: the latest), whether this is the pane, whether it may poll for keys, and the command that didn't start because this run was going
 ---@param env? ClutchWatchEnv
 ---@return integer
 function M.main(o, env)
@@ -215,7 +215,7 @@ function M.main(o, env)
 
   local function close()
     if pane and Pane.close(e, keys, refocus) then
-      Pane.navigate_back(o.back_client)
+      Pane.navigate_back(o)
     end
   end
 
@@ -331,7 +331,7 @@ function M.main(o, env)
           if not k then
             return 0
           elseif k == "q" or k == "Q" then
-            Pane.navigate_back(o.back_client)
+            Pane.navigate_back(o)
             return 0
           end
           write(Pane.HIDE_CURSOR)
@@ -347,7 +347,7 @@ function M.main(o, env)
         if k == "q" or k == "Q" or k == "\3" then
           erase()
           write(Pane.SHOW_CURSOR)
-          Pane.navigate_back(o.back_client)
+          Pane.navigate_back(o)
           return 0
         end
         k = key()

@@ -3131,12 +3131,24 @@ mean the action already ran. Never retry, guess a replacement client or
 change the viewer's exit code. EOF, startup errors and ordinary terminal
 output do not request Back. The background job is independent of the viewer.
 
+An existing desktop viewer takes a different route. Clutch raises it before
+the app switches sessions, so the app can go directly from Ubuntu to that
+viewer. With automatic Back, `q` went straight to Ubuntu and the next Back
+returned to the Plugins tab. The desktop helper now records `back = true`
+for a new viewer in `desktop/session.json` and clears it under the same
+lock before raising that viewer again. At dismissal the record must still
+match the session, window, block and layer. Missing or unreadable records
+skip the request. On Mac, both a fresh report and a raised report then
+stayed on the Plugins tab after `q` and returned to Ubuntu with one Back.
+
 **Trade-offs.** Remote Control is optional. Without it, closing works as
-before and Back can take an extra press. A terminal interrupt or closing a
-pane from outside the viewer can bypass this step. The server can report
-focus within a session even if the app is showing another session. There
-is no atomic check of the app's visible pane or its previous destination.
-Switching panes during dismissal can change where Back goes.
+before and Back can take an extra press. Ctrl-C normally interrupts the
+viewer and bypasses this step, as can closing the pane from outside the
+viewer. The server can report focus within a session even if the app is
+showing another session. Rex exposes no atomic check of the app's visible
+pane or previous destination. Visiting a pane or session at any time while
+a viewer is open can make dismissal navigate there. After a viewer has
+been raised, it keeps skipping automatic Back until it closes.
 
 **Revisit if** Rex can exclude a temporary pane from navigation history
 or discard the entry for a specific block on close.

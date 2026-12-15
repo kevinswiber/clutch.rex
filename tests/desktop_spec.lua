@@ -8,6 +8,7 @@ local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
 local Desktop = require("clutch.desktop")
+local Pane = require("clutch.pane")
 local T = require("helpers.build").new("desktop")
 local eq, check = T.assert_eq, T.assert_true
 local title = Platform.windows and "Clutch · This PC" or "Clutch · This Mac"
@@ -33,7 +34,16 @@ local function fixture(label, fn)
       return { listeners = { { primary = true, endpoint = listener } } }
     elseif method == "client.inspect" then
       eq(a.client_id, "client:own")
-      return { client = app, actions = { { name = "session.select", kind = "client" } } }
+      return {
+        client = app,
+        actions = {
+          { name = "session.select", kind = "client" },
+          { name = "client.navigate.back", kind = "client" },
+        },
+      }
+    elseif method == "client.perform" then
+      f.backs = (f.backs or 0) + 1
+      return { performed_by = a.client_id }
     elseif method == "session.list" then
       if f.offline then
         return nil, "lost reply"
@@ -68,6 +78,12 @@ local function fixture(label, fn)
     elseif method == "session.set_layer_state" then
       eq(a.state, "normal")
       eq(a.focus, true)
+      local record = Util.json_decode(assert(Fs.read_file(Util.join(state, "desktop", "session.json"))))
+      for _, viewer in pairs(record.viewers) do
+        if viewer.layer == a.layer_id then
+          check(not viewer.back, "disable Back before focusing an existing layer")
+        end
+      end
       f.raised = a.layer_id
       return {}
     end
@@ -121,6 +137,45 @@ T.test("reuse only the recorded session, restore an open view, recreate a closed
     f.sessions[2] = nil
     eq(f.open().session_id, "session:2")
     eq(f.created, 2)
+  end)
+end)
+
+T.test("a raised desktop viewer skips Back without disabling it for a fresh viewer", function()
+  fixture("back", function(f, req, app)
+    local path = Util.join(req.state, "desktop", "session.json")
+    local function dismiss(n)
+      local id = "b" .. n
+      local layer = { kind = "floating", layer_id = "l" .. n, blocks = { { block_id = id, owner = req.client } } }
+      local tab = { window_id = "tab", focused_block_id = id, layers = { layer } }
+      local getenv = os.getenv
+      rawset(os, "getenv", function(k)
+        if k == "REX_BLOCK" then
+          return id
+        end
+        return getenv(k)
+      end)
+      -- This fake supplies only the view of the recorded window.
+      ---@diagnostic disable-next-line: missing-fields
+      rex.session = {
+        view = function()
+          return { session_id = f.id, active_window_id = "tab", windows = { tab }, revision = 1 }
+        end,
+      }
+      Pane.navigate_back({ back_client = req.client, desktop_record = path })
+      rawset(os, "getenv", getenv)
+    end
+    app.connection_state = nil
+    f.open()
+    check(f.layers[1]:find("desktop_record=" .. path, 1, true))
+    f.open()
+    eq(f.raised, "l1")
+    req.view = { job = "1-2-3" }
+    f.open()
+    check(f.layers[2]:find("desktop_record=" .. path, 1, true))
+    dismiss(1)
+    eq(f.backs, nil)
+    dismiss(2)
+    eq(f.backs, 1)
   end)
 end)
 
