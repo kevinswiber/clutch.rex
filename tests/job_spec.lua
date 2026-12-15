@@ -465,7 +465,7 @@ if not windows then
   T.test("the launcher records the pid of the run's process (review 5)", function()
     setup("launcher_pid")
     local res
-    with_start(run_launcher, "/usr/bin/true", function()
+    with_start(run_launcher, assert(require("helpers.host").tool("true")), function()
       res = Job.start("sync")
     end)
     assert_true(res.started, Util.inspect(res))

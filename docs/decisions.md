@@ -3204,9 +3204,10 @@ for the rest of the state. If `test` is unavailable, a lookup for another tool
 such as `rex` uses the shell's answer for that call only. The next lookup retries
 the preferred paths, including `REX_BIN_DIR`, even if the shell found a copy.
 
-Alpine CI runs the tool discovery and exclusive directory creation tests under
-LuaJIT and Lua 5.4. It checks that only `/usr/bin/test` is available before
-running the tests. Rex remains untested on Alpine.
+Alpine CI checks that `/bin/test` is absent and `/usr/bin/test` works. It runs
+the tool discovery and exclusive directory creation tests alongside other
+[BusyBox compatibility tests](../tests/ci/test-alpine.sh) as an unprivileged
+user under LuaJIT and Lua 5.4. Rex remains untested on Alpine.
 
 **Trade-offs.** On a system with no `test` in either place, every check probes
 both places again before answering no. A system that keeps its tools somewhere
