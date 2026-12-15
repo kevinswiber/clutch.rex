@@ -157,6 +157,7 @@ local function display(req, cli, listener, path)
   local args = {
     pane = true,
     defer_focus = true,
+    back_client = req.client,
     report = v.report,
     plugin = v.plugin,
     limit = v.limit,

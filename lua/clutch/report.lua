@@ -987,7 +987,7 @@ end
 
 --- Show a report. Returns 0, 1 when the report found something wrong or couldn't be made, or 2
 --- for a report that doesn't exist.
----@param o {host?: string, report?: any, plugin?: any, limit?: any, pane?: boolean, keys?: boolean, checkouts?: any}
+---@param o {back_client?: string, host?: string, report?: any, plugin?: any, limit?: any, pane?: boolean, keys?: boolean, checkouts?: any}
 ---@param env? ClutchReportEnv
 ---@return integer
 function M.main(o, env)
@@ -1040,7 +1040,9 @@ function M.main(o, env)
       headline = "Could not make the report",
     }
   end
-  Pane.view(view, { pane = pane, keys = o.keys == true }, env, refocus)
+  if Pane.view(view, { pane = pane, keys = o.keys == true }, env, refocus) then
+    Pane.navigate_back(o.back_client)
+  end
   return view.mark == "fail" and 1 or 0
 end
 

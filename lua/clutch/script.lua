@@ -678,6 +678,7 @@ local function watch(args, opts)
   end
   return Watch.main({
     id = args.job,
+    back_client = args.back_client,
     pane = args.pane == true,
     host = args.host,
     keys = args.keys == true,
@@ -692,6 +693,7 @@ end
 ---@return integer
 local function report(args, opts)
   return Report.main({
+    back_client = args.back_client,
     report = args.report,
     checkouts = args.checkouts,
     plugin = args.plugin,

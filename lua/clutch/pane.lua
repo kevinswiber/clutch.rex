@@ -586,19 +586,85 @@ function M.read_line(wait)
   return nil
 end
 
+local function supports_back(client)
+  local info = rex.call("client.inspect", { client_id = client })
+  if not info then
+    return false
+  end
+  local app = info.client
+  if not app or app.client_id ~= client or app.connection_state ~= "connected" or app.info.kind ~= "app" then
+    return false
+  end
+  for _, action in ipairs(info.actions or {}) do
+    if action.kind == "client" and action.name == "client.navigate.back" then
+      return true
+    end
+  end
+  return false
+end
+
+-- A closed, moved or minimized viewer may no longer be the focused float.
+-- Another app looking at this session can also have taken ownership.
+---@param view RexSessionViewResult
+local function focused_viewer(view, block, client)
+  for _, window in ipairs(view.windows or {}) do
+    if window.window_id == view.active_window_id and window.focused_block_id == block then
+      for _, layer in ipairs(window.layers or {}) do
+        if layer.kind == "floating" and (not layer.state or layer.state == "normal") then
+          for _, b in ipairs(layer.blocks or {}) do
+            if b.block_id == block then
+              return b.owner == client
+            end
+          end
+        end
+      end
+    end
+  end
+  return false
+end
+
+local function back(client)
+  local block = os.getenv("REX_BLOCK")
+  if not block or block == "" or not supports_back(client) then
+    return
+  end
+  local view = rex.session.view({})
+  if view and view.active_window_id and view.session_id and focused_viewer(view, block, client) then
+    -- Client history can move even if the answer is lost. Never retry.
+    rex.call("client.perform", {
+      client_id = client,
+      session_id = view.session_id,
+      block_id = block,
+      action = "client.navigate.back",
+      timeout_ms = 500,
+    })
+  end
+end
+
+--- Consume the viewer's history step before its terminal exits. A missing
+--- connection or disabled Remote Control must never get in the way of closing.
+---@param client? string
+function M.navigate_back(client)
+  if type(client) == "string" and client:match("^client:.+") then
+    pcall(back, client)
+  end
+end
+
 --- Wait for an explicit quit in line mode. Enter may have been queued during the run.
 ---@param e table `M.env`
 ---@param keys boolean
 ---@param refocus fun(sleep?: fun(seconds: number))
+---@return boolean dismissed Whether a key closed the viewer.
 function M.close(e, keys, refocus)
   if not keys then
     e.write(M.SHOW_CURSOR)
     refocus(e.sleep)
+    local k
     repeat
       e.write(DIM .. "Type q then Enter to close" .. RESET .. "\n")
-      local k = M.read_line(e.wait)
+      k = M.read_line(e.wait)
     until not k or k == "q" or k == "Q"
-    return
+    return k ~= nil
   end
   e.write(M.SHOW_CURSOR .. DIM .. "Press any key to close" .. RESET .. "\n")
   -- Sleeping between looks, so Ctrl-C ends this as it ends a viewer's own loop.
@@ -606,7 +672,7 @@ function M.close(e, keys, refocus)
     local k = M.read_key(e.key, e.sleep)
     while k ~= nil do
       if not SCROLL_KEYS[k] then
-        return
+        return true
       end
       k = M.read_key(e.key, e.sleep)
     end
@@ -697,6 +763,7 @@ end
 ---@param o {pane?: boolean, keys?: boolean}
 ---@param env? ClutchPaneEnv
 ---@param refocus? fun(sleep?: fun(seconds: number)) see `M.focuser` (default: a new one)
+---@return boolean dismissed Whether a key closed the viewer.
 function M.view(v, o, env, refocus)
   local e = M.env(env)
   local write = e.write
@@ -711,7 +778,7 @@ function M.view(v, o, env, refocus)
     if v.headline then
       write(M.clean(v.headline) .. "\n")
     end
-    return
+    return false
   end
 
   local columns, rows = e.size()
@@ -811,14 +878,14 @@ function M.view(v, o, env, refocus)
           end
         end
         write(M.SHOW_CURSOR)
-        return
+        return false
       end
       first = false
       local was_last = top == last
       resized()
       if k == "q" or k == "Q" or (k == "" and was_last and top == last) then
         write(leave_screen() .. M.SHOW_CURSOR)
-        return
+        return true
       end
       local to = scrolled(k == "" and "f" or k, top, page, last)
       top = math.max(1, math.min(to or top, last))
@@ -832,7 +899,7 @@ function M.view(v, o, env, refocus)
     while k ~= nil do
       if k == "q" or k == "Q" or k == "esc" or k == "\3" then
         write(leave_screen() .. M.SHOW_CURSOR)
-        return
+        return true
       end
       if scrolls then
         local to = scrolled(k, top, page, last)
@@ -843,7 +910,7 @@ function M.view(v, o, env, refocus)
         end
       elseif not SCROLL_KEYS[k] then
         write(M.SHOW_CURSOR)
-        return
+        return true
       end
       k = M.read_key(e.key, e.sleep)
     end

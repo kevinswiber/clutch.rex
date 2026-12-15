@@ -99,10 +99,12 @@ T.test("reuse only the recorded session, restore an open view, recreate a closed
     check(table.concat(f.home, " "):find("cmd=home", 1, true))
     check(f.layers[1]:find("--server " .. listener .. " do -s session:1 ", 1, true))
     check(f.layers[1]:find("defer_focus=true", 1, true))
+    check(f.layers[1]:find("back_client=client:own", 1, true))
     eq(f.layers[1]:find("/bin/sh", 1, true) ~= nil, not Platform.windows)
     req.view = { job = "1-2-3", blocked = "update" }
     eq(f.open().window_id, "tab")
     check(f.layers[2]:find("cmd=watch", 1, true))
+    check(f.layers[2]:find("back_client=client:own", 1, true))
     check(f.layers[2]:find("job_state=" .. req.state, 1, true))
     check(f.layers[2]:find("blocked=update", 1, true))
     req.view = { report = "log" }

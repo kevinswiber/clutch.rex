@@ -131,7 +131,7 @@ end
 ---@field alive? fun(pid: number): boolean (default: `Job.alive`)
 
 --- Follow a run until it ends. Returns 0 when it succeeded, 1 otherwise.
----@param o? {id?: string, host?: string, pane?: boolean, keys?: boolean, blocked?: string} the run (default: the latest), whether this is the pane, whether it may poll for keys, and the command that didn't start because this run was going
+---@param o? {id?: string, back_client?: string, host?: string, pane?: boolean, keys?: boolean, blocked?: string} the run (default: the latest), whether this is the pane, whether it may poll for keys, and the command that didn't start because this run was going
 ---@param env? ClutchWatchEnv
 ---@return integer
 function M.main(o, env)
@@ -214,8 +214,8 @@ function M.main(o, env)
   end
 
   local function close()
-    if pane then
-      Pane.close(e, keys, refocus)
+    if pane and Pane.close(e, keys, refocus) then
+      Pane.navigate_back(o.back_client)
     end
   end
 
@@ -328,7 +328,10 @@ function M.main(o, env)
           write(Pane.SHOW_CURSOR .. "No new output for 2 minutes. The run may still be working.\n")
           write("Enter to keep watching, q then Enter to close\n")
           local k = Pane.read_line(e.wait)
-          if not k or k == "q" or k == "Q" then
+          if not k then
+            return 0
+          elseif k == "q" or k == "Q" then
+            Pane.navigate_back(o.back_client)
             return 0
           end
           write(Pane.HIDE_CURSOR)
@@ -344,6 +347,7 @@ function M.main(o, env)
         if k == "q" or k == "Q" or k == "\3" then
           erase()
           write(Pane.SHOW_CURSOR)
+          Pane.navigate_back(o.back_client)
           return 0
         end
         k = key()
