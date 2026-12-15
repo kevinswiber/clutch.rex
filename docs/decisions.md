@@ -3025,6 +3025,11 @@ Focus tells us where the session lives. It cannot tell us which plugins the
 user wants to change. Ask once at the start of a palette or key action.
 Local panes and API calls keep their existing behavior.
 
+Put the focused session's host first and keep the desktop second. Enter
+confirms the first row, so that order holds even when the session host is
+unavailable. Otherwise a connection failure could turn the same keystrokes
+into a Sync on the desktop.
+
 The desktop keeps the pickers. It asks the session host's `clutch` action for
 a count and the server and client identities over the app's existing
 `rex.server(ctx.server).call("client.action", …)` connection. Count configured

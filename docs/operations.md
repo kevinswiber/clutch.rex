@@ -47,24 +47,26 @@ callers get the data directly. `clutch_clean dry_run=true` is also a report.
 ### Choosing a host
 
 When a pane on **ubuntu** has focus in Rex for Mac, **Plugins: Sync** offers
-two choices. The counts include clutch.rex itself.
+two choices. **ubuntu** is selected first. Press Enter to confirm or Esc to
+cancel. The counts include clutch.rex itself.
 
 | Choice | What Sync changes | Where you see the result |
 | --- | --- | --- |
-| **This Mac** (**This PC** on Windows) | The desktop's plugin directory, lockfile and config | A picker on the desktop |
 | **ubuntu** | Ubuntu's plugin directory, lockfile and config | A floating pane in the Ubuntu session, or a picker if the pane is unavailable |
+| **This Mac** (**This PC** on Windows) | The desktop's plugin directory, lockfile and config | A picker on the desktop |
 
 The palette and key bindings ask once per command. **Plugins: Manage…** keeps
 your choice through its menus, including individual plugin operations and shell
-hook approvals. The host appears in picker and pane titles. Press Esc at the
-host picker to cancel. Open **Plugins: Last Background Run** and choose the
+hook approvals. The host appears in picker and pane titles.
+Open **Plugins: Last Background Run** and choose the
 same host to check on a previous Sync.
 
 For the remote option, install a version of clutch.rex with host selection on
-both machines and enable its actions on both. If the remote host is unavailable,
-you can still choose the desktop. If a connection drops after you choose the
-remote host, check its last run before trying again. Clutch never retries a
-remote operation on the desktop.
+both machines and enable its actions on both. An unavailable host stays first
+and is marked **Remote unavailable**. Pressing Enter there shows an error and
+runs nothing. You can still select the desktop explicitly. If a connection
+drops after you choose the remote host, check its last run before trying again.
+Clutch never retries a remote operation on the desktop.
 
 Local panes skip the host picker. So do CLI and API calls. For example,
 `rex do clutch_sync` uses the server your terminal connects to, and

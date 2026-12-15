@@ -149,7 +149,11 @@ local function fixture(fn)
   end
 end
 
-T.test("each interactive command offers both hosts once and Escape cancels before it runs", function()
+local function press_enter(menu)
+  return menu.items[1].id
+end
+
+T.test("every interactive command offers the session host first and Escape cancels", function()
   fixture(function(f)
     for name, spec in pairs(f.actions) do
       local before = #f.calls
@@ -158,10 +162,12 @@ T.test("each interactive command offers both hosts once and Escape cancels befor
       eq(f.calls[#f.calls].host_op, "probe")
       local menu = f.menus[#f.menus]
       eq(menu.title, spec.title)
-      eq(menu.items[1].title, here)
-      eq(menu.items[1].subtitle, "1 plugin · Local configuration")
-      eq(menu.items[2].title, "ubuntu")
-      eq(menu.items[2].subtitle, "1 plugin · Remote configuration")
+      eq(menu.items[1].id, "remote")
+      eq(menu.items[1].title, "ubuntu")
+      eq(menu.items[1].subtitle, "1 plugin · Remote configuration")
+      eq(menu.items[2].id, "local")
+      eq(menu.items[2].title, here)
+      eq(menu.items[2].subtitle, "1 plugin · Local configuration")
     end
     eq(#f.jobs, 0)
     eq(#f.panes, 0)
@@ -181,7 +187,7 @@ T.test("a remote key action starts once, forwards options and follows the right 
   fixture(function(f)
     local key = Util.deepcopy(desktop)
     key.origin = "key"
-    f.run("clutch_sync", { "remote" }, { plugin = "one", reload = false, force = true }, key)
+    f.run("clutch_sync", { press_enter }, { plugin = "one", reload = false, force = true }, key)
     eq(#f.jobs, 1)
     local j = f.jobs[1]
     check(j.remote)
@@ -276,12 +282,14 @@ T.test("missing support, stale connections and lost replies never retry or switc
     f.respond(function()
       return { result = { plugins = {} } }
     end)
-    check(not pcall(f.run, "clutch_sync", { "remote" }))
-    check(f.menus[1].items[2].subtitle:find("unavailable"))
+    check(not pcall(f.run, "clutch_sync", { press_enter }))
+    eq(f.menus[1].items[1].title, "ubuntu")
+    check(f.menus[1].items[1].subtitle:find("unavailable"))
+    eq(f.menus[1].items[2].title, here)
     f.respond(function()
       error("offline")
     end)
-    check(not pcall(f.run, "clutch_sync", { "remote" }))
+    check(not pcall(f.run, "clutch_sync", { press_enter }))
     f.respond(nil)
     for _, field in ipairs({ "client", "instance" }) do
       local ok, err = pcall(f.run, "clutch_sync", {
@@ -386,8 +394,9 @@ else
       rex.action = function(spec) actions[spec.name]=spec end
       rex.ui = {pick=function(menu)
         local choice=assert(table.remove(picks,1),menu.title)
-        if choice=="remote" then
-          assert(menu.items[2].subtitle:match("^2 plugins"),menu.items[2].subtitle)
+        if choice=="enter" then
+          assert(menu.items[1].subtitle:match("^2 plugins"),menu.items[1].subtitle)
+          return menu.items[1].id
         else
           assert(menu.title:find("Remote · ubuntu",1,true),menu.title)
         end
@@ -395,10 +404,10 @@ else
       end}
       require("clutch.core.config").options.actions={enabled=true}
       require("clutch.actions").register()
-      picks={"remote","plugin","plugin:remote-only","details"}
+      picks={"enter","plugin","plugin:remote-only","details"}
       actions.clutch.run(ctx)
       assert(#picks==0)
-      picks={"remote"}
+      picks={"enter"}
       local job=actions.clutch_sync.run(ctx,{reload=false})
       assert(job.started,job.error)
       assert(#picks==0)

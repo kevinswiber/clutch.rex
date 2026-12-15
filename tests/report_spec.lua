@@ -1552,8 +1552,10 @@ local function with_rex(new_layer, fn)
   }
   rex.ui = {
     pick = function(p)
-      if p.items[1] and p.items[1].id == "local" then
-        return "local"
+      for _, item in ipairs(p.items) do
+        if item.id == "local" then
+          return item.id
+        end
       end
       picks[#picks + 1] = p
       return nil, "cancelled"

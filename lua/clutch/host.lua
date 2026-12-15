@@ -86,14 +86,15 @@ end
 function M.choose(ctx, title, pick)
   local ok, host, info = pcall(probe, ctx)
   local name = Pane.reveal(ctx.server or "")
+  -- Enter selects the first row. Losing the remote must never make Enter run a desktop command.
   local choice = pick(nil, title, {
-    { id = "local", title = local_name(), subtitle = subtitle(count(), "Local"), icon = "terminal" },
     {
       id = "remote",
       title = name,
       subtitle = ok and info and subtitle(info.count, "Remote") or "Remote unavailable · Check Clutch on this host",
       icon = "server",
     },
+    { id = "local", title = local_name(), subtitle = subtitle(count(), "Local"), icon = "terminal" },
   }, "Choose where to run this command")
   if choice == "local" then
     return ctx
