@@ -8,20 +8,23 @@
 </p>
 
 **clutch.rex is a Lua plugin manager for [Rex](https://www.superlogical.com/rex/docs).**
-It works on macOS, Windows, and Linux.
-Declare plugins in your Rex config and manage them from the Command Palette or
-the terminal.
+Declare plugins in your Rex config and load them when you need them.
+If you use Rex on more than one machine, you can manage your desktop
+and remote plugins from the same window. Clutch works on macOS, Windows,
+and Linux.
 
 ## Features
 
-- Install, build, and update plugins in the background.
+- Install, build, and update plugins in the background from the Command Palette or terminal.
 - Load plugins at startup or on demand with a key binding, action, or `require()`.
+- Choose [which host to manage](#local-and-remote-plugins) from a remote pane.
 - Restore the same plugin versions on another machine with `clutch-lock.json`.
 - Review and approve [shell hooks](docs/operations.md#shell-hooks) before enabling them.
+- [Develop a plugin locally](docs/writing-plugins.md#try-a-local-plugin) without publishing it.
 
 ## Requirements
 
-On the machine running your Rex server, you’ll need both tools on your `PATH`.
+On each machine where you install Clutch, you’ll need both tools on your `PATH`.
 
 - **Rex** (includes Lua) — run `rex version` to check.
 - **Git** ([Git for Windows](docs/windows.md) on Windows) — run `git --version` to check.
@@ -51,10 +54,6 @@ for custom paths.
 
 On **macOS and Linux**, follow the steps below. For **Windows**,
 use the [Windows setup guide](docs/windows.md).
-
-We've only seen a console window stay open during background jobs on Windows.
-The [windowless.rex](https://github.com/kevinswiber/windowless.rex) plugin hides
-that window. It's optional, even on Windows.
 
 Try [session-names.rex](https://github.com/kevinswiber/session-names.rex)
 to name a new session and pick its working directory.
@@ -120,34 +119,39 @@ Commit `clutch-lock.json` alongside your Rex config. On another machine, use
 
 | Plugin | What you can do |
 | --- | --- |
-| [kevinswiber/session-names.rex](https://github.com/kevinswiber/session-names.rex) | Name a session and pick a project directory. With shell hooks, switch to an existing session at launch. |
+| [kevinswiber/session-names.rex](https://github.com/kevinswiber/session-names.rex) | Name a session, pick a local or remote project directory, or let your first `cd` name the session with a shell hook. |
 | [kevinswiber/panes.rex](https://github.com/kevinswiber/panes.rex) | Rotate a split, pull a pane from another window in the same session, or find a pane by title, directory, or program. |
 | [kevinswiber/workspaces.rex](https://github.com/kevinswiber/workspaces.rex) | Open tabs, splits, and floating panes from a workspace file on macOS. Keep shell history separate per session. |
 
+## Local and remote plugins
+
+**Where should I install a plugin?** Start on your desktop for Command Palette
+actions and key bindings. Rex for Mac and Windows load them there, even when
+you’re working in a remote session. A desktop plugin can use Rex’s session
+API to move a pane or rename a tab on the remote host.
+
+Some features also need code on the machine running the session. For example,
+with **session-names.rex** on your Mac, you can type a name for a new Ubuntu
+session. To pick from Ubuntu’s project directories, install the plugin there
+too and [enable project sharing on Ubuntu](docs/writing-plugins.md#a-remote-project-picker).
+Sharing is off by default.
+
+**Which installation am I managing?** Each host keeps its own plugin specs,
+checkouts, lockfile, and shell hook approvals. With an Ubuntu pane focused,
+try **Plugins: Status**. By default, Clutch
+[asks which host to manage](docs/operations.md#choosing-a-host) for palette
+commands and key bindings. Choose **ubuntu** to see Ubuntu’s plugins or
+**This Mac** (**This PC** on Windows) to see your desktop’s. Updates and
+approvals apply only to the host you choose.
+
+The remote option needs a version of Clutch with host selection and actions
+enabled on both machines. Local panes skip the question.
+
 ## Commands
 
-Open **Plugins: Manage…** in the Command Palette to manage everything or pick a
-single plugin. With a remote pane focused, the palette and key bindings normally
-[ask which host to manage](docs/operations.md#choosing-a-host). The focused
-pane's host comes first. From an Ubuntu pane, press Enter to sync **ubuntu**
-or choose **This Mac** to sync the Mac's plugins. Ubuntu shows its floating
-pane in the current session. **This Mac** opens or reuses a local **Clutch**
-session for the same viewer. If a pane can't open, the palette shows the
-result for the chosen host.
-
-Close a floating report or run with its [viewer controls](docs/operations.md#the-floating-pane).
-From the desktop Clutch session, pressing `q` and then Back (⌥⌘[ on Mac)
-normally returns you to the remote pane. With Remote Control enabled, Clutch
-can take care of the extra Back step for a new viewer. Remote Control is optional.
-
-Set `ui.host = "current"` on the desktop to skip the host question and
-always manage the focused pane's server. To keep the question and stay
-in your current session when choosing the desktop, set
-`ui.pane.cross_host = "picker"`.
-
-Install a version of Clutch with the host picker on both machines to use the
-remote option. A local pane skips this step. Terminal commands use the Rex
-server you connect to.
+Open **Plugins: Manage…** in the Command Palette to manage all plugins or
+choose one. From a terminal, commands use the Rex server you connect to.
+For example, `rex -S ubuntu do clutch_status --json` selects Ubuntu directly.
 
 | Command Palette | Terminal | What it does |
 | --- | --- | --- |
@@ -327,7 +331,9 @@ separate and requires approval by default.
 Start with the [single-file example](examples/minimal-plugin/hello.lua) or the
 [structured plugin](examples/structured-plugin). The
 [plugin authoring guide](docs/writing-plugins.md) explains how clutch.rex finds
-your module, passes options, and registers actions and keys.
+your module, passes options, and registers actions and keys. See
+[where plugin code runs](docs/writing-plugins.md#where-plugin-code-runs)
+to build a feature that spans the desktop and a session host.
 
 ## Developing clutch.rex
 

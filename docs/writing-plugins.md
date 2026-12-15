@@ -132,6 +132,85 @@ contains exactly one top-level module, clutch.rex uses that module.
    3. Declarative `modes`, `settings`, `actions`, and `keys` are applied.
    4. `config(plugin, opts)` runs (or `require(main).setup(opts)` when `opts` is provided or `config = true`).
 
+## Where plugin code runs
+
+Suppose you’re using Rex for Mac with an Ubuntu pane focused. You want a
+picker that lists projects on Ubuntu. If you run `rex.exec` to list directories
+in your palette action, you’ll see files on the Mac.
+
+In Rex for Mac and Windows, the desktop’s bundled Rex server loads the action
+and runs its Lua. The **session host** owns the session you’re working in.
+For a local session, the same server does both jobs. In an action’s
+[`run(ctx, args)`](https://www.superlogical.com/rex/docs/customize/actions#the-run-function),
+`ctx.server` names the session host when it differs from the server running
+the action. Check it each time the action runs.
+
+| What your action needs | Where it happens with the Ubuntu pane focused |
+| --- | --- |
+| Show a picker with `rex.ui.pick` | The Mac app presents it. |
+| Read a file with `io.open` or run a program with `rex.exec` | The Mac uses its own files and programs. |
+| Move a pane with `rex.session.move_block` | Rex routes the call to Ubuntu. The desktop plugin alone is enough. |
+| Ask another copy of your plugin for its configured projects | The desktop calls an action registered in Ubuntu’s Rex config. |
+
+Clutch loads the specs on each machine independently. Its [host picker](operations.md#choosing-a-host)
+applies to **Plugins:** commands. Your plugin gets the original Rex action
+context and decides what to do with it. See [where Lua runs](https://www.superlogical.com/rex/docs/reference/lua#where-lua-runs)
+for other clients and `rex do` scripts.
+
+### A remote project picker
+
+Keep the [quick start spec](../README.md#quick-start) for **session-names.rex**
+on the Mac. From an Ubuntu pane, **New Session…** already lets you type a
+name. To add project suggestions, [set up Clutch](../README.md#installation)
+on Ubuntu as well.
+
+**Sharing lets API callers see full directory paths.** It’s off by default.
+If you want to share the directories under `~/src`, put this spec in
+`plugins/session-names.lua` on Ubuntu. The example disables zoxide because
+its history can include paths outside `dir_roots`.
+
+```lua
+return {
+  "kevinswiber/session-names.rex",
+  opts = {
+    key = false,
+    share_projects = true,
+    dir_roots = { "~/src" },
+    zoxide = false,
+  },
+}
+```
+
+Reload Ubuntu’s Rex config and run **Plugins: Install** on Ubuntu. Open
+**New Session…** from the Ubuntu pane. If `~/src` contains a project named
+`atlas`, choosing it starts a session in `~/src/atlas` on Ubuntu.
+
+Here’s how [the plugin](https://github.com/kevinswiber/session-names.rex/blob/bd39c0aae164fb27ed6bd4081b1f02e694d03185/lua/session_names/init.lua#L643-L948)
+splits the work.
+
+1. **Discover projects.** The desktop verifies the app’s connection and
+   uses `rex.server(ctx.server).call` with [`client.action`](https://www.superlogical.com/rex/docs/reference/api#clientaction)
+   to request `session_names_projects`. It passes the session and block IDs
+   explicitly. Ubuntu reads its own options and lists directories on demand.
+2. **Offer a choice.** The desktop checks the reply’s version, server
+   instance, client ID, and session ID before showing the list. If the
+   host doesn’t share projects, you can still type a name.
+3. **Create the session.** The desktop rechecks the connection after the
+   picker closes. It asks Ubuntu to create the session with the selected
+   path. If the reply is lost, check the sidebar before trying again.
+4. **Show the session.** The plugin separately asks the initiating app to
+   select the new session with [`client.perform`](https://www.superlogical.com/rex/docs/reference/api#clientperform).
+   On Mac this step requires [Remote Control](https://github.com/kevinswiber/session-names.rex#how-rex-finds-the-right-app).
+   A session can exist on Ubuntu even if the Mac doesn’t switch to it.
+
+Choosing a project works without a shell hook. For **Name It Later** on
+Unix, the host plugin creates the session and marks its first pane. The
+hook in that pane names the session on the first `cd` to a directory other
+than home. [Review and enable the hook](operations.md#shell-hooks) on the
+session host and load it in the shell’s startup file. To offer naming
+without listing paths, keep `share_projects = true` and `zoxide = false`
+and set `dir_roots = {}`.
+
 ## Plugin metadata (`clutch.lua`)
 
 A plugin repo can include a root `clutch.lua` (or `rex-plugin.lua`) to declare its own dependencies or default spec metadata:
@@ -178,6 +257,22 @@ Sibling files may be missing and fall outside the user's approval.
 Users can trust future revisions with `shell = true` or a per-shell setting.
 In that case zsh, bash and fish read the checkout directly. PowerShell gets a
 new snapshot when the loaders sync.
+
+### Check shell hook status
+
+In an action on the machine where the hook runs, you can check how Clutch
+will treat it. Pass the plugin’s configured name and the shell you care about.
+
+```lua
+local active, state = require("clutch").shell.plugin_state("session-names.rex", "fish")
+```
+
+`active` is true for `enabled` or `approved`. Other states are `pending`,
+`changed`, `disabled`, `error`, and `none`. This checks Clutch’s records and
+hook files. Only the shell can confirm that it loaded the hook. Keep the
+check out of `setup()` because it can start commands to hash files.
+
+### PowerShell hooks
 
 Put a PowerShell hook in `shell/powershell/` with a `.ps1` extension or declare a relative path in the plugin's `clutch.lua` as shown here.
 

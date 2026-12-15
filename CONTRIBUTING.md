@@ -4,6 +4,7 @@ If you want to build a plugin, start with the [plugin authoring guide](docs/writ
 For changes to the manager itself, see [AGENTS.md](AGENTS.md) for the code layout,
 runtime constraints and conventions. The [decision log](docs/decisions.md) explains
 why the project works this way.
+For work on the plugin API, see the [design exploration for plugins that span hosts](docs/plugin-api.md).
 
 ## Reporting a problem
 

@@ -5,6 +5,7 @@
 | Task | Read |
 | --- | --- |
 | Look up a palette action or follow a run | [Commands](#commands) · [Floating pane](#the-floating-pane) |
+| Manage plugins from a remote pane | [Choosing a host](#choosing-a-host) · [Desktop Clutch session](#the-desktop-clutch-session) |
 | Run a script and wait for its exit code | [From a terminal](#from-a-terminal) · [Time limits](#time-limits) |
 | Update or roll back | [Plugin updates](#keeping-plugins-up-to-date) · [Lockfile](#restoring-from-the-lockfile) · [Updating clutch.rex](#updating-clutchrex) |
 | Fix a plugin that won't load | [Build steps](#build-steps) · [Interrupted checkouts](#interrupted-checkouts) · [Invalid pins](#invalid-lockfile-entries) |
@@ -45,6 +46,9 @@ exited or reported in after a minute is flagged in the run status.
 callers get the data directly. `clutch_clean dry_run=true` is also a report.
 
 ### Choosing a host
+
+The host choice applies to Clutch’s own commands. Other plugins decide
+[where their features run](../README.md#local-and-remote-plugins).
 
 With an **ubuntu** pane focused in Rex for Mac, **Plugins: Sync** offers
 two choices by default. **ubuntu** is selected first. Press Enter to confirm
@@ -93,9 +97,10 @@ and reopen a report for fresh data. Asking again for a report or run that's
 still open brings its existing pane forward.
 
 Close the viewer with `q` (then Enter on Windows). From the Plugins tab,
-use Rex's Back command (⌥⌘[ on Mac) or the sidebar to return. With Remote
-Control enabled, one Back usually suffices. If a viewer comes forward
-without keyboard focus, click inside it before typing.
+use Rex's Back command (⌥⌘[ on Mac) or the sidebar to return to your remote
+pane. Remote Control is optional. With it enabled, Clutch can take care of
+[one Back step](#the-floating-pane) when you close a new viewer. If a viewer
+comes forward without keyboard focus, click inside it before typing.
 
 Only the app that invoked the command switches sessions. The floating pane
 itself belongs to the session. Another client looking at the same window
@@ -146,10 +151,8 @@ normally interrupts the viewer and skips it too. Use `q` for navigation.
 
 On Windows, or if `stty` fails on macOS or Linux, use the
 [line-based controls](windows.md#floating-panes) and press Enter after each
-command. On Windows, **Plugins: Log** normally runs Git inside the pane to
-avoid a console window per checkout. Starting a background run can briefly
-open a window. The optional [windowless.rex](https://github.com/kevinswiber/windowless.rex)
-plugin hides the second console that can stay open until the worker finishes.
+command. The Windows guide explains [which console windows you may see](windows.md#console-windows)
+and how to hide the one that stays open during a background run.
 See [detached job launchers](writing-plugins.md#detached-job-launchers) for the API.
 
 Set `ui.pane = false` on the selected host to use Command Palette pickers

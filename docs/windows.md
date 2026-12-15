@@ -89,7 +89,8 @@ return { "kevinswiber/session-names.rex", opts = {} }
 
 Run `rex config reload` or start Rex. Once **Plugins: Install** appears in the Command Palette,
 run it to install your plugins. Check **Plugins: Status** and commit `clutch-lock.json` alongside
-your config to reproduce those versions.
+your config to reproduce those versions. If a [console window](#console-windows)
+opens during installation, leave it open until the run finishes.
 
 The first load starts the clone even under `rex config check`. The automatic reload uses
 `REX_SERVER` or the default server. For a custom listener, set `REX_SERVER` before starting Rex.
@@ -156,12 +157,6 @@ Set `ui.pane.cross_host = "picker"` to stay in the remote session when choosing
 **This PC**. If Clutch can't open the viewer, it uses a picker. To always use pickers, pass
 `{ ui = { pane = false } }` as the second argument to `setup`.
 
-**Plugins: Log** runs Git in the pane to avoid flashing a console window for each checkout.
-If the pane can't find Git, a checkout path is relative, or the list is too long for the
-launch command, the server reads the logs instead. That fallback, the picker and
-`rex do clutch_log` can still flash. When the pane runs Git, it shows any checkout that
-failed alongside the history it could read.
-
 Long reports such as **Plugins: Health Check** start at the top. Windows reads a line at a time.
 After resizing the pane, submit a command to redraw the report.
 
@@ -176,20 +171,31 @@ After resizing the pane, submit a command to redraw the report.
 After a background run finishes, type `q` and press Enter to close the pane. Pressing
 Enter while the run is working won't dismiss its result.
 
-**Plugins: Sync** and other background operations can briefly open a console window to
-reserve a run directory. A second window belongs to `cmd.exe`, which waits for `rex do`
-to finish and records its exit code. It can look idle because the worker sends its output
-to the run log. Leave that console open until the run finishes. You can close the floating
-pane at any time without stopping the operation.
-
-To hide the second window, install [windowless.rex](https://github.com/kevinswiber/windowless.rex)
-and its executable. It leaves reservation alone. Automatic installation of missing plugins
-starts before startup plugins register their launchers, so it can still show both windows.
-
 After two minutes with no new output or change of state, the viewer pauses. Press Enter
 to resume following the log or type `q` and press Enter to close the pane. A quiet build
 may still be working. Closing the pane leaves the run alone. **Plugins: Last Background
 Run** reopens the log.
+
+## Console windows
+
+**Plugins: Install**, **Plugins: Sync**, and other background operations can open
+two console windows. The first may flash briefly while Clutch reserves a run
+directory. The second belongs to `cmd.exe`, which waits for `rex do` to finish
+and records its exit code. It can look idle because the worker sends its output
+to the run log. **Leave that console open until the run finishes.** You can
+close the [floating pane](#floating-panes) in Rex at any time.
+
+To hide the second window, install the optional
+[windowless.rex](https://github.com/kevinswiber/windowless.rex) plugin and its
+executable. The first window can still flash. Automatic installation of missing
+plugins starts before startup plugins register their launchers, so it can still
+show both windows.
+
+**Plugins: Log** runs Git in the pane to avoid flashing a console window for each checkout.
+If the pane can't find Git, a checkout path is relative, or the list is too long for the
+launch command, the server reads the logs instead. That fallback, the picker and
+`rex do clutch_log` can still flash. When the pane runs Git, it shows any checkout that
+failed alongside the history it could read.
 
 ## Files and builds
 
