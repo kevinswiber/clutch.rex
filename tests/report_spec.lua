@@ -1739,7 +1739,7 @@ T.test("ui: without a pane the reports are pickers", function()
   end)
 end)
 
-T.test("ui: choosing the desktop from a remote pane keeps its reports in labeled pickers", function()
+T.test("ui: without a desktop client the local report falls back to a labeled picker", function()
   -- There the pane would open on the other server's machine, where neither the viewer's
   -- command nor this server's actions are; and asking for it would wait on the client.
   setup("ui_remote")
@@ -1759,10 +1759,10 @@ T.test("ui: choosing the desktop from a remote pane keeps its reports in labeled
     local ok, err = pcall(function()
       local opened, why = UI.open_report("health", nil, remote)
       assert_eq(opened, false)
-      assert_eq(why, "the session is on another Rex server")
+      assert_eq(why, "the desktop viewer is unavailable")
       opened, why = UI.open_run("1-1-1", remote)
       assert_eq(opened, false)
-      assert_eq(why, "the session is on another Rex server")
+      assert_eq(why, "the desktop viewer is unavailable")
       assert_eq(asked, 0, "and no server was asked for its address")
 
       UI.report("health", nil, remote)

@@ -284,47 +284,63 @@ function M.show_plugin_detail(p, ctx)
   end
 end
 
---- Open one of the script's viewers in a floating pane over the active window (`ui.pane`
---- says where; `ui.pane = false` turns the pane off). On Unix a shell sets the terminal
---- up for single keys (see `Pane.SH`).
----
---- Never for an action whose session is on another Rex server (`ctx.server` is set): the pane
---- would open in that session, so on that server's machine, and its command, the run's files,
---- and this server's actions are all here (Rex docs, "Where Lua Runs"; docs/decisions.md 3). The
---- pickers answer then. So every caller passes the context of the action it works for.
----
---- On Windows the viewer reads lines directly from the terminal.
----@param ctx? ClutchContext the context of the action that opens the pane
----@param build fun(): string[]?, string? the viewer's command (`Job.viewer_argv`), or nil and why not
+--- Only the local launcher chooses directories. A viewer started by hand could be talking
+--- to another machine, so it must never run Git on paths supplied by a server reply.
+---@param plugin? string
+---@return string?
+local function log_checkouts(plugin)
+  local repos = Manage.log_repos({ plugins = plugin })
+  for _, repo in ipairs(repos) do
+    if not Platform.is_abs(repo.dir) then
+      return nil
+    end
+  end
+  return (Util.json_encode(repos))
+end
+
+--- Show the viewer at its installation. A desktop chosen from a remote
+--- pane needs its own session, never the remote session's new_layer.
+---@param ctx? ClutchContext
+---@param request table
 ---@return boolean opened
 ---@return string? err
-local function open_pane(ctx, build)
+local function open_pane(ctx, request)
   local pane = Config.options.ui and Config.options.ui.pane
   if type(pane) ~= "table" then
     return false, "ui.pane is off"
   end
-  if type(ctx) == "table" and ctx.server ~= nil then
-    return false, "the session is on another Rex server"
+  if Platform.windows and request.report == "log" then
+    request.checkouts = log_checkouts(request.plugin)
+  end
+  if ctx and ctx.server ~= nil then
+    if M.is_interactive(ctx) and not ctx.target then
+      local ok, opened = pcall(require("clutch.desktop").open, ctx, request, pane.bounds)
+      if ok and opened then
+        return true, nil
+      end
+    end
+    return false, "the desktop viewer is unavailable"
   end
   if type(rex) ~= "table" or type(rex.session) ~= "table" or type(rex.layout) ~= "table" then
     return false, "Rex has no floating panes here"
   end
-  local argv, aerr = build()
+  request.pane = true
+  request.host = ctx and ctx.viewer_host
+  request.defer_focus = request.host and true or nil
+  local argv, aerr
+  if request.job then
+    argv, aerr = Job.watch_argv(request.job, request, ctx)
+  else
+    argv, aerr = Job.viewer_argv("report", request, ctx)
+  end
   if not argv then
     return false, aerr
   end
-  -- Windows runs the viewer directly with line input. Only Unix uses stty.
-  local command = argv
-  if not Platform.windows then
-    command = { "/bin/sh", "-c", Pane.SH, "sh" }
-    for _, a in ipairs(argv) do
-      command[#command + 1] = a
-    end
-  end
+  local command = Pane.command(argv)
   local ok, layer, err = pcall(function()
     return rex.session.new_layer({
       bounds = pane.bounds,
-      focus = true,
+      focus = not request.defer_focus,
       layout = rex.layout.block({
         flavor = "com.superlogical.terminal.shell",
         options = { command = command, shell = "none" },
@@ -349,23 +365,7 @@ end
 ---@return boolean opened
 ---@return string? err
 function M.open_run(id, ctx, blocked)
-  return open_pane(ctx, function()
-    return Job.watch_argv(id, { pane = true, blocked = blocked, host = ctx and ctx.viewer_host }, ctx)
-  end)
-end
-
---- Only the local launcher chooses directories. A viewer started by hand could be talking
---- to another machine, so it must never run Git on paths supplied by a server reply.
----@param plugin? string
----@return string?
-local function log_checkouts(plugin)
-  local repos = Manage.log_repos({ plugins = plugin })
-  for _, repo in ipairs(repos) do
-    if not Platform.is_abs(repo.dir) then
-      return nil
-    end
-  end
-  return (Util.json_encode(repos))
+  return open_pane(ctx, { job = id, blocked = blocked })
 end
 
 --- Open the report viewer (`clutch.report`) for report `name` in the floating pane.
@@ -376,21 +376,7 @@ end
 ---@return string? err
 function M.open_report(name, args, ctx)
   args = args or {}
-  return open_pane(ctx, function()
-    local request =
-      { report = name, plugin = args.plugin, limit = args.limit, pane = true, host = ctx and ctx.viewer_host }
-    if Platform.windows and name == "log" then
-      request.checkouts = log_checkouts(args.plugin)
-    end
-    local argv, err = Job.viewer_argv("report", request, ctx)
-    -- Windows allows 32767 UTF-16 units. Budget twice the UTF-8 bytes for quoting,
-    -- plus quotes and a separator per argument. Large lists use the server as before.
-    if argv and request.checkouts and 2 * #table.concat(argv) + 3 * #argv >= 32767 then
-      request.checkouts = nil
-      return Job.viewer_argv("report", request, ctx)
-    end
-    return argv, err
-  end)
+  return open_pane(ctx, { report = name, plugin = args.plugin, limit = args.limit })
 end
 
 --- Show a background run that just started: its output in a floating pane (`M.open_run`).

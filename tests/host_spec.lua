@@ -95,6 +95,8 @@ local function fixture(fn)
       new_layer = function(layer)
         check(remote or f.local_pane, "the desktop tried to open a local command on Ubuntu")
         f.panes[#f.panes + 1] = table.concat(layer.layout.options.command, " ")
+        eq(layer.focus, not remote)
+        eq(f.panes[#f.panes]:find("defer_focus=true", 1, true) ~= nil, remote == true)
         if not f.no_pane then
           return {}
         end
@@ -206,6 +208,58 @@ T.test("a remote key action starts once, forwards options and follows the right 
     check(not f.jobs[2].remote and f.jobs[2].ctx == key)
     eq(#f.panes, 1)
     eq(f.menus[3].title, here .. " · Plugins: Sync")
+  end)
+end)
+
+T.test("only the initiating desktop queues the verified session for a local report or run", function()
+  fixture(function(f)
+    local views, selected = {}, {}
+    local response = '{"session_id":"session:desktop","window_id":"window:plugins"}'
+    f.replace(rex, "client", {
+      queue = function(name, args)
+        eq(name, "session.select")
+        eq(args.session_id, "session:desktop")
+        eq(args.window_id, "window:plugins")
+        selected[#selected + 1] = args
+      end,
+    })
+    f.replace(Process, "_backend", {
+      exec = function(argv, opts)
+        check(table.concat(argv, " "):find("cmd=desktop", 1, true))
+        eq(opts.env.REX_SERVER, false)
+        eq(opts.env.REX_BLOCK, false)
+        local input = assert(Util.json_decode(opts.stdin))
+        eq(input.client, "mac")
+        check(not input.session_id and not input.block_id and not input.server)
+        views[#views + 1] = input.view
+        return { ok = true, stdout = response }
+      end,
+    })
+    f.run("clutch_log", { "local" }, { plugin = "one", limit = 4 })
+    f.run("clutch_sync", { "local" })
+    eq(#selected, 2)
+    eq(#views, 2)
+    eq(views[1].report, "log")
+    eq(views[1].plugin, "one")
+    eq(views[1].limit, 4)
+    eq(views[2].job, "1-2-3")
+    eq(#f.jobs, 1)
+    eq(#f.panes, 0)
+    eq(#f.calls, 2)
+    response = '{"session_id":"","window_id":"window:plugins"}'
+    check(not require("clutch.desktop").open(desktop, { report = "status" }, {}))
+    f.run("clutch_status", { "remote" })
+    eq(#f.panes, 1)
+    eq(#selected, 2)
+    f.replace(Process, "_backend", {
+      exec = function()
+        return { ok = false }
+      end,
+    })
+    f.run("clutch_sync", { "local" })
+    eq(#selected, 2)
+    eq(#f.jobs, 2)
+    eq(f.menus[#f.menus].title, here .. " · Plugins: Sync")
   end)
 end)
 
@@ -330,7 +384,8 @@ T.test("a busy host shows its lock holder, and Last Background Run uses its own 
     end)
     f.run("clutch_update", { "remote" })
     f.run("clutch_job", { "remote" })
-    check(f.panes[1]:find("blocked=update host=ubuntu job=1-2-3", 1, true))
+    check(f.panes[1]:find("blocked=update", 1, true))
+    check(f.panes[1]:find("host=ubuntu job=1-2-3", 1, true))
     check(f.panes[2]:find("host=ubuntu job=4-5-6", 1, true))
   end)
 end)

@@ -53,7 +53,23 @@ cancel. The counts include clutch.rex itself.
 | Choice | What Sync changes | Where you see the result |
 | --- | --- | --- |
 | **ubuntu** | Ubuntu's plugin directory, lockfile and config | A floating pane in the Ubuntu session, or a picker if the pane is unavailable |
-| **This Mac** (**This PC** on Windows) | The desktop's plugin directory, lockfile and config | A picker on the desktop |
+| **This Mac** (**This PC** on Windows) | The desktop's plugin directory, lockfile and config | A floating pane in the desktop's **Clutch** session, or a picker if the pane is unavailable |
+
+When you choose the desktop from a remote pane, Clutch opens a **Plugins**
+tab in a dedicated **Clutch · This Mac** or **Clutch · This PC** session.
+Later visits reuse it. Closing a report or run leaves a plugin summary in
+the tab. Press `r` to refresh the summary (`r` then Enter on Windows). Close
+and reopen a report for fresh data. Asking again for a report or run that's
+still open brings its existing pane forward.
+
+Use Rex's Back command (⌥⌘[ on Mac) or the sidebar to return. Back follows
+pane history, so it can take more than one press. If a viewer comes forward
+without keyboard focus, click inside it before typing.
+
+Only the app that invoked the command switches sessions. The floating pane
+itself belongs to the session. Another client looking at the same window
+can see it too. To remove the desktop session, close it in Rex. Clutch
+creates a new one the next time you need it.
 
 The palette and key bindings ask once per command. **Plugins: Manage…** keeps
 your choice through its menus, including individual plugin operations and shell
@@ -93,8 +109,10 @@ plugin hides the second console that can stay open until the worker finishes.
 See [detached job launchers](writing-plugins.md#detached-job-launchers) for the API.
 
 Set `ui.pane = false` on the selected host to use Command Palette pickers
-instead. Clutch also uses pickers when it can't open a pane or when you
-choose the desktop while working in a remote session.
+instead. Clutch also uses pickers when it can't open a pane, identify the
+invoking app on the default desktop server, or verify a saved session
+after someone renames it or moves its Plugins pane. The operation stays on
+the chosen host.
 
 **If another operation is running**, the palette shows the job holding the
 [operation lock](#one-operation-at-a-time) when it can identify it. Otherwise

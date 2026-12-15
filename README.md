@@ -130,7 +130,10 @@ Open **Plugins: Manage…** in the Command Palette to manage everything or pick 
 single plugin. With a remote pane focused, the palette and key bindings
 [ask which host to manage](docs/operations.md#choosing-a-host). The focused
 pane's host comes first. From an Ubuntu pane, press Enter to sync **ubuntu**
-or choose **This Mac** to sync the Mac's plugins.
+or choose **This Mac** to sync the Mac's plugins. Ubuntu shows its floating
+pane in the current session. **This Mac** opens or reuses a local **Clutch**
+session for the same viewer. If a pane can't open, the palette shows the
+result on the chosen host.
 Install a version of Clutch with the host picker on both machines to use the
 remote option. A local pane skips this step. Terminal commands use the Rex
 server you connect to.

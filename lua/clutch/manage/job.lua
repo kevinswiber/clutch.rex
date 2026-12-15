@@ -653,6 +653,19 @@ function M.script_argv(cli, cmd, args, server, session)
       argv[#argv + 1] = k .. "=" .. v
     end
   end
+  -- Windows allows 32767 UTF-16 units. Budget twice the UTF-8 bytes for quoting,
+  -- plus quotes and a separator per argument. Large logs use the server.
+  if
+    Platform.windows
+    and cmd == "report"
+    and args
+    and args.checkouts
+    and 2 * #table.concat(argv) + 3 * #argv >= 32767
+  then
+    local short = Util.deepcopy(args)
+    short.checkouts = nil
+    return M.script_argv(cli, cmd, short, server, session)
+  end
   return argv
 end
 

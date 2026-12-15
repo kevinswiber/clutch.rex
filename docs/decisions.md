@@ -155,7 +155,8 @@ blocks, or picks up the other machine's address, when its session is on another 
 
 Revisited 2026-12-14 in decision 37. Choosing the session host starts the job
 inside that host's own action, where `server.status` identifies its local listener.
-Choosing the desktop keeps the fallback above.
+Choosing the desktop keeps the fallback above for background jobs. Decision 38
+describes how the viewer independently verifies the default desktop server.
 
 *Remaining limitation:* a desktop job started while the session is on another server reaches the wrong
 server, or none (it then shows as failed in Last Background Run), when the server running the
@@ -2250,9 +2251,8 @@ close than the run view, and nothing to build on when a view needs to act on a r
   starts, the pane stays unfocused until it is clicked.
 - A desktop action with `ctx.server` set cannot open its own viewer in that session.
   The command and files belong to the desktop, while `rex.session.new_layer` runs on the
-  session host. Choosing the desktop therefore keeps the picker fallback. As of
-  2026-12-14, choosing the session host lets its own action open the viewer there
-  (decision 37).
+  session host. The session host can open its own viewer there (decision 37).
+  A desktop viewer now opens in a separate local session (decision 38).
 - When a report falls back to a picker, Status lists plugins, Details lists facts,
   the shell overview lists loader lines, and Review Hooks lists files without their
   text. To read a hook in full, run `cmd=report report=shell plugin=NAME` with the
@@ -3062,3 +3062,43 @@ and closed with `q`.
 needs support on both hosts. An unavailable viewer falls back to a picker on
 the same target, with the existing limits on reading long reports and hook
 text. Revisit if Rex supplies a native host choice for configuration actions.
+
+## 38. Reuse a desktop session for viewers opened from a remote pane
+
+**2026-12-14.** Both choices in the host picker should open the same kind of
+viewer. A layer belongs to a window on one server. Choosing the desktop
+from a remote pane therefore needs a local window. Opening a new session
+for every command would fill the sidebar. Reusing an arbitrary existing
+session could interrupt unrelated work.
+
+Run a short local `rex do` helper with the originating server, session, block
+and client environment cleared and autostart disabled. Pass the initiating
+app ID and viewer request on stdin. Check the default server's local listener,
+the exact connected app, its platform and support for `session.select`. The
+helper opens the viewer and returns the session and window IDs. Only the
+initiating action queues `session.select` on its client. No client search by
+name, remote `client.perform` or automatic return is needed. Several clients
+can see a session's layout even though navigation is per client.
+
+Record the session, window and home block IDs in `desktop/session.json`
+under the state directory. Use a separate operation lock here so a run
+holding the plugin lock can still be watched. Keep a viewer's block and
+layer IDs and a digest of the request to bring it forward on another visit.
+A matching title alone never identifies a session. Create a replacement
+only when there is no record or a successful listing shows the session
+is gone. A renamed session, moved home block, busy lock or unreadable record
+falls back to the picker. Never repeat the operation to display its result.
+
+Rex for Mac sometimes kept keyboard focus underneath the viewer even while
+the server reported the viewer focused. Repeating the same focus request
+left the session revision unchanged. For new cross-host viewers, create
+the layer without focus and let the viewer request it after 300 ms. This
+wait runs in the viewer process. A slow switch or returning to an already
+open layer can still require a click. Revisit if Rex can target a specific
+block as part of client navigation.
+
+**Trade-offs.** The desktop session stays in the sidebar with an idle Plugins
+tab. It refreshes on request and performs no polling. A raised report keeps
+its original snapshot. Rex's native Back history can include both the home
+pane and the viewer. A custom server outside the default desktop connection
+may get the picker instead.
