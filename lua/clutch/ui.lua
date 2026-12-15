@@ -309,6 +309,9 @@ local function open_pane(ctx, request)
   if type(pane) ~= "table" then
     return false, "ui.pane is off"
   end
+  if ctx and ctx.server ~= nil and not Config.use_desktop_session() then
+    return false, "ui.pane.cross_host is set to picker"
+  end
   if Platform.windows and request.report == "log" then
     request.checkouts = log_checkouts(request.plugin)
   end

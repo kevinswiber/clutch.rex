@@ -46,16 +46,46 @@ callers get the data directly. `clutch_clean dry_run=true` is also a report.
 
 ### Choosing a host
 
-When a pane on **ubuntu** has focus in Rex for Mac, **Plugins: Sync** offers
-two choices. **ubuntu** is selected first. Press Enter to confirm or Esc to
-cancel. The counts include clutch.rex itself.
+With an **ubuntu** pane focused in Rex for Mac, **Plugins: Sync** offers
+two choices by default. **ubuntu** is selected first. Press Enter to confirm
+or Esc to cancel. The counts include clutch.rex itself.
 
 | Choice | What Sync changes | Where you see the result |
 | --- | --- | --- |
 | **ubuntu** | Ubuntu's plugin directory, lockfile and config | A floating pane in the Ubuntu session, or a picker if the pane is unavailable |
 | **This Mac** (**This PC** on Windows) | The desktop's plugin directory, lockfile and config | A floating pane in the desktop's **Clutch** session, or a picker if the pane is unavailable |
 
-When you choose the desktop from a remote pane, Clutch opens a **Plugins**
+#### Always use the focused pane's server
+
+To skip the host question, set `ui.host` to `"current"` in the desktop's
+existing `setup` options. With Ubuntu focused, **Plugins: Sync** now runs on
+Ubuntu. Focus a Mac pane to sync the Mac. If Clutch can't reach a compatible
+installation on Ubuntu, the command stops. Other menus and confirmations
+still appear.
+
+```lua
+ui = { host = "current" },
+```
+
+#### Choose a host without switching sessions
+
+To keep the host question but avoid switching sessions, use this alternative
+in the desktop's options. Choosing **This Mac** shows the Mac's results in
+the picker. Choosing **ubuntu** still uses Ubuntu's own pane settings.
+
+```lua
+ui = { host = "ask", pane = { cross_host = "picker" } },
+```
+
+The defaults are `ui.host = "ask"` and `ui.pane.cross_host = "session"`.
+The host picker shows where reports will appear. The cross-host setting
+only applies when you choose the desktop from a remote pane. An invalid
+host setting logs a warning and asks. An invalid cross-host setting logs
+a warning and uses the picker.
+
+#### The desktop Clutch session
+
+With the default settings, choosing the desktop opens a **Plugins**
 tab in a dedicated **Clutch · This Mac** or **Clutch · This PC** session.
 Later visits reuse it. Closing a report or run leaves a plugin summary in
 the tab. Press `r` to refresh the summary (`r` then Enter on Windows). Close
@@ -71,15 +101,16 @@ itself belongs to the session. Another client looking at the same window
 can see it too. To remove the desktop session, close it in Rex. Clutch
 creates a new one the next time you need it.
 
-The palette and key bindings ask once per command. **Plugins: Manage…** keeps
-your choice through its menus, including individual plugin operations and shell
-hook approvals. The host appears in picker and pane titles.
-Open **Plugins: Last Background Run** and choose the
-same host to check on a previous Sync.
+#### Host selection and availability
+
+In `"ask"` mode the palette and key bindings ask once per remote command.
+**Plugins: Manage…** keeps your choice through its menus, including individual
+plugin operations and shell hook approvals. The host appears in picker and pane titles.
+Open **Plugins: Last Background Run** on the same host to check on a previous Sync.
 
 For the remote option, install a version of clutch.rex with host selection on
-both machines and enable its actions on both. An unavailable host stays first
-and is marked **Remote unavailable**. Pressing Enter there shows an error and
+both machines and enable its actions on both. In the host picker an unavailable
+host stays first and is marked **Remote unavailable**. Pressing Enter there shows an error and
 runs nothing. You can still select the desktop explicitly. If a connection
 drops after you choose the remote host, check its last run before trying again.
 Clutch never retries a remote operation on the desktop.

@@ -75,8 +75,8 @@ local function probe(ctx)
   end
 end
 
-local function subtitle(n, kind)
-  return ("%d plugin%s · %s configuration"):format(n, n == 1 and "" or "s", kind)
+local function subtitle(n, destination)
+  return ("%d plugin%s · %s"):format(n, n == 1 and "" or "s", destination)
 end
 
 --- Called once at an interactive action's entry. Keep ctx.server on the local path:
@@ -86,16 +86,22 @@ end
 function M.choose(ctx, title, pick)
   local ok, host, info = pcall(probe, ctx)
   local name = Pane.reveal(ctx.server or "")
-  -- Enter selects the first row. Losing the remote must never make Enter run a desktop command.
-  local choice = pick(nil, title, {
-    {
-      id = "remote",
-      title = name,
-      subtitle = ok and info and subtitle(info.count, "Remote") or "Remote unavailable · Check Clutch on this host",
-      icon = "server",
-    },
-    { id = "local", title = local_name(), subtitle = subtitle(count(), "Local"), icon = "terminal" },
-  }, "Choose where to run this command")
+  -- "current" is exactly the same choice as Enter, including the probe and
+  -- connection checks. Losing the session host must never select the desktop.
+  local choice = "remote"
+  if not Config.options.ui or Config.options.ui.host ~= "current" then
+    local destination = Config.use_desktop_session() and "Reports in Clutch session" or "Reports in picker"
+    choice = pick(nil, title, {
+      {
+        id = "remote",
+        title = name,
+        subtitle = ok and info and subtitle(info.count, "Current session")
+          or "Remote unavailable · Check Clutch on this host",
+        icon = "server",
+      },
+      { id = "local", title = local_name(), subtitle = subtitle(count(), destination), icon = "terminal" },
+    }, "Choose where to run this command")
+  end
   if choice == "local" then
     return ctx
   elseif choice == "remote" then

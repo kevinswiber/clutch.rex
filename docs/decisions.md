@@ -3022,7 +3022,11 @@ built-in path because it precedes plugin startup.
 In Rex for Mac and Windows the desktop loads the palette action even when a
 remote pane has focus. Both machines can have their own plugin configurations.
 Focus tells us where the session lives. It cannot tell us which plugins the
-user wants to change. Ask once at the start of a palette or key action.
+user wants to change. Ask once at the start of a palette or key action by
+default (`ui.host = "ask"`). Users who always want the focused pane's
+installation can set `ui.host = "current"` on the desktop. This skips only
+the host question. It follows the same probe, identity checks and failure
+path as confirming the session host. An unknown value warns and asks.
 Local panes and API calls keep their existing behavior.
 
 Put the focused session's host first and keep the desktop second. Enter
@@ -3065,11 +3069,18 @@ text. Revisit if Rex supplies a native host choice for configuration actions.
 
 ## 38. Reuse a desktop session for viewers opened from a remote pane
 
-**2026-12-14.** Both choices in the host picker should open the same kind of
-viewer. A layer belongs to a window on one server. Choosing the desktop
+**2026-12-14.** By default both choices in the host picker open the same kind
+of viewer. A layer belongs to a window on one server. Choosing the desktop
 from a remote pane therefore needs a local window. Opening a new session
 for every command would fill the sidebar. Reusing an arbitrary existing
 session could interrupt unrelated work.
+
+The desktop's `ui.pane.cross_host` defaults to `"session"`. Set it to
+`"picker"` to keep focus in the current session. An unknown value warns and
+uses the picker. The host picker previews the report destination. This
+preference affects only the presentation of desktop results requested from
+a remote pane. It cannot redirect the operation or disable same-host panes.
+`ui.pane = false` still disables both kinds of viewer on that installation.
 
 Run a short local `rex do` helper with the originating server, session, block
 and client environment cleared and autostart disabled. Pass the initiating

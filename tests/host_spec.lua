@@ -11,6 +11,8 @@ package.path = root_dir
   .. package.path
 
 local clutch = require("clutch")
+local Config = require("clutch.core.config")
+local Desktop = require("clutch.desktop")
 local Fs = require("clutch.core.fs")
 local Job = require("clutch.manage.job")
 local Manage = require("clutch.manage")
@@ -28,13 +30,14 @@ local listener = "unix:///session-host.sock"
 
 -- The same app has different client IDs on the two servers. Only the host that
 -- received client.action may supply an address, start a viewer or change plugins.
-local function fixture(fn)
+local function fixture(fn, ui)
   local saved, undo = rex, {}
   local f = {
     menus = {},
     calls = {},
     jobs = {},
     panes = {},
+    warnings = {},
     choices = {},
     instance = "server-1",
     client = "there",
@@ -74,6 +77,11 @@ local function fixture(fn)
   end
   local fake = {
     exec = saved and saved.exec,
+    log = function(level, msg)
+      if level == "warn" then
+        f.warnings[#f.warnings + 1] = msg
+      end
+    end,
     action = function(spec)
       f.actions[spec.name] = spec
     end,
@@ -139,7 +147,7 @@ local function fixture(fn)
     return { started = true, cmd = cmd, id = "1-2-3" }
   end)
   local ok, err = pcall(function()
-    clutch.setup({}, T.options(T.tmp, { actions = { enabled = true } }))
+    clutch.setup({}, T.options(T.tmp, { actions = { enabled = true }, ui = ui }))
     fn(f)
   end)
   _G.rex = saved
@@ -157,6 +165,7 @@ end
 
 T.test("every interactive command offers the session host first and Escape cancels", function()
   fixture(function(f)
+    eq(Config.options.ui.host, "ask")
     for name, spec in pairs(f.actions) do
       local before = #f.calls
       f.run(name, {})
@@ -166,10 +175,10 @@ T.test("every interactive command offers the session host first and Escape cance
       eq(menu.title, spec.title)
       eq(menu.items[1].id, "remote")
       eq(menu.items[1].title, "ubuntu")
-      eq(menu.items[1].subtitle, "1 plugin · Remote configuration")
+      eq(menu.items[1].subtitle, "1 plugin · Current session")
       eq(menu.items[2].id, "local")
       eq(menu.items[2].title, here)
-      eq(menu.items[2].subtitle, "1 plugin · Local configuration")
+      eq(menu.items[2].subtitle, "1 plugin · Reports in Clutch session")
     end
     eq(#f.jobs, 0)
     eq(#f.panes, 0)
@@ -183,6 +192,75 @@ T.test("every interactive command offers the session host first and Escape cance
     eq(#f.jobs, 1)
     check(not f.jobs[1].remote)
   end)
+end)
+
+T.test("current skips only the host choice for palette commands and keys", function()
+  fixture(function(f)
+    f.run("clutch_status", {})
+    eq(f.calls[1].host_op, "probe")
+    eq(f.calls[2].host_op, "report")
+    check(f.panes[1]:find("host=ubuntu", 1, true))
+    local key = Util.deepcopy(desktop)
+    key.origin = "key"
+    f.run("clutch_sync", {}, nil, key)
+    eq(#f.menus, 0)
+    eq(#f.jobs, 1)
+    check(f.jobs[1].remote)
+    eq(f.jobs[1].ctx.listener, listener)
+    f.replace(Manage, "status", function()
+      f.on_host()
+      return { plugins = {}, root = "/remote", to_clean = {} }
+    end)
+    f.replace(Job, "last", function()
+      f.on_host()
+    end)
+    f.run("clutch", { "status" })
+    eq(#f.menus, 1)
+    eq(f.menus[1].title, "Remote · ubuntu · Plugins (clutch)")
+    eq(#f.panes, 3)
+
+    local calls = #f.calls
+    f.local_pane = true
+    f.run("clutch_sync", {}, nil, { origin = "palette" })
+    f.run("clutch_sync", {}, nil, { origin = "api", server = "ubuntu" })
+    eq(#f.calls, calls)
+    eq(#f.jobs, 3)
+    check(not f.jobs[2].remote and not f.jobs[3].remote)
+    eq(#f.panes, 4)
+  end, { host = "current", pane = { cross_host = "picker" } })
+end)
+
+T.test("current never falls back to the desktop when the remote is unavailable or changes", function()
+  fixture(function(f)
+    f.respond(function()
+      error("offline")
+    end)
+    local ok, err = pcall(f.run, "clutch_sync", {})
+    check(not ok and tostring(err):find("Cannot reach a compatible Clutch on ubuntu"), err)
+    f.respond(function(args)
+      if args.host_op == "probe" then
+        f.respond(nil)
+        return { result = { protocol = 1, instance = f.instance, client = "stale", count = 1 } }
+      end
+      error("unexpected request")
+    end)
+    ok, err = pcall(f.run, "clutch_sync", {})
+    check(not ok and tostring(err):find("connection changed"), err)
+    eq(#f.menus, 0)
+    eq(#f.jobs, 0)
+    eq(#f.panes, 0)
+  end, { host = "current" })
+end)
+
+T.test("invalid host and viewer preferences warn and keep the user in the picker", function()
+  fixture(function(f)
+    eq(#f.warnings, 2)
+    check(f.warnings[1]:find("ui.host", 1, true))
+    check(f.warnings[2]:find("ui.pane.cross_host", 1, true))
+    f.run("clutch_sync", {})
+    eq(#f.jobs, 0)
+    eq(f.menus[1].items[2].subtitle, "1 plugin · Reports in picker")
+  end, { host = "currnet", pane = { cross_host = "typo" } })
 end)
 
 T.test("a remote key action starts once, forwards options and follows the right run", function()
@@ -213,6 +291,7 @@ end)
 
 T.test("only the initiating desktop queues the verified session for a local report or run", function()
   fixture(function(f)
+    eq(Config.options.ui.pane.cross_host, "session")
     local views, selected = {}, {}
     local response = '{"session_id":"session:desktop","window_id":"window:plugins"}'
     f.replace(rex, "client", {
@@ -261,6 +340,59 @@ T.test("only the initiating desktop queues the verified session for a local repo
     eq(#f.jobs, 2)
     eq(f.menus[#f.menus].title, here .. " · Plugins: Sync")
   end)
+end)
+
+T.test("cross_host picker keeps desktop reports and runs in the picker without changing same-host panes", function()
+  fixture(function(f)
+    local launches = 0
+    f.replace(Desktop, "open", function()
+      launches = launches + 1
+      return true
+    end)
+    f.replace(Manage, "log", function()
+      return { one = { { short = "abc", subject = "desktop commit", author = "A", date = "now" } } }
+    end)
+    f.run("clutch_log", { "local" }, { plugin = "one" })
+    eq(launches, 0)
+    eq(f.menus[1].items[2].subtitle, "1 plugin · Reports in picker")
+    eq(f.menus[2].title, here .. " · Log: one")
+    eq(f.menus[2].items[1].title, "abc  desktop commit")
+    local key = Util.deepcopy(desktop)
+    key.origin = "key"
+    f.run("clutch_sync", { "local" }, nil, key)
+    eq(launches, 0)
+    eq(#f.jobs, 1)
+    check(not f.jobs[1].remote)
+    eq(f.menus[4].title, here .. " · Plugins: Sync")
+    eq(#f.panes, 0)
+    eq(#f.calls, 2)
+
+    f.run("clutch_status", { press_enter })
+    check(f.panes[1]:find("host=ubuntu", 1, true))
+    f.local_pane = true
+    f.run("clutch_status", {}, nil, { origin = "palette" })
+    eq(#f.panes, 2)
+    check(not f.panes[2]:find("host=", 1, true))
+  end, { pane = { cross_host = "picker" } })
+end)
+
+T.test("custom pane bounds retain the session default and pane=false disables it", function()
+  fixture(function(f)
+    local bounds
+    f.replace(Desktop, "open", function(_, _, b)
+      bounds = b
+      return true
+    end)
+    f.run("clutch_status", { "local" })
+    eq(bounds[1], 0.25)
+    eq(#f.menus, 1)
+  end, { pane = { bounds = { 0.25, 0, 0.5, 1 } } })
+  fixture(function(f)
+    f.run("clutch_sync", { "local" })
+    eq(f.menus[1].items[2].subtitle, "1 plugin · Reports in picker")
+    eq(f.menus[2].title, here .. " · Plugins: Sync")
+    eq(#f.panes, 0)
+  end, { pane = false })
 end)
 
 T.test("nested management, dry runs, picker fallback and reload use only the selected installation", function()
@@ -462,7 +594,7 @@ else
       picks={"enter","plugin","plugin:remote-only","details"}
       actions.clutch.run(ctx)
       assert(#picks==0)
-      picks={"enter"}
+      require("clutch.core.config").options.ui.host="current"
       local job=actions.clutch_sync.run(ctx,{reload=false})
       assert(job.started,job.error)
       assert(#picks==0)

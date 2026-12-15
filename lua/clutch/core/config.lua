@@ -126,10 +126,13 @@ function M.build_defaults()
     },
     -- How the Plugins actions show their work.
     ui = {
-      -- A background run's output opens in a floating pane over the active window, placed at
-      -- `bounds`: { x, y, width, height } as fractions of the window. `pane = false` reports
-      -- in the Command Palette instead.
+      -- From a remote pane, ask which installation to manage or use the current session's host.
+      host = "ask",
+      -- Reports and background runs use floating panes. Set pane = false for pickers only.
       pane = {
+        -- When the desktop is chosen from a remote pane, use its Clutch session or a picker.
+        cross_host = "session",
+        -- x, y, width, height as fractions of the window.
         bounds = { 0.15, 0.15, 0.7, 0.7 },
       },
     },
@@ -184,10 +187,29 @@ function M.reset()
   }
 end
 
+--- The host picker describes the same destination the viewer will use.
+function M.use_desktop_session()
+  local pane = M.options.ui and M.options.ui.pane
+  return type(pane) == "table" and pane.cross_host == "session"
+end
+
 ---@param opts? table
 function M.setup(opts)
   M.defaults = M.build_defaults()
   M.options = Util.tbl_deep_extend("force", M.defaults, opts or {})
+
+  local ui = M.options.ui
+  if type(ui) == "table" then
+    if ui.host ~= "ask" and ui.host ~= "current" then
+      Util.log("warn", 'ui.host must be "ask" or "current". Asking which host to manage.')
+      ui.host = "ask"
+    end
+    local pane = ui.pane
+    if type(pane) == "table" and pane.cross_host ~= "session" and pane.cross_host ~= "picker" then
+      Util.log("warn", 'ui.pane.cross_host must be "session" or "picker". Using the picker.')
+      pane.cross_host = "picker"
+    end
+  end
 
   if type(M.options.spec) == "string" then
     M.options.spec = { import = M.options.spec }
