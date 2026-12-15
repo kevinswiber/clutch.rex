@@ -42,6 +42,7 @@ M.MODULES = {
   "clutch.core.sha256",
   "clutch.core.source",
   "clutch.core.spec",
+  "clutch.core.strict",
   "clutch.core.util",
   "clutch.core.win",
   "clutch.manage",

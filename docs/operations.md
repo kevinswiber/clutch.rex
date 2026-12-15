@@ -584,6 +584,28 @@ commit at startup, during `clutch.load` and on a lazy `require()`. Modified
 tracked files, unreadable working trees, and untracked or ignored Lua files
 anywhere in the checkout prevent loading.
 
+Clutch checks metadata even for lazy plugins and in background runs. It tries
+`pkg.files` in order, including custom filenames. Use plain relative paths and
+the exact spelling in Git. The first file must be a regular file in the locked
+commit and match it byte for byte. A deleted or unreadable first choice stops
+discovery. Clutch never runs a later file to replace it. Local directories,
+development checkouts and links to local plugins keep their usual trust model.
+
+**If Clean is deferred**, read the reason in the preview or run summary.
+A missing checkout, rejected metadata or a checkout changed during the run
+can hide a dependency. Before removing directories or pruning pins, Clutch
+checks whether the selected metadata changed since it read the spec.
+It keeps unclaimed directories and lockfile entries until it can read the spec again. Install missing plugins or repair
+the checkout, reload and preview Clean again. If a helper added by metadata
+has its own metadata, declare that helper in your spec so Clutch can check
+its dependencies before cleaning. Use `lazy = true` to keep it on demand.
+After repairing a plugin, reload and run **Restore from Lockfile** again if
+a helper from its metadata is still at the wrong commit.
+
+During repair, a previously active, approved shell hook can stay active if its
+file still matches the approved digest. Clutch checks the repaired metadata
+before using its shell paths. Revoke approval to stop using the hook.
+
 On the first read of each module or `plugin/*.lua` file, HEAD must still be the
 verified commit. After config load, the loader also checks that the file is
 a regular file in the locked commit and runs the exact bytes it checked.

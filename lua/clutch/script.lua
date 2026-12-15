@@ -359,6 +359,9 @@ end
 formatters["self-update"] = formatters.update
 
 function formatters.clean(lines, res)
+  if res.deferred then
+    add(lines, "skipped", "Clean: " .. res.deferred)
+  end
   add_names(lines, res.dry_run and "would rm" or "removed", res.removed)
   add_failed(lines, res)
   add_lock(lines, res)

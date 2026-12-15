@@ -2,6 +2,7 @@ local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Platform = require("clutch.core.platform")
 local Source = require("clutch.core.source")
+local Strict = require("clutch.core.strict")
 local Util = require("clutch.core.util")
 
 ---@class ClutchCoreSpec
@@ -156,6 +157,11 @@ end
 
 function Spec:error(msg)
   self:log("error", msg)
+  -- guard_metadata is set after the user's spec has resolved. A rejected
+  -- fragment during metadata discovery can hide a dependency from Clean.
+  if self.guard_metadata then
+    self.incomplete_metadata = self.incomplete_metadata or msg
+  end
 end
 
 function Spec:warn(msg)
@@ -990,13 +996,23 @@ local PKG_ALLOWED_FIELDS = {
 ---@param raw table
 ---@param pkg_path string
 ---@param spec_loader table
+---@param depth? number
 ---@return table? sanitized
 ---@return table? pkg_shell
-local function sanitize_pkg_spec(raw, pkg_path, spec_loader)
+local function sanitize_pkg_spec(raw, pkg_path, spec_loader, depth)
+  depth = depth or 0
+  local guarded = spec_loader.guard_metadata
+  -- Lua metadata can be cyclic. Do not treat a truncated list as complete.
+  if guarded and depth > 16 then
+    return nil
+  end
   local out = {}
   local pkg_shell = nil
   for k, v in pairs(raw) do
-    if not PKG_ALLOWED_FIELDS[k] then
+    if guarded and type(k) == "number" and (k ~= 1 or type(v) ~= "string" or v == "") then
+      -- A malformed list can hide declarations. Never interpret it as an empty spec.
+      return nil
+    elseif not PKG_ALLOWED_FIELDS[k] then
       spec_loader:warn("Ignoring disallowed field `" .. tostring(k) .. "` in " .. pkg_path)
     elseif k == "shell" then
       if type(v) == "table" then
@@ -1013,21 +1029,26 @@ local function sanitize_pkg_spec(raw, pkg_path, spec_loader)
         end
       end
     elseif k == "dependencies" then
-      if type(v) == "string" then
+      if type(v) == "string" and (not guarded or v ~= "") then
         out.dependencies = v
-      elseif type(v) == "table" then
+      elseif type(v) == "table" and (not guarded or Util.is_list(v)) then
         local deps = {}
         for _, item in ipairs(v) do
-          if type(item) == "string" then
+          if type(item) == "string" and (not guarded or item ~= "") then
             deps[#deps + 1] = item
           elseif type(item) == "table" then
-            local clean_dep = sanitize_pkg_spec(item, pkg_path, spec_loader)
-            if clean_dep then
-              deps[#deps + 1] = clean_dep
+            local clean_dep = sanitize_pkg_spec(item, pkg_path, spec_loader, depth + 1)
+            if not clean_dep or (guarded and not (clean_dep[1] or clean_dep.name)) then
+              return nil
             end
+            deps[#deps + 1] = clean_dep
+          elseif guarded then
+            return nil
           end
         end
         out.dependencies = deps
+      elseif guarded then
+        return nil
       end
     elseif k == "opts" then
       local clean_opts, err = sanitize_plain_data(v)
@@ -1045,13 +1066,10 @@ end
 
 --- Load and execute a plugin metadata file in an empty Lua sandbox (no globals, no bytecode).
 ---@param pkg_path string
+---@param content string
 ---@return any result
 ---@return string? err
-local function load_sandboxed_data_file(pkg_path)
-  local content, rerr = Fs.read_file(pkg_path)
-  if not content then
-    return nil, rerr or "failed to read file"
-  end
+local function load_sandboxed_data_file(pkg_path, content)
   -- Reject precompiled Lua bytecode chunks.
   if content:sub(1, 1) == "\27" then
     return nil, "binary bytecode chunks are not allowed in plugin metadata"
@@ -1081,56 +1099,177 @@ local function load_sandboxed_data_file(pkg_path)
   return ret, nil
 end
 
---- Load optional package metadata (`clutch.lua` / `rex-plugin.lua`) from installed plugin dirs.
---- Evaluated in an empty Lua sandbox with strict field allowlisting.
+--- Find the first file, including a file that exists but cannot be read.
+---@param dir string
+---@param files string[]
+---@return string? path
+---@return string? bytes
+---@return string? error
+local function read_first(dir, files)
+  for _, name in ipairs(files) do
+    local path = Util.join(dir, name)
+    local bytes, err, missing = Fs.read_all(path)
+    if not missing then
+      return path, bytes, err
+    end
+  end
+end
+
+--- Select one file in configured order. Once selected, only these bytes may run.
+---@param plugin table
+---@param files string[]
+---@param guarded boolean
+---@return string? path
+---@return string? bytes
+---@return string? error
+---@return string? head
+local function read_package(plugin, files, guarded)
+  -- Match update_state's classification before it has scanned the plugin root.
+  local prefix = Platform.fold(Config.options.root .. "/")
+  if Strict.enabled() and Platform.fold(plugin.dir:sub(1, #prefix)) == prefix then
+    plugin._.is_local = Fs.is_symlink(plugin.dir)
+  end
+  if Strict.enabled() and not plugin._.is_local then
+    for _, name in ipairs(files) do
+      if not is_safe_rel_path(name) or Util.norm(name) ~= name then
+        return nil, nil, "strict_lockfile: expected a plain relative metadata filename in pkg.files"
+      end
+    end
+    return Strict.metadata(plugin, files)
+  end
+  if guarded then
+    return read_first(plugin.dir, files)
+  end
+  for _, fname in ipairs(files) do
+    local path = Util.join(plugin.dir, fname)
+    if Fs.fast_file_exists(path) then
+      return path, Fs.read_file(path)
+    end
+  end
+end
+
+--- Load optional package metadata from installed plugin dirs. Neither Clean nor a
+--- lockfile writer may infer that an undeclared dependency is unused after a refusal.
+---@param plugin table
+---@param files string[]
+---@param probe_only? boolean check for metadata without evaluating it
+function Spec:load_package(plugin, files, probe_only)
+  local guarded = self.guard_metadata
+  local function unavailable(message)
+    if not probe_only and Strict.enabled() and not plugin._.is_local then
+      plugin._.pkg_unavailable = true
+    end
+    if guarded then
+      self.incomplete_metadata = self.incomplete_metadata or message
+    end
+  end
+  if guarded and Platform.kind(plugin.dir) ~= "directory" then
+    unavailable(("Install or repair plugin `%s` and reload to read its dependencies."):format(plugin.name))
+    return
+  end
+  local path, bytes, err, head = read_package(plugin, files, guarded)
+  if guarded and not err then
+    -- Remember absence too. An earlier choice can appear before we take the operation lock.
+    self.metadata_inputs = self.metadata_inputs or {}
+    self.metadata_inputs[plugin] = { files = files, path = path, bytes = bytes, head = head }
+  end
+  if not path and not err then
+    return
+  end
+  if probe_only and not err then
+    unavailable(("Add `%s` to your spec and reload to check its metadata before cleaning."):format(plugin.name))
+    return
+  end
+  local spec
+  if path and bytes then
+    spec, err = load_sandboxed_data_file(path, bytes)
+  end
+  if err or type(spec) ~= "table" then
+    if err or guarded then
+      local message = "Failed to load " .. (path or plugin.name) .. ": " .. (err or "expected a metadata table")
+      self:warn(message)
+      unavailable(message)
+    end
+    return
+  end
+  ---@cast path string
+  local items = {}
+  if guarded or spec[1] or spec.name or spec.opts or spec.dependencies or spec.main or spec.shell then
+    items[1] = spec
+  elseif Util.is_list(spec) then
+    items = spec
+  end
+  for _, item in ipairs(items) do
+    if type(item) == "table" then
+      local clean, pkg_shell = sanitize_pkg_spec(item, path, self)
+      if not clean then
+        local message = "Invalid or deeply nested dependencies in " .. path
+        self:warn(message)
+        unavailable(message)
+        return
+      end
+      if not clean[1] and not clean.name then
+        clean.name = plugin.name
+      end
+      local target = self:add_fragment(clean, { is_pkg = true })
+      if target and pkg_shell then
+        target._.pkg_shell = pkg_shell
+      end
+      self._added_pkg = true
+    end
+  end
+end
+
+--- A repair can bring back a shell declaration before the next config load.
+--- Recheck in a scratch spec. Only the supplier's shell paths may cross back.
+--- In particular, never clear a loader rejection or expand this operation's plan.
+function M.refresh_shell()
+  for _, plugin in pairs(Config.plugins) do
+    if plugin._.retry_shell and plugin._.installed and not plugin._.is_local then
+      plugin._.retry_shell = nil
+      local fresh = Spec.new()
+      fresh.guard_metadata = true
+      local supplier = assert(fresh:add_fragment({ name = plugin.name, url = plugin.url }))
+      supplier.dir = plugin.dir
+      fresh:load_package(supplier, Config.options.pkg.files)
+      plugin._.pkg_unavailable = supplier._.pkg_unavailable
+      -- Sync may install before it writes a new pin. The later sync can retry.
+      plugin._.retry_shell = supplier._.pkg_unavailable
+      plugin._.pkg_shell = supplier._.pkg_shell
+    end
+  end
+end
+
 function Spec:load_pkg_specs()
   if not Config.options.pkg.enabled then
     return
   end
   local files = Config.options.pkg.files or { "clutch.lua", "rex-plugin.lua" }
-  local added = false
-  local snapshot = Util.tbl_values(self.plugins)
-  for _, plugin in ipairs(snapshot) do
+  if #files == 0 then
+    return
+  end
+  self.guard_metadata = Strict.enabled()
+  for _, plugin in ipairs(Util.tbl_values(self.plugins)) do
     if plugin.dir and not plugin.virtual and not self._pkg_loaded[plugin.dir] then
       self._pkg_loaded[plugin.dir] = true
-      for _, fname in ipairs(files) do
-        local pkg_path = Util.join(plugin.dir, fname)
-        if Fs.fast_file_exists(pkg_path) then
-          local spec, err = load_sandboxed_data_file(pkg_path)
-          if err then
-            self:warn("Failed to load " .. pkg_path .. ": " .. err)
-          elseif type(spec) == "table" then
-            local items = {}
-            if spec[1] or spec.name or spec.opts or spec.dependencies or spec.main or spec.shell then
-              items[1] = spec
-            elseif Util.is_list(spec) then
-              for _, item in ipairs(spec) do
-                if type(item) == "table" then
-                  items[#items + 1] = item
-                end
-              end
-            end
-            for _, item in ipairs(items) do
-              local clean, pkg_shell = sanitize_pkg_spec(item, pkg_path, self)
-              if clean then
-                if not clean[1] and not clean.name then
-                  clean.name = plugin.name
-                end
-                local target = self:add_fragment(clean, { is_pkg = true })
-                if target and pkg_shell then
-                  target._.pkg_shell = pkg_shell
-                end
-                added = true
-              end
-            end
+      self:load_package(plugin, files)
+    end
+  end
+  if self._added_pkg then
+    self:rebuild()
+    -- Only user declarations supply metadata. An implicit helper might
+    -- itself have dependencies. Check for that uncertainty without giving
+    -- its metadata another round of automatic installations.
+    if self.guard_metadata and not self.incomplete_metadata then
+      for _, plugin in pairs(self.plugins) do
+        if plugin.dir and not self._pkg_loaded[plugin.dir] then
+          self:load_package(plugin, files, true)
+          if self.incomplete_metadata then
+            break
           end
-          break
         end
       end
     end
-  end
-  if added then
-    self:rebuild()
   end
 end
 
@@ -1219,6 +1358,32 @@ function M.resolve_map(plugin, field)
     end
   end
   return acc
+end
+
+--- A worker parses the spec before acquiring the lock. Check the inputs again
+--- under the lock before Clean and pin pruning, without evaluating any metadata.
+--- A stale graph stays incomplete until the next parse, even after a second scan.
+function M.check_metadata()
+  local spec = Config.spec
+  if not spec or spec.incomplete_metadata then
+    return
+  end
+  for plugin, input in pairs(spec.metadata_inputs or {}) do
+    local path, bytes, err = read_first(plugin.dir, input.files)
+    if
+      err
+      or path ~= input.path
+      or bytes ~= input.bytes
+      or Platform.kind(plugin.dir) ~= "directory"
+      or (input.head and not Strict.still_locked(plugin, input.head))
+    then
+      spec.incomplete_metadata = ("Reload to read the dependencies of `%s` after its checkout changed."):format(
+        plugin.name
+      )
+      Config.to_clean = {}
+      return
+    end
+  end
 end
 
 --- Inspect `Config.options.root` once and update installed / to_clean state for all plugins.
@@ -1358,6 +1523,11 @@ function M.update_state()
   end
 
   Config.to_clean = {}
+  -- An unavailable manifest can be the only declaration of any of these directories.
+  -- A later scan (including Sync's) must not turn that uncertainty into permission to delete.
+  if Config.spec and Config.spec.incomplete_metadata then
+    return
+  end
   local clean_names = Util.tbl_keys(unclaimed)
   table.sort(clean_names)
   for _, name in ipairs(clean_names) do

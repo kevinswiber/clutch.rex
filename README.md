@@ -165,7 +165,8 @@ For example, `rex -S ubuntu do clutch_status --json` selects Ubuntu directly.
 **Before cleaning**, run `rex do clutch_clean dry_run=true --json` to see which
 directories **Clean Unused** or **Sync** would remove. **Sync** cleans the whole
 plugin directory even when you name one plugin. Use **Install** if you only
-want to add missing plugins.
+want to add missing plugins. With [strict lockfile checks](docs/operations.md#lockfile-integrity),
+Clutch defers cleanup if it cannot tell which dependencies you still need.
 
 ### From a terminal
 
@@ -295,7 +296,7 @@ require("clutch").setup({ { import = "plugins" } }, {
 | `pkg.enabled` | `true` | Read [plugin metadata](docs/writing-plugins.md#plugin-metadata-clutchlua) from installed plugins |
 | `pkg.files` | `{ "clutch.lua", "rex-plugin.lua" }` | Metadata filenames to look for |
 | `security.lockfile_install` | `true` | Install the exact commits in the lockfile (Restore from Lockfile always does) |
-| `security.strict_lockfile` | `false` | Refuse to load a plugin whose checkout differs from the lockfile or has local edits |
+| `security.strict_lockfile` | `false` | Check managed plugins against the lockfile before reading metadata and loading code |
 | `security.verify_signature` | `false` | Require signed commits or tags for every plugin |
 | `security.allow_insecure_urls` | `false` | Allow `http://` and `git://` URLs |
 | `actions.enabled` | `true` | Register the **Plugins:** commands |

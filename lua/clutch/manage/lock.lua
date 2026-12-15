@@ -175,25 +175,11 @@ local function update(opts)
     before[name] = pins(entry)
   end
 
-  -- Preserve disabled and ignored optional plugin entries; drop removed plugins. clutch.rex's
-  -- own entry stays too: a development checkout (see below) keeps the one from the bootstrap copy.
-  -- A configured remote plugin keeps its entry until the loop below reads a replacement commit
-  -- from its checkout: one that isn't installed (its install failed, or its directory was
-  -- removed) or whose directory isn't a readable repository (say, an empty directory) keeps its
-  -- pin, so the next install or restore still gets the locked commit.
-  -- So does the entry of a declaration ignored because its name differs from another plugin's
-  -- only in letter case (`Spec.refused`): it is still in the user's spec, and its checkout is kept.
-  for name in pairs(M.lock) do
-    local is_disabled = Config.disabled and Config.disabled[name] ~= nil
-    local is_ignored = Config.spec and Config.spec.ignore_installed and Config.spec.ignore_installed[name] ~= nil
-    local is_refused = Config.spec and Config.spec.refused and Config.spec.refused[name] ~= nil
-    local plugin = Config.plugins[name]
-    local is_remote = plugin ~= nil and not plugin._.is_local and not plugin.virtual
-    if not is_disabled and not is_ignored and not is_refused and not is_remote and name ~= Me.NAME then
-      M.lock[name] = nil
-    end
-  end
-
+  -- A checkout may have been respelled. Only a fresh read of the same pin
+  -- under its new spelling can replace the old one while metadata is incomplete.
+  local Spec = require("clutch.core.spec")
+  Spec.check_metadata()
+  local refreshed = {}
   local has_managed = false
   for _, plugin in pairs(Config.plugins) do
     if not plugin._.is_local and not plugin.virtual and M.lock[plugin.name] then
@@ -214,6 +200,37 @@ local function update(opts)
           commit = info.commit,
           url = Git.get_origin(plugin.dir) or plugin.url,
         }
+        refreshed[Spec.fold_name(plugin.name)] = M.lock[plugin.name]
+      end
+    end
+  end
+
+  -- Preserve disabled and ignored optional plugin entries; drop removed plugins. clutch.rex's
+  -- own entry stays too: a development checkout (see below) keeps the one from the bootstrap copy.
+  -- A configured remote plugin keeps its entry until the loop above reads a replacement commit
+  -- from its checkout: one that isn't installed (its install failed, or its directory was
+  -- removed) or whose directory isn't a readable repository (say, an empty directory) keeps its
+  -- pin, so the next install or restore still gets the locked commit.
+  -- So does the entry of a declaration ignored because its name differs from another plugin's
+  -- only in letter case (`Spec.refused`): it is still in the user's spec, and its checkout is kept.
+  for name in pairs(M.lock) do
+    local is_disabled = Config.disabled and Config.disabled[name] ~= nil
+    local is_ignored = Config.spec and Config.spec.ignore_installed and Config.spec.ignore_installed[name] ~= nil
+    local is_refused = Config.spec and Config.spec.refused and Config.spec.refused[name] ~= nil
+    local plugin = Config.plugins[name]
+    local is_remote = plugin ~= nil and not plugin._.is_local and not plugin.virtual
+    -- Clean and every writer of the lockfile need the same complete dependency list.
+    -- Keep unclaimed pins until the spec can be read again. Repairs of known plugins still work.
+    if not is_disabled and not is_ignored and not is_refused and not is_remote and name ~= Me.NAME then
+      local replacement = refreshed[Spec.fold_name(name)]
+      local old = M.lock[name]
+      local respelled = replacement
+        and replacement.commit == old.commit
+        and replacement.url == old.url
+        and replacement.branch == old.branch
+        and not rejected_as_read(name)
+      if plugin or not (Config.spec and Config.spec.incomplete_metadata) or respelled then
+        M.lock[name] = nil
       end
     end
   end
