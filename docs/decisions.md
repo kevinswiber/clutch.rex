@@ -3174,3 +3174,40 @@ been raised, it keeps skipping automatic Back until it closes.
 
 **Revisit if** Rex can exclude a temporary pane from navigation history
 or discard the entry for a specific block on close.
+
+## 40. The system's `test` and `mkdir` are found, not named outright
+
+**2026-12-15.** Alpine has `/usr/bin/test` but no `/bin/test`, so the filesystem
+checks that named `/bin/test` reported that existing paths were missing there, and
+`Process.which` answered only through its shell fallback, ignoring the extra paths
+it was given. The shell's built-in `test` hides this when checking by hand, and
+answers `command -v test` with the word `test`, so the shell cannot be asked.
+
+`Process.which("test")` and `Process.which("mkdir")` find the system's own tools
+in `/bin`, then `/usr/bin`, and nowhere else: a `test` or `mkdir` from `PATH` or a
+home directory is not the system's, and `/bin` first keeps the tool every other
+system already used. `test` cannot be checked with itself, so each candidate is
+run on a question with a known answer (`-d /`); one that is missing, cannot be
+started, or answers wrongly is passed over. `mkdir` is checked for executable
+permission with the `test` that was found, or, with no `test` at all, by whether a
+file is there, since finding `mkdir` must not start depending on `test`. The
+filesystem checks in `clutch.core.fs`, the executable checks in `Process.which`,
+and both ways `Fs` creates directories go through these. Which `mkdir` it is, and
+whether it can be trusted to create a directory for exactly one caller, is still
+decision 29's question, asked of whichever `mkdir` was found.
+
+What is found is kept for the Lua state, so finding `test` costs one process where
+`/bin/test` runs and two on Alpine, and none after that; the checks themselves
+still start one `test` per question, as before. Not finding one is not kept, as
+with `Fs.mkdir_command`, so a probe that failed once does not disable the checks
+for the rest of the state. On Alpine the standalone suites now run: decision 29's
+note that they could not was this. There is still no Rex on Alpine, so that way of
+running them is untested there, and no Alpine job in CI.
+
+**Trade-offs.** On a system with no `test` in either place, every check probes
+both places again before answering no. A system that keeps its tools somewhere
+else (NixOS, say) is no better off than before. A compiled helper or a `rex.fs`
+abstraction would remove the process per check altogether, which this does not.
+
+**Revisit if** Rex gains a filesystem API, or a supported system keeps `test` or
+`mkdir` outside `/bin` and `/usr/bin`.
