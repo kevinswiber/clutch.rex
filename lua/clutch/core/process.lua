@@ -625,16 +625,20 @@ function M.which(name, extra_paths)
   end
 
   local res = M.exec({ "/bin/sh", "-lc", "command -v " .. name }, { timeout = 3 })
+  local found
   if res and res.ok then
-    local found = Util.trim(res.stdout)
-    if found ~= "" then
-      bin_cache[name] = found
-      return found
+    found = Util.trim(res.stdout)
+    if found == "" then
+      found = nil
     end
   end
 
-  bin_cache[name] = false
-  return nil
+  -- Without `test` we skipped the preferred paths. Retry them on the next
+  -- lookup even if the shell found another copy of the tool.
+  if test then
+    bin_cache[name] = found or false
+  end
+  return found
 end
 
 ---@return string?

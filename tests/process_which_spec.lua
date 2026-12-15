@@ -88,8 +88,13 @@ end
 ---@param world WhichWorld
 ---@param fn fun(calls: string[])
 local function on_system(world, fn)
-  local saved = Process._backend
+  local saved, saved_kind = Process._backend, Platform.kind
   local calls = {}
+  -- Without `test`, discovery opens the candidate directly. Keep that lookup
+  -- on the fake system too, including when the candidate is missing.
+  Platform.kind = function(path)
+    return world.mkdir[path] and "file" or nil
+  end
   local function missing(argv)
     if world.missing == "127" then
       return { ok = false, code = 127, stdout = "", stderr = argv[1] .. ": not found\n" }, nil
@@ -147,7 +152,7 @@ local function on_system(world, fn)
   Process.clear_cache()
   Fs.forget_mkdir()
   local ok, err = pcall(fn, calls)
-  Process._backend = saved
+  Process._backend, Platform.kind = saved, saved_kind
   Process.clear_cache()
   Fs.forget_mkdir()
   if not ok then
@@ -235,16 +240,31 @@ T.test("a missing test that fails as exit 127 is passed over too", function()
 end)
 
 T.test("with no test at all the checks say no, mkdir is still found, and test is asked again", function()
-  on_system({ test = {}, mkdir = { ["/bin/mkdir"] = true } }, function(calls)
+  on_system({ test = {}, mkdir = { ["/usr/bin/mkdir"] = true } }, function(calls)
     T.assert_eq(Process.which("test"), nil)
     T.assert_eq(Fs.is_dir("/work/dir"), false)
     T.assert_eq(Fs.exists("/work/file"), false)
-    -- `mkdir` was found without `test` before this change, by naming it outright; it
-    -- still is, so creating directories does not depend on `test` existing.
-    T.assert_eq(Process.which("mkdir"), "/bin/mkdir")
+    T.assert_eq(Process.which("mkdir"), "/usr/bin/mkdir")
     local probes = count(calls, "/bin/test -d /")
     T.assert_eq(Process.which("test"), nil)
     T.assert_true(count(calls, "/bin/test -d /") > probes, "a failed search is not kept")
+  end)
+  on_system({ test = {}, mkdir = {} }, function()
+    T.assert_eq(Process.which("mkdir"), nil)
+  end)
+end)
+
+T.test("after test recovers, extra paths take priority over a shell result or a miss", function()
+  local test = {}
+  on_system({ test = test, mkdir = {} }, function()
+    local rex_paths = { "/opt/rex/bin/rex" }
+    local custom_paths = { "/work/tool" }
+    T.assert_eq(Process.which("rex", rex_paths), "/usr/bin/rex")
+    T.assert_eq(Process.which("custom", custom_paths), nil)
+
+    test["/usr/bin/test"] = true
+    T.assert_eq(Process.which("rex", rex_paths), rex_paths[1])
+    T.assert_eq(Process.which("custom", custom_paths), custom_paths[1])
   end)
 end)
 

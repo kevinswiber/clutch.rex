@@ -67,6 +67,10 @@ By default each suite runs several files in parallel. Use `tests/run.sh -j 1 lua
 to run one file at a time in order. The [CI workflow](.github/workflows/ci.yml)
 also runs the bootstrap under Lua 5.4.
 
+With Docker running, use `sh tests/ci/test-alpine.sh` from the repository root
+to run the Alpine CI job locally. It checks tool discovery and exclusive directory
+creation under LuaJIT and Lua 5.4 with BusyBox's `test` in `/usr/bin` only.
+
 | To test | Where to look |
 | --- | --- |
 | First install | [bootstrap_spec.lua](tests/bootstrap_spec.lua) exercises the README snippet against a local clone with a temporary home directory. It runs under a standalone interpreter and tests both Rex config loads and a Lua shim. |

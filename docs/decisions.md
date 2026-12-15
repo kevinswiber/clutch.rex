@@ -2546,9 +2546,9 @@ review). It now removes it only once the `mkdir` succeeded.
 - On a uutils system without `gnumkdir` and perl, everything that reserves a directory fails
   with that message: starting a background run, an install's promote, a forced update, and a
   shell hook snapshot. Ubuntu installs both.
-- On Alpine `Fs.mkdir_command` picks `/bin/mkdir` (BusyBox's), and the race above was run by
-  hand: the test suite can't run there, because `Fs.is_dir` and its siblings start `/bin/test`
-  and Alpine has only `/usr/bin/test` (so on main too; not part of this decision).
+- On Alpine `Fs.mkdir_command` picks `/bin/mkdir` (BusyBox's). The race above was
+  run by hand because Alpine has only `/usr/bin/test`. Decision 40 fixed that
+  lookup and added the race test to Alpine CI.
 - `tests/fs_mkdir_spec.lua` races six processes for 40 directories with the command the system
   gets, and with perl's and GNU's where they exist. It fails on Ubuntu 26.04 when the check for
   uutils is turned off. Under Rex this was run on macOS only: there is no Rex in the Ubuntu
@@ -3200,9 +3200,13 @@ What is found is kept for the Lua state, so finding `test` costs one process whe
 `/bin/test` runs and two on Alpine, and none after that; the checks themselves
 still start one `test` per question, as before. Not finding one is not kept, as
 with `Fs.mkdir_command`, so a probe that failed once does not disable the checks
-for the rest of the state. On Alpine the standalone suites now run: decision 29's
-note that they could not was this. There is still no Rex on Alpine, so that way of
-running them is untested there, and no Alpine job in CI.
+for the rest of the state. If `test` is unavailable, a lookup for another tool
+such as `rex` uses the shell's answer for that call only. The next lookup retries
+the preferred paths, including `REX_BIN_DIR`, even if the shell found a copy.
+
+Alpine CI runs the tool discovery and exclusive directory creation tests under
+LuaJIT and Lua 5.4. It checks that only `/usr/bin/test` is available before
+running the tests. Rex remains untested on Alpine.
 
 **Trade-offs.** On a system with no `test` in either place, every check probes
 both places again before answering no. A system that keeps its tools somewhere
