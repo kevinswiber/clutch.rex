@@ -679,6 +679,7 @@ local function watch(args, opts)
   return Watch.main({
     id = args.job,
     pane = args.pane == true,
+    host = args.host,
     keys = args.keys == true,
     -- Only a command's name is taken from the command line: the viewer prints its title.
     blocked = Job.COMMANDS[args.blocked] and args.blocked or nil,
@@ -696,6 +697,7 @@ local function report(args, opts)
     plugin = args.plugin,
     limit = args.limit,
     pane = args.pane == true,
+    host = args.host,
     keys = args.keys == true,
   }, opts.report)
 end
@@ -726,7 +728,21 @@ end
 main = function(args, opts)
   local out = opts.print or print
   local cmd = args.cmd
-  if cmd == "watch" then
+  -- Across hosts the app can restore focus to the underlying pane after
+  -- the server has focused the layer. Repeating that focus is a no-op.
+  -- Start the layer unfocused and let the viewer make the first transition
+  -- once the picker has closed. Only the viewer waits, never the action.
+  if (cmd == "report" or cmd == "watch") and args.pane == true and args.defer_focus == true then
+    rex.sleep(0.3)
+  end
+  if cmd == "desktop" then
+    local request = assert(Util.json_decode(io.read("*a")))
+    local destination = require("clutch.desktop").launch(request)
+    out(assert(Util.json_encode(destination)))
+    return 0
+  elseif cmd == "home" then
+    return require("clutch.desktop").home()
+  elseif cmd == "watch" then
     return watch(args, opts)
   elseif cmd == "report" then
     return report(args, opts)

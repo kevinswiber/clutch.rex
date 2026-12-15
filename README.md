@@ -127,7 +127,22 @@ Commit `clutch-lock.json` alongside your Rex config. On another machine, use
 ## Commands
 
 Open **Plugins: Manage…** in the Command Palette to manage everything or pick a
-single plugin. You can also run actions from a terminal.
+single plugin. With a remote pane focused, the palette and key bindings normally
+[ask which host to manage](docs/operations.md#choosing-a-host). The focused
+pane's host comes first. From an Ubuntu pane, press Enter to sync **ubuntu**
+or choose **This Mac** to sync the Mac's plugins. Ubuntu shows its floating
+pane in the current session. **This Mac** opens or reuses a local **Clutch**
+session for the same viewer. If a pane can't open, the palette shows the
+result for the chosen host.
+
+Set `ui.host = "current"` on the desktop to skip the host question and
+always manage the focused pane's server. To keep the question and stay
+in your current session when choosing the desktop, set
+`ui.pane.cross_host = "picker"`.
+
+Install a version of Clutch with the host picker on both machines to use the
+remote option. A local pane skips this step. Terminal commands use the Rex
+server you connect to.
 
 | Command Palette | Terminal | What it does |
 | --- | --- | --- |
@@ -275,7 +290,10 @@ require("clutch").setup({ { import = "plugins" } }, {
 | `actions.enabled` | `true` | Register the **Plugins:** commands |
 | `actions.category` | `"Plugins"` | Command Palette category for the built-in actions |
 | `actions.key` | `false` | Key for the **Plugins: Manage…** picker, e.g. `"cmd+shift+p"` |
-| `ui.pane` | `{ bounds = { 0.15, 0.15, 0.7, 0.7 } }` | The [floating pane](docs/operations.md#the-floating-pane) background operations and reports show in. `bounds` is `{ x, y, width, height }` as fractions of the window. `false` reports in the Command Palette instead |
+| `ui.host` | `"ask"` | From a remote pane, [choose the host](docs/operations.md#choosing-a-host) or set `"current"` to use the focused pane's server automatically |
+| `ui.pane` | Enabled | Set to `false` to show reports and background runs in pickers on this installation |
+| `ui.pane.bounds` | `{ 0.15, 0.15, 0.7, 0.7 }` | Position and size of the [floating pane](docs/operations.md#the-floating-pane) as fractions of the window, in the order x, y, width, height |
+| `ui.pane.cross_host` | `"session"` | When you choose the desktop from a remote pane, reuse a Clutch session or set `"picker"` to show results in the palette |
 
 </details>
 

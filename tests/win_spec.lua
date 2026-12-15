@@ -833,15 +833,21 @@ T.test("Windows starts both pane viewers directly, even with spaces in the CLI p
     T.assert_true(UI.open_run("1-2-3"))
     T.assert_true(UI.open_report("health"))
     T.assert_eq(command:find(" checkouts=", 1, true), nil)
-    T.assert_true(UI.open_report("log"))
-    T.assert_true(command:find(" checkouts=", 1, true))
+    -- A relative test filename can make the real checkout ".". Exercise
+    -- the Windows command length limit with known absolute paths in both cases.
     local manage = require("clutch.manage")
     local select_repos = manage.log_repos
+    local dir = "C:/Plugins/one"
     manage.log_repos = function()
-      return { { name = "large", dir = "C:/" .. string.rep("a", 17000) } }
+      return { { name = "one", dir = dir } }
     end
+    local small = UI.open_report("log")
+    local short_command = command
+    dir = "C:/" .. string.rep("a", 17000)
     local shown = UI.open_report("log")
     manage.log_repos = select_repos
+    T.assert_true(small)
+    T.assert_true(short_command:find(" checkouts=", 1, true))
     T.assert_true(shown)
     T.assert_eq(command:find(" checkouts=", 1, true), nil)
     T.assert_eq(opened, 4)

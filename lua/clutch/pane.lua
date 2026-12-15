@@ -5,6 +5,9 @@
 --
 -- Everything a viewer prints goes through `M.clean` first: the text quotes what plugins
 -- control (commit subjects, git's messages, error text), and none of it may drive the terminal.
+local Platform = require("clutch.core.platform")
+local Util = require("clutch.core.util")
+
 ---@class ClutchPane
 local M = {}
 
@@ -23,6 +26,15 @@ M.REFOCUS_LOOK = 6
 --- terminal echoing what is typed; then the viewer may poll for keys (`keys=true`). Ctrl-C
 --- still interrupts (`isig` stays on). If `stty` fails, the viewer uses line input.
 M.SH = 'if stty -icanon -echo min 0 time 0 2>/dev/null; then exec "$@" keys=true; else exec "$@"; fi'
+
+--- The terminal command for a report or run, including the Unix single-key setup.
+---@param argv string[]
+function M.command(argv)
+  if Platform.windows then
+    return argv
+  end
+  return { "/bin/sh", "-c", M.SH, "sh", Util.unpack(argv) }
+end
 
 local ESC = "\27"
 M.ESC = ESC
@@ -220,6 +232,11 @@ function M.reveal(line)
     text = table.concat(out)
   end
   return text, count
+end
+
+--- A viewer gets the session host's display name only, never a server address to connect to.
+function M.host_title(title, host)
+  return type(host) == "string" and ("Remote · " .. M.reveal(host) .. " · " .. title) or title
 end
 
 --- Whether `line` is laid out as a summary line: two spaces, a label of ten columns, a space.

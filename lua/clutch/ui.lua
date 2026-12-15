@@ -1,4 +1,5 @@
 local Config = require("clutch.core.config")
+local Host = require("clutch.host")
 local Job = require("clutch.manage.job")
 local Manage = require("clutch.manage")
 local Pane = require("clutch.pane")
@@ -19,11 +20,13 @@ function M.is_interactive(ctx)
     and type(rex.ui.pick) == "function"
 end
 
+---@param ctx? ClutchContext
 ---@param title string
 ---@param items table[]
 ---@param placeholder? string
 ---@return string? choice
-local function pick(title, items, placeholder)
+local function pick(ctx, title, items, placeholder)
+  title = Host.title(ctx, title)
   local choice, reason, detail = rex.ui.pick({
     title = title,
     placeholder = placeholder,
@@ -35,6 +38,10 @@ local function pick(title, items, placeholder)
   -- Neither `multiple` nor `allow_other`: one item's id, or nil.
   ---@cast choice string?
   return choice
+end
+
+function M.choose_host(ctx, title)
+  return Host.choose(ctx, title, pick)
 end
 
 local function fmt_ms(ms)
@@ -135,7 +142,7 @@ end
 --- rows are only to read, so choosing one does nothing.
 ---@param title string
 ---@param lines {title: string, subtitle?: string, icon?: string}[]
-function M.show_report(title, lines)
+function M.show_report(title, lines, ctx)
   local items = {}
   for i, line in ipairs(lines) do
     items[#items + 1] = {
@@ -148,22 +155,22 @@ function M.show_report(title, lines)
   if #items == 0 then
     items[1] = { id = "done", title = "Nothing to report", icon = "document" }
   end
-  pick(title, items)
+  pick(ctx, title, items)
 end
 
 --- Reload the Rex config, and say so when that failed.
 ---@return table res `Manage.reload_config()`'s
-function M.reload()
-  local res = Manage.reload_config()
+function M.reload(ctx)
+  local res = Host.call(ctx, "reload")
   if not res.reloaded then
-    M.show_report("Reload Rex Config", { { title = "Reload failed", subtitle = res.error, icon = "document" } })
+    M.show_report("Reload Rex Config", { { title = "Reload failed", subtitle = res.error, icon = "document" } }, ctx)
   end
   return res
 end
 
 ---@param name string
-function M.show_plugin_log(name, limit)
-  local logs = Manage.log({ plugins = name, limit = limit or 15 })
+function M.show_plugin_log(name, limit, ctx)
+  local logs = Host.call(ctx, "log", { plugin = name, limit = limit or 15 })
   local entries = logs[name] or {}
   local lines = {}
   for _, c in ipairs(entries) do
@@ -173,20 +180,20 @@ function M.show_plugin_log(name, limit)
       icon = "clock",
     }
   end
-  M.show_report("Log: " .. name, lines)
+  M.show_report("Log: " .. name, lines, ctx)
 end
 
 --- What is known about one plugin, as picker rows: what Details shows when the pane can't open.
 ---@param name string
-function M.show_plugin_info(name)
+function M.show_plugin_info(name, ctx)
   local p
-  for _, candidate in ipairs(Manage.status().plugins) do
+  for _, candidate in ipairs(Host.call(ctx, "status").plugins) do
     if candidate.name == name then
       p = candidate
     end
   end
   if not p then
-    M.show_report("Plugin: " .. name, { { title = "No plugin named " .. name, icon = "document" } })
+    M.show_report("Plugin: " .. name, { { title = "No plugin named " .. name, icon = "document" } }, ctx)
     return
   end
   local items = {}
@@ -213,14 +220,14 @@ function M.show_plugin_info(name)
   if p.me and not p.managed then
     items[#items + 1] = { title = "Does not update itself", subtitle = p.skip_reason, icon = "document" }
   end
-  M.show_report("Plugin: " .. name, items)
+  M.show_report("Plugin: " .. name, items, ctx)
 end
 
 --- What to do with one plugin. Details shows everything known about it (`M.report`); the rest
 --- start background runs, which need `ctx`, the context of the action showing this (see
 --- `Job.start`).
 ---@param p table one of `Manage.status().plugins`
----@param ctx? RexContext
+---@param ctx? ClutchContext
 function M.show_plugin_detail(p, ctx)
   -- Every row is something to do. Why clutch.rex has no Update here (it doesn't manage its own
   -- checkout) is a thing to read: Details has it in full, and its row says that it is there.
@@ -259,7 +266,7 @@ function M.show_plugin_detail(p, ctx)
     end
     items[#items + 1] = { id = "build", title = "Run Build Step", subtitle = build_sub, icon = "gear" }
   end
-  local choice = pick("Plugin: " .. p.name, items)
+  local choice = pick(ctx, "Plugin: " .. p.name, items)
   local titles = {
     install = "Plugins: Install",
     update = "Plugins: Update",
@@ -271,53 +278,72 @@ function M.show_plugin_detail(p, ctx)
   elseif choice == "log" then
     M.report("log", { plugin = p.name }, ctx)
   elseif choice == "self-update" then
-    M.show_started("Plugins: Update clutch.rex", Job.start("self-update", nil, { ctx = ctx }), ctx)
+    M.show_started("Plugins: Update clutch.rex", Host.start(ctx, "self-update"), ctx)
   elseif choice and titles[choice] then
-    M.show_started(titles[choice] .. " " .. p.name, Job.start(choice, { plugin = p.name }, { ctx = ctx }), ctx)
+    M.show_started(titles[choice] .. " " .. p.name, Host.start(ctx, choice, { plugin = p.name }), ctx)
   end
 end
 
---- Open one of the script's viewers in a floating pane over the active window (`ui.pane`
---- says where; `ui.pane = false` turns the pane off). On Unix a shell sets the terminal
---- up for single keys (see `Pane.SH`).
----
---- Never for an action whose session is on another Rex server (`ctx.server` is set): the pane
---- would open in that session, so on that server's machine, and its command, the run's files,
---- and this server's actions are all here (Rex docs, "Where Lua Runs"; docs/decisions.md 3). The
---- pickers answer then. So every caller passes the context of the action it works for.
----
---- On Windows the viewer reads lines directly from the terminal.
----@param ctx? RexContext the context of the action that opens the pane
----@param build fun(): string[]?, string? the viewer's command (`Job.viewer_argv`), or nil and why not
+--- Only the local launcher chooses directories. A viewer started by hand could be talking
+--- to another machine, so it must never run Git on paths supplied by a server reply.
+---@param plugin? string
+---@return string?
+local function log_checkouts(plugin)
+  local repos = Manage.log_repos({ plugins = plugin })
+  for _, repo in ipairs(repos) do
+    if not Platform.is_abs(repo.dir) then
+      return nil
+    end
+  end
+  return (Util.json_encode(repos))
+end
+
+--- Show the viewer at its installation. A desktop chosen from a remote
+--- pane needs its own session, never the remote session's new_layer.
+---@param ctx? ClutchContext
+---@param request table
 ---@return boolean opened
 ---@return string? err
-local function open_pane(ctx, build)
+local function open_pane(ctx, request)
   local pane = Config.options.ui and Config.options.ui.pane
   if type(pane) ~= "table" then
     return false, "ui.pane is off"
   end
-  if type(ctx) == "table" and ctx.server ~= nil then
-    return false, "the session is on another Rex server"
+  if ctx and ctx.server ~= nil and not Config.use_desktop_session() then
+    return false, "ui.pane.cross_host is set to picker"
+  end
+  if Platform.windows and request.report == "log" then
+    request.checkouts = log_checkouts(request.plugin)
+  end
+  if ctx and ctx.server ~= nil then
+    if M.is_interactive(ctx) and not ctx.target then
+      local ok, opened = pcall(require("clutch.desktop").open, ctx, request, pane.bounds)
+      if ok and opened then
+        return true, nil
+      end
+    end
+    return false, "the desktop viewer is unavailable"
   end
   if type(rex) ~= "table" or type(rex.session) ~= "table" or type(rex.layout) ~= "table" then
     return false, "Rex has no floating panes here"
   end
-  local argv, aerr = build()
+  request.pane = true
+  request.host = ctx and ctx.viewer_host
+  request.defer_focus = request.host and true or nil
+  local argv, aerr
+  if request.job then
+    argv, aerr = Job.watch_argv(request.job, request, ctx)
+  else
+    argv, aerr = Job.viewer_argv("report", request, ctx)
+  end
   if not argv then
     return false, aerr
   end
-  -- Windows runs the viewer directly with line input. Only Unix uses stty.
-  local command = argv
-  if not Platform.windows then
-    command = { "/bin/sh", "-c", Pane.SH, "sh" }
-    for _, a in ipairs(argv) do
-      command[#command + 1] = a
-    end
-  end
+  local command = Pane.command(argv)
   local ok, layer, err = pcall(function()
     return rex.session.new_layer({
       bounds = pane.bounds,
-      focus = true,
+      focus = not request.defer_focus,
       layout = rex.layout.block({
         flavor = "com.superlogical.terminal.shell",
         options = { command = command, shell = "none" },
@@ -336,53 +362,24 @@ end
 --- Open the run viewer (`clutch.watch`) for background run `id` in the floating pane. The pane
 --- only follows the run: closing it doesn't stop the run.
 ---@param id string
----@param ctx? RexContext the context of the action that opens it (see `open_pane`)
+---@param ctx? ClutchContext the context of the action that opens it (see `open_pane`)
 ---@param blocked? string the command (`sync`, `update`, ...) that didn't start because this run
 ---   was going: the viewer says so above the run's output
 ---@return boolean opened
 ---@return string? err
 function M.open_run(id, ctx, blocked)
-  return open_pane(ctx, function()
-    return Job.watch_argv(id, { pane = true, blocked = blocked }, ctx)
-  end)
-end
-
---- Only the local launcher chooses directories. A viewer started by hand could be talking
---- to another machine, so it must never run Git on paths supplied by a server reply.
----@param plugin? string
----@return string?
-local function log_checkouts(plugin)
-  local repos = Manage.log_repos({ plugins = plugin })
-  for _, repo in ipairs(repos) do
-    if not Platform.is_abs(repo.dir) then
-      return nil
-    end
-  end
-  return (Util.json_encode(repos))
+  return open_pane(ctx, { job = id, blocked = blocked })
 end
 
 --- Open the report viewer (`clutch.report`) for report `name` in the floating pane.
 ---@param name string `status`, `health`, `verify`, `profile`, `log`, `clean`, or `shell`
 ---@param args? {plugin?: string, limit?: number}
----@param ctx? RexContext the context of the action that opens it (see `open_pane`)
+---@param ctx? ClutchContext the context of the action that opens it (see `open_pane`)
 ---@return boolean opened
 ---@return string? err
 function M.open_report(name, args, ctx)
   args = args or {}
-  return open_pane(ctx, function()
-    local request = { report = name, plugin = args.plugin, limit = args.limit, pane = true }
-    if Platform.windows and name == "log" then
-      request.checkouts = log_checkouts(args.plugin)
-    end
-    local argv, err = Job.viewer_argv("report", request, ctx)
-    -- Windows allows 32767 UTF-16 units. Budget twice the UTF-8 bytes for quoting,
-    -- plus quotes and a separator per argument. Large lists use the server as before.
-    if argv and request.checkouts and 2 * #table.concat(argv) + 3 * #argv >= 32767 then
-      request.checkouts = nil
-      return Job.viewer_argv("report", request, ctx)
-    end
-    return argv, err
-  end)
+  return open_pane(ctx, { report = name, plugin = args.plugin, limit = args.limit })
 end
 
 --- Show a background run that just started: its output in a floating pane (`M.open_run`).
@@ -395,12 +392,17 @@ end
 --- When the pane can't open, or there is no run to show, say so in a picker.
 ---@param title string
 ---@param res {started: boolean, cmd?: string, id?: string, log?: string, error?: string, busy?: string, blocker?: string}
----@param ctx? RexContext the context of the action showing this (see `open_pane`)
+---@param ctx? ClutchContext the context of the action showing this (see `open_pane`)
 function M.show_started(title, res, ctx)
-  if res.started and res.id and M.open_run(res.id, ctx) then
+  if res.started and res.id and Host.call(ctx, "watch", { job = res.id }).opened then
     return
   end
-  if not res.started and res.busy and res.blocker and M.open_run(res.blocker, ctx, res.cmd) then
+  if
+    not res.started
+    and res.busy
+    and res.blocker
+    and Host.call(ctx, "watch", { job = res.blocker, blocked = res.cmd }).opened
+  then
     return
   end
   local lines = {}
@@ -420,7 +422,7 @@ function M.show_started(title, res, ctx)
   if res.log then
     lines[#lines + 1] = { title = "Log", subtitle = res.log, icon = "document" }
   end
-  M.show_report(title, lines)
+  M.show_report(title, lines, ctx)
 end
 
 ---@param t any
@@ -515,10 +517,10 @@ end
 
 --- Show the last background run: its output in a floating pane (`M.open_run`), which follows it
 --- when it is still going; in a picker when the pane can't open.
----@param ctx? RexContext the context of the action showing this (see `open_pane`)
+---@param ctx? ClutchContext the context of the action showing this (see `open_pane`)
 function M.show_job(ctx)
-  local last = Job.last()
-  if last and type(last.id) == "string" and M.open_run(last.id, ctx) then
+  local last = Host.call(ctx, "last").last
+  if last and type(last.id) == "string" and Host.call(ctx, "watch", { job = last.id }).opened then
     return
   end
   local lines, hooks = M.job_lines(last)
@@ -529,7 +531,7 @@ function M.show_job(ctx)
   for i, line in ipairs(lines) do
     items[#items + 1] = { id = "item:" .. i, title = line.title, subtitle = line.subtitle, icon = line.icon }
   end
-  if pick("Plugins: Last Background Run", items) == "shell" then
+  if pick(ctx, "Plugins: Last Background Run", items) == "shell" then
     M.show_shell(ctx)
   end
 end
@@ -540,10 +542,10 @@ end
 --- With `everything` it is also what Status is when the pane can't open: disabled plugins and
 --- unused directories are listed too. There is nothing to choose about those, so they are left
 --- out otherwise (Status has them).
----@param ctx? RexContext the context of the action showing this (see `M.show_plugin_detail`)
+---@param ctx? ClutchContext the context of the action showing this (see `M.show_plugin_detail`)
 ---@param everything? boolean
 function M.show_plugins(ctx, everything)
-  local st = Manage.status()
+  local st = Host.call(ctx, "status")
   local by_name = {}
   local items = {}
   for _, p in ipairs(st.plugins) do
@@ -567,7 +569,7 @@ function M.show_plugins(ctx, everything)
       icon = "folder",
     }
   end
-  local choice = pick("Plugins (" .. tostring(#st.plugins) .. ")", items, "Select a plugin to inspect or manage")
+  local choice = pick(ctx, "Plugins (" .. tostring(#st.plugins) .. ")", items, "Select a plugin to inspect or manage")
   if choice and choice:sub(1, 7) == "plugin:" then
     local p = by_name[choice:sub(8)]
     if p then
@@ -578,22 +580,22 @@ end
 
 --- The line each shell's startup file needs, as picker rows: what the Shell Hooks overview
 --- shows when the pane can't open.
-function M.show_shell_snippets()
-  local st = Manage.shell_status()
+function M.show_shell_snippets(ctx)
+  local st = Host.call(ctx, "shell")
   M.show_report("Shell Hook Loader Snippets", {
     { title = "zsh (~/.zshrc)", subtitle = st.snippets.zsh, icon = "terminal" },
     { title = "bash (~/.bashrc)", subtitle = st.snippets.bash, icon = "terminal" },
     { title = "fish (config.fish)", subtitle = st.snippets.fish, icon = "terminal" },
     { title = "PowerShell ($PROFILE)", subtitle = st.snippets.powershell, icon = "terminal" },
-  })
+  }, ctx)
 end
 
 --- One plugin's hook files, as picker rows (state, path, the start of its SHA-256): what
 --- Review Hooks shows when the pane can't open. Their text isn't shown here.
 ---@param name string
-function M.show_shell_files(name)
+function M.show_shell_files(name, ctx)
   local lines = {}
-  for _, p in ipairs(Manage.shell_status({ plugins = name }).plugins or {}) do
+  for _, p in ipairs(Host.call(ctx, "shell", { plugin = name }).plugins or {}) do
     for _, sh in ipairs(Shell.SHELLS) do
       for _, h in ipairs(p.shells[sh] or {}) do
         lines[#lines + 1] = {
@@ -607,14 +609,14 @@ function M.show_shell_files(name)
   if #lines == 0 then
     lines[1] = { title = name .. " has no shell hooks", icon = "document" }
   end
-  M.show_report("Shell Hooks: " .. name, lines)
+  M.show_report("Shell Hooks: " .. name, lines, ctx)
 end
 
 --- Choose what to do about shell hooks: read the overview, or pick a plugin and review,
 --- approve, or revoke its hooks. What there is to read opens in the pane (`M.report`).
----@param ctx? RexContext the context of the action showing this (see `open_pane`)
+---@param ctx? ClutchContext the context of the action showing this (see `open_pane`)
 function M.show_shell(ctx)
-  local st = Manage.shell_status()
+  local st = Host.call(ctx, "shell")
   local items = {
     {
       id = "overview",
@@ -647,13 +649,13 @@ function M.show_shell(ctx)
     return
   end
 
-  local choice = pick("Plugins: Shell Hooks", items, "Manage plugin shell hooks")
+  local choice = pick(ctx, "Plugins: Shell Hooks", items, "Manage plugin shell hooks")
   if choice == "overview" then
     M.report("shell", nil, ctx)
   elseif choice and choice:sub(1, 7) == "plugin:" then
     local name = choice:sub(8)
     if by_name[name] then
-      local act = pick("Shell Hooks: " .. name, {
+      local act = pick(ctx, "Shell Hooks: " .. name, {
         {
           id = "review",
           title = "Review Hooks",
@@ -676,9 +678,10 @@ function M.show_shell(ctx)
       if act == "review" then
         M.report("shell", { plugin = name }, ctx)
       elseif act == "approve" then
-        local ok, err = Manage.shell_approve(name)
+        local res = Host.call(ctx, "approve", { plugin = name })
+        local ok, err = res.ok, res.error
         if not ok then
-          M.show_report("Shell Hooks: " .. name, { { title = "Not approved", subtitle = err, icon = "document" } })
+          M.show_report("Shell Hooks: " .. name, { { title = "Not approved", subtitle = err, icon = "document" } }, ctx)
           return
         end
         local setup = {
@@ -700,24 +703,25 @@ function M.show_shell(ctx)
             }
           end
         end
-        if pick("Approved shell hooks: " .. name, setup, "Select a row to see the lines to copy") then
+        if pick(ctx, "Approved shell hooks: " .. name, setup, "Select a row to see the lines to copy") then
           M.report("shell", nil, ctx)
         end
       elseif act == "revoke" then
-        local ok, err = Manage.shell_revoke(name)
+        local res = Host.call(ctx, "revoke", { plugin = name })
+        local ok, err = res.ok, res.error
         M.show_report("Shell Hooks: " .. name, {
           {
             title = ok and "Revoked shell hook approval" or "Not revoked",
             subtitle = ok and ("Updated " .. st.loader_dir .. "/init.*") or err,
             icon = "document",
           },
-        })
+        }, ctx)
       end
     end
   end
 end
 
-function M.show_clean_result(res)
+function M.show_clean_result(res, ctx)
   local lines = {}
   local verb = res.dry_run and "Would remove " or "Removed "
   for _, name in ipairs(res.removed or {}) do
@@ -729,10 +733,10 @@ function M.show_clean_result(res)
   if #lines == 0 then
     lines[1] = { title = "No unused plugins to clean", icon = "folder" }
   end
-  M.show_report("Plugins: Clean", lines)
+  M.show_report("Plugins: Clean", lines, ctx)
 end
 
-function M.show_verify(res)
+function M.show_verify(res, ctx)
   local lines = {}
   for _, item in ipairs(res.issues or {}) do
     lines[#lines + 1] = {
@@ -758,10 +762,10 @@ function M.show_verify(res)
   if #lines == 0 then
     lines[1] = { title = "No remote plugins to verify", icon = "tag" }
   end
-  M.show_report("Plugins: Verify Integrity", lines)
+  M.show_report("Plugins: Verify Integrity", lines, ctx)
 end
 
-function M.show_health(res)
+function M.show_health(res, ctx)
   local lines = {}
   for _, c in ipairs(res.checks or {}) do
     lines[#lines + 1] = {
@@ -770,10 +774,10 @@ function M.show_health(res)
       icon = "document",
     }
   end
-  M.show_report("Plugins: Health", lines)
+  M.show_report("Plugins: Health", lines, ctx)
 end
 
-function M.show_profile(res)
+function M.show_profile(res, ctx)
   local lines = {
     {
       title = "Total clutch.setup(): " .. fmt_ms(res.setup_ms),
@@ -787,19 +791,19 @@ function M.show_profile(res)
       icon = "clock",
     }
   end
-  M.show_report("Plugins: Startup Profile", lines)
+  M.show_report("Plugins: Startup Profile", lines, ctx)
 end
 
 --- The recent commits of one plugin, or the latest commit of each, in a picker.
 ---@param plugin? string
 ---@param limit? number
-function M.show_log(plugin, limit)
+function M.show_log(plugin, limit, ctx)
   if plugin then
-    M.show_plugin_log(plugin, limit)
+    M.show_plugin_log(plugin, limit, ctx)
     return
   end
   local lines = {}
-  for name, commits in pairs(Manage.log({ limit = limit })) do
+  for name, commits in pairs(Host.call(ctx, "log", { limit = limit })) do
     local head = commits[1]
     if head then
       lines[#lines + 1] = {
@@ -812,47 +816,47 @@ function M.show_log(plugin, limit)
   table.sort(lines, function(a, b)
     return a.title < b.title
   end)
-  M.show_report("Plugins: Recent Commits", lines)
+  M.show_report("Plugins: Recent Commits", lines, ctx)
 end
 
 --- Show a read-only report: in the floating pane (`M.open_report`), where it can be read in
 --- full, scrolled, and copied; in a picker when the pane can't open.
 ---@param name "status"|"health"|"verify"|"profile"|"log"|"clean"|"shell"
 ---@param args? {plugin?: string, limit?: number}
----@param ctx? RexContext the context of the action showing this (see `open_pane`)
+---@param ctx? ClutchContext the context of the action showing this (see `open_pane`)
 function M.report(name, args, ctx)
   args = args or {}
-  if M.open_report(name, args, ctx) then
+  if Host.call(ctx, "report", { report = name, plugin = args.plugin, limit = args.limit }).opened then
     return
   end
   if name == "status" then
     if args.plugin then
-      M.show_plugin_info(args.plugin)
+      M.show_plugin_info(args.plugin, ctx)
     else
       M.show_plugins(ctx, true)
     end
   elseif name == "health" then
-    M.show_health(Manage.health())
+    M.show_health(Host.call(ctx, "health"), ctx)
   elseif name == "verify" then
-    M.show_verify(Manage.verify({ plugins = args.plugin }))
+    M.show_verify(Host.call(ctx, "verify", { plugin = args.plugin }), ctx)
   elseif name == "profile" then
-    M.show_profile(Manage.profile())
+    M.show_profile(Host.call(ctx, "profile"), ctx)
   elseif name == "log" then
-    M.show_log(args.plugin, args.limit)
+    M.show_log(args.plugin, args.limit, ctx)
   elseif name == "clean" then
-    M.show_clean_result(Manage.clean({ dry_run = true }))
+    M.show_clean_result(Host.call(ctx, "clean"), ctx)
   elseif name == "shell" then
     if args.plugin then
-      M.show_shell_files(args.plugin)
+      M.show_shell_files(args.plugin, ctx)
     else
-      M.show_shell_snippets()
+      M.show_shell_snippets(ctx)
     end
   end
 end
 
----@param ctx? RexContext the context of the action showing this (see `M.show_plugin_detail`)
+---@param ctx? ClutchContext the context of the action showing this (see `M.show_plugin_detail`)
 function M.show_home(ctx)
-  local st = Manage.status()
+  local st = Host.call(ctx, "status")
   local loaded, lazy_count, missing, unbuilt = 0, 0, 0, 0
   for _, p in ipairs(st.plugins) do
     if not p.installed then
@@ -871,7 +875,7 @@ function M.show_home(ctx)
     summary = summary .. string.format(" · %d need build", unbuilt)
   end
 
-  local choice = pick("Plugins (clutch)", {
+  local choice = pick(ctx, "Plugins (clutch)", {
     { id = "status", title = "Status", subtitle = summary, icon = "document" },
     {
       id = "plugin",
@@ -879,7 +883,12 @@ function M.show_home(ctx)
       subtitle = "Install, update, restore, build, or inspect one plugin",
       icon = "package",
     },
-    { id = "job", title = "Last Background Run", subtitle = M.job_subtitle(Job.last()), icon = "clock" },
+    {
+      id = "job",
+      title = "Last Background Run",
+      subtitle = M.job_subtitle(Host.call(ctx, "last").last),
+      icon = "clock",
+    },
     {
       id = "sync",
       title = "Sync",
@@ -950,7 +959,7 @@ function M.show_home(ctx)
   elseif choice == "plugin" then
     M.show_plugins(ctx)
   elseif choice and background[choice] then
-    M.show_started(background[choice], Job.start(choice, nil, { ctx = ctx }), ctx)
+    M.show_started(background[choice], Host.start(ctx, choice), ctx)
   elseif choice == "job" then
     M.show_job(ctx)
   elseif choice == "health" then
@@ -962,7 +971,7 @@ function M.show_home(ctx)
   elseif choice == "profile" then
     M.report("profile", nil, ctx)
   elseif choice == "reload" then
-    M.reload()
+    M.reload(ctx)
   end
 end
 

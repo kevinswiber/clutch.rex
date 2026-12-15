@@ -147,8 +147,13 @@ clutch.rex only updates its own [managed installation](operations.md#updating-cl
 ## Floating panes
 
 Local background runs and reports open in floating panes by default. **Plugins: Manage…**
-still uses pickers to choose an action. A session on a remote server or a Rex version that
-cannot open a layer also uses pickers. To always use pickers, pass
+still uses pickers to choose an action. From a remote session, you
+[choose the host](operations.md#choosing-a-host) unless you set `ui.host = "current"`
+to use the focused pane's server automatically. **This PC** opens a floating
+pane in a reusable **Clutch · This PC** session. Press Enter to close a short
+report. The Plugins tab stays open. Type `r` and press Enter to refresh it.
+Set `ui.pane.cross_host = "picker"` to stay in the remote session when choosing
+**This PC**. If Clutch can't open the viewer, it uses a picker. To always use pickers, pass
 `{ ui = { pane = false } }` as the second argument to `setup`.
 
 **Plugins: Log** runs Git in the pane to avoid flashing a console window for each checkout.

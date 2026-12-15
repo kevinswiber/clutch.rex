@@ -131,7 +131,7 @@ end
 ---@field alive? fun(pid: number): boolean (default: `Job.alive`)
 
 --- Follow a run until it ends. Returns 0 when it succeeded, 1 otherwise.
----@param o? {id?: string, pane?: boolean, keys?: boolean, blocked?: string} the run (default: the latest), whether this is the pane, whether it may poll for keys, and the command that didn't start because this run was going
+---@param o? {id?: string, host?: string, pane?: boolean, keys?: boolean, blocked?: string} the run (default: the latest), whether this is the pane, whether it may poll for keys, and the command that didn't start because this run was going
 ---@param env? ClutchWatchEnv
 ---@return integer
 function M.main(o, env)
@@ -228,7 +228,7 @@ function M.main(o, env)
   refocus()
   if pane then
     local title = "Plugins: " .. (M.TITLES[st and st.cmd] or "Background Run")
-    write(Pane.start(title))
+    write(Pane.start(Pane.host_title(title, o.host)))
     if blocked then
       write(YELLOW .. blocked .. RESET .. "\n")
     end
