@@ -519,8 +519,70 @@ local function which_windows(name, extra_paths)
   return nil
 end
 
+--- The system's own tools, which the library itself runs: `test` for the filesystem
+--- checks in `clutch.core.fs` and for the executable checks below, and `mkdir` for
+--- creating directories. They are looked for in `/bin`, then `/usr/bin`, and nowhere
+--- else: Alpine has `/usr/bin/test` but no `/bin/test`, and a `test` or `mkdir` from
+--- `PATH` or a home directory is not the system's. `/bin` first keeps the tool every
+--- other system already used.
+local SYSTEM_TOOLS = { test = true, mkdir = true }
+
+--- Whether `path` can be run, asked of `test` where there is one. With no `test` at
+--- all, a readable file there is taken for it (`Platform.kind`): `mkdir` was found by
+--- naming it outright before, so finding it must not start depending on `test`.
+---@param path string
+---@param test string?
+---@return boolean
+local function executable(path, test)
+  if not test then
+    return Platform.kind(path) == "file"
+  end
+  local res = M.exec({ test, "-x", path }, { timeout = 2 })
+  return res ~= nil and res.ok
+end
+
+--- Find a system tool (`SYSTEM_TOOLS`) in `/bin`, then `/usr/bin`, and nowhere else:
+--- `extra_paths` are for other tools, and a system tool is never taken from one.
+--- `test` cannot be checked with itself, so each candidate is run on a
+--- question with a known answer (`-d /`): one that is missing, cannot be started, or
+--- answers wrongly is passed over, which a check that it is merely there would miss.
+--- The shell is never asked: its built-in `test` answers `command -v test` with the
+--- word `test`, which is not a program that can be run. `mkdir` is checked with the
+--- `test` that was found.
+---
+--- What is found is kept, so this is a process or two per Lua state and none after
+--- that. Not finding one is not kept, as with `Fs.mkdir_command`: a search that failed
+--- once (a probe that timed out, say) must not disable the filesystem checks for the
+--- rest of the state, so the next call looks again.
+---@param name string
+---@return string?
+local function which_system_tool(name)
+  local candidates = { "/bin/" .. name, "/usr/bin/" .. name }
+  if name == "test" then
+    for _, path in ipairs(candidates) do
+      local res = M.exec({ path, "-d", "/" }, { timeout = 2 })
+      if res and res.ok then
+        bin_cache[name] = path
+        return path
+      end
+    end
+    return nil
+  end
+  local test = M.which("test")
+  for _, path in ipairs(candidates) do
+    if executable(path, test) then
+      bin_cache[name] = path
+      return path
+    end
+  end
+  return nil
+end
+
 --- Locate an executable binary, checking common macOS/Linux paths since the
---- Rex server's PATH may not include Homebrew or user bin directories.
+--- Rex server's PATH may not include Homebrew or user bin directories. The system's
+--- own `test` and `mkdir` are found by `which_system_tool` instead, so
+--- `Process.which("test")` and `Process.which("mkdir")` answer on Alpine too;
+--- `extra_paths` do not apply to them.
 ---@param name string
 ---@param extra_paths? string[]
 ---@return string?
@@ -532,6 +594,9 @@ function M.which(name, extra_paths)
     local found = which_windows(name, extra_paths)
     bin_cache[name] = found or false
     return found
+  end
+  if SYSTEM_TOOLS[name] then
+    return which_system_tool(name)
   end
   local home = Platform.home()
   local candidates = {}
@@ -549,11 +614,13 @@ function M.which(name, extra_paths)
     candidates[#candidates + 1] = dir .. "/" .. name
   end
 
-  for _, path in ipairs(candidates) do
-    local res = M.exec({ "/bin/test", "-x", path }, { timeout = 2 })
-    if res and res.ok then
-      bin_cache[name] = path
-      return path
+  local test = M.which("test")
+  if test then
+    for _, path in ipairs(candidates) do
+      if executable(path, test) then
+        bin_cache[name] = path
+        return path
+      end
     end
   end
 

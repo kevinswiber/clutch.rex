@@ -4,11 +4,26 @@ local Util = require("clutch.core.util")
 local Win = require("clutch.core.win")
 
 -- On Windows the checks open the path (`Platform.kind`, no process) and the changes run
--- commands built into `cmd.exe` (`clutch.core.win`); everywhere else both use the tools under
--- `/bin` and `/usr/bin`.
+-- commands built into `cmd.exe` (`clutch.core.win`); everywhere else both use the system's
+-- own tools, found by `Process.which` in `/bin` or `/usr/bin` (Alpine has no `/bin/test`).
 
 ---@class ClutchCoreFs
 local M = {}
+
+--- Whether `test -<flag> <path>` holds, run with the `test` this system has
+--- (`Process.which("test")`: `/bin/test`, or `/usr/bin/test` on Alpine). With no
+--- `test` at all the answer is no, as it was when `/bin/test` could not be started.
+---@param flag string
+---@param path string
+---@return boolean
+local function test_check(flag, path)
+  local test = Process.which("test")
+  if not test then
+    return false
+  end
+  local res = Process.exec({ test, flag, path }, { timeout = 3 })
+  return res ~= nil and res.ok
+end
 
 ---@param path string
 ---@return boolean
@@ -19,8 +34,7 @@ function M.is_dir(path)
   if Platform.windows then
     return Platform.kind(path) == "directory"
   end
-  local res = Process.exec({ "/bin/test", "-d", path }, { timeout = 3 })
-  return res ~= nil and res.ok
+  return test_check("-d", path)
 end
 
 ---@param path string
@@ -32,8 +46,7 @@ function M.is_file(path)
   if Platform.windows then
     return Platform.kind(path) == "file"
   end
-  local res = Process.exec({ "/bin/test", "-f", path }, { timeout = 3 })
-  return res ~= nil and res.ok
+  return test_check("-f", path)
 end
 
 --- Whether `path` itself is a symbolic link. On Windows a junction counts too: it is how a
@@ -48,8 +61,7 @@ function M.is_symlink(path)
     local entry = Win.stat(path)
     return entry ~= nil and entry.type == "link"
   end
-  local res = Process.exec({ "/bin/test", "-L", path }, { timeout = 3 })
-  return res ~= nil and res.ok
+  return test_check("-L", path)
 end
 
 ---@param path string
@@ -61,8 +73,7 @@ function M.exists(path)
   if Platform.windows then
     return Platform.kind(path) ~= nil
   end
-  local res = Process.exec({ "/bin/test", "-e", path }, { timeout = 3 })
-  return res ~= nil and res.ok
+  return test_check("-e", path)
 end
 
 --- Fast file existence check without spawning a subprocess.
@@ -340,7 +351,11 @@ function M.mkdir_p(path)
   if Platform.windows then
     return Win.mkdir_p(path)
   end
-  local res, err = Process.exec({ "/bin/mkdir", "-p", path }, { timeout = 5 })
+  local mkdir = Process.which("mkdir")
+  if not mkdir then
+    return false, "Could not find mkdir to create directory: " .. path
+  end
+  local res, err = Process.exec({ mkdir, "-p", path }, { timeout = 5 })
   if not res or not res.ok then
     return false, err or (res and res.stderr) or ("Failed to create directory: " .. path)
   end
@@ -360,7 +375,7 @@ M.NO_MKDIR = "This system's mkdir (uutils coreutils) can tell two callers at onc
   .. "package) or perl to create a directory that is its own; install one of them."
 
 --- Why it creates nothing while it can't find out which `mkdir` the system has.
-M.UNKNOWN_MKDIR = "Could not find out which mkdir this system has (`/bin/mkdir --version` did not "
+M.UNKNOWN_MKDIR = "Could not find out which mkdir this system has (`mkdir --version` did not "
   .. "say), and there is no GNU mkdir (`gnumkdir`) or perl to use in its place."
 
 ---@type string[]|false|nil the command `M.mkdir` runs (false: there is none to trust); kept once known
@@ -378,9 +393,10 @@ local mkdir_command
 --- which one it is, and is not taken for one that can be trusted: a command that couldn't be
 --- started, ran out of time, or ended without a word, and also one that printed something else
 --- (the loader's complaint about a missing library, an older uutils' bare `mkdir 0.0.27`).
+---@param mkdir string the system's `mkdir` (`Process.which("mkdir")`)
 ---@return "uutils"|"system"|nil
-local function which_mkdir()
-  local res = Process.exec({ "/bin/mkdir", "--version" }, { timeout = 3 })
+local function which_mkdir(mkdir)
+  local res = Process.exec({ mkdir, "--version" }, { timeout = 3 })
   if not res or res.timed_out then
     return nil
   end
@@ -419,21 +435,23 @@ local function other_mkdir()
 end
 
 --- The command that creates one directory and fails when anything already has its name; the
---- path follows it. That is `/bin/mkdir`, except where it is the uutils one (Ubuntu since
---- 25.10). That one looks whether the path exists, then creates it, and reports success when the
---- creation failed over a directory, so of two callers at once both can be told they made it
---- (measured; docs/decisions.md 29). There GNU's `mkdir` does it, or perl's.
+--- path follows it. That is the system's `mkdir` (`Process.which("mkdir")`), except where it
+--- is the uutils one (Ubuntu since 25.10). That one looks whether the path exists, then
+--- creates it, and reports success when the creation failed over a directory, so of two
+--- callers at once both can be told they made it (measured; docs/decisions.md 29). There
+--- GNU's `mkdir` does it, or perl's.
 ---
---- `/bin/mkdir` is used only once it has said it is another one. The answer is kept, so that is
---- one process per Lua state; while there is no answer, GNU's or perl's is used and the next
---- call asks again.
+--- The system's `mkdir` is used only once it has said it is another one. The answer is kept,
+--- so that is one process per Lua state; while there is no answer, GNU's or perl's is used
+--- and the next call asks again.
 ---@return string[]? argv
 ---@return string? err
 function M.mkdir_command()
   if mkdir_command == nil then
-    local which = which_mkdir()
+    local mkdir = Process.which("mkdir")
+    local which = mkdir and which_mkdir(mkdir) or nil
     if which == "system" then
-      mkdir_command = { "/bin/mkdir" }
+      mkdir_command = { mkdir }
     elseif which == "uutils" then
       mkdir_command = other_mkdir() or false
     else
