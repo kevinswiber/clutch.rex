@@ -68,8 +68,11 @@ to run one file at a time in order. The [CI workflow](.github/workflows/ci.yml)
 also runs the bootstrap under Lua 5.4.
 
 With Docker running, use `sh tests/ci/test-alpine.sh` from the repository root
-to run the Alpine CI job locally. It checks tool discovery and exclusive directory
-creation under LuaJIT and Lua 5.4 with BusyBox's `test` in `/usr/bin` only.
+to run the Alpine CI job locally. It runs ten specs as an unprivileged user under
+both LuaJIT and Lua 5.4, with BusyBox's `test` in `/usr/bin` only. They cover tool
+discovery, exclusive directory creation, background jobs, locking, plugin name
+case, checkout promotion, shell hooks, updates, and the README bootstrap with
+the Lua shim. The container has no Rex binary.
 
 | To test | Where to look |
 | --- | --- |
