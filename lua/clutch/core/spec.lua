@@ -737,8 +737,7 @@ function Spec:import(spec)
       loaders[#loaders + 1] = {
         modname = item.modname,
         load = function()
-          -- Through `Source.load`: a spec file decides keys and actions (`keys`, `opts`), so a
-          -- change to one has to change Rex's hash of the config.
+          -- Older Rex servers need to see the spec file to notice changes to keys and actions.
           local chunk, err = Source.load(item.path)
           if not chunk then
             return nil, err
@@ -1073,8 +1072,7 @@ local function load_sandboxed_data_file(pkg_path)
   if not chunk then
     return nil, tostring(lerr)
   end
-  -- The chunk above comes from the bytes that were checked, so Rex hasn't seen the file. Its
-  -- fields decide keys and actions like a spec file's: have Rex count it (compiled, never run).
+  -- Older Rex servers need to see the file too. Run only the chunk from the checked bytes.
   Source.note(pkg_path)
   local ok, ret = pcall(chunk)
   if not ok then

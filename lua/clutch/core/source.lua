@@ -1,13 +1,10 @@
--- Making Rex count what clutch.rex loads and does as part of the config.
+-- Compatibility with Rex servers that hash files (docs/decisions.md 32). Servers that hash
+-- the resulting keymap already see binding changes. The config can't tell which it runs on.
 --
--- Rex gives every load of the config a hash and sends it to its clients with each reload (the
--- `keymap_changed` event). A client keeps the keymap it has while the hash stays the same. The
--- hash covers the config file and the modules Rex's own module searcher reads for `require`,
--- which looks only where `package.path` says. A file compiled with `loadfile`, `dofile`, or
--- `loadstring`, or found by another `package.loaders` entry, isn't in it. clutch.rex finds
--- plugin modules with its own entry and reads spec files by their paths, so a reload after an
--- install, an update, or an edit to a spec had the hash of the load before it, and the Rex app
--- kept its old keys until the config was reloaded from the app (docs/decisions.md 32).
+-- A client can keep its keymap while the hash in `keymap_changed` stays the same. Older
+-- servers hash the config file and the modules Rex's own searcher reads for `require`. They
+-- miss files compiled with `loadfile`, `dofile` or `loadstring`, including files loaded by a
+-- plugin manager's own searcher. That used to leave the Rex app with stale keys after a run.
 --
 -- So a file clutch.rex loads is compiled by that searcher (`M.load`): the second
 -- `package.loaders` entry, called with `package.path` set to the file's own path for that one
@@ -18,11 +15,10 @@
 -- Files aren't all of it. Whether a plugin gets the actions and keys its spec declares, or is
 -- loaded at all, depends on whether it is installed, built, and wanted (`cond`), and none of
 -- that is in a file Rex reads. So the loader and the handlers record what they do for each
--- plugin (`M.did`), and at the end Rex's searcher reads a file that stands for the record
--- (`M.publish`): the hash takes in nothing but files. The file is named after the record's
--- SHA-256 and holds only that, so the loads that share a state directory (two servers, a
--- server and `rex config check`) each read their own, and nothing a spec passes to a key or a
--- setting is written to disk.
+-- plugin (`M.did`). At the end Rex's searcher reads a file named after the record's SHA-256
+-- (`M.publish`). The file holds only that digest. Loads that share a state directory (two
+-- servers, or a server and `rex config check`) each read their own record, and nothing a spec
+-- passes to a key or a setting is written to disk.
 local Fs = require("clutch.core.fs")
 local Sha256 = require("clutch.core.sha256")
 local Util = require("clutch.core.util")
@@ -218,7 +214,7 @@ function M.prune(dir)
   return removed
 end
 
---- Give Rex what `M.did` recorded so far. The hash takes in files only, so the searcher reads
+--- Give older Rex servers what `M.did` recorded so far. Their searcher reads
 --- a file that stands for the record: `<dir>/<SHA-256 of the record>.lua`, which holds that
 --- SHA-256 in a comment and nothing of the record itself.
 ---

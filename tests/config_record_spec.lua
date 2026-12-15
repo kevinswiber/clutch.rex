@@ -1,4 +1,4 @@
--- A config load gives Rex what it did for plugins: Rex's hash of the config covers files only,
+-- A config load gives Rex what it did for plugins. Older Rex servers hash files only,
 -- and whether a plugin gets its declared actions and keys depends on more (is it installed,
 -- built, wanted). So the load has Rex's module searcher read a file named after the SHA-256
 -- of what it did (docs/decisions.md 32). This is the loader's side of it, which only happens

@@ -38,7 +38,7 @@ end
 ---
 --- Whether a plugin gets what its spec declares depends on more than the files Rex reads (is
 --- it installed, built, wanted), so each thing registered here and below is recorded with
---- `Source.did`: Rex's hash of the config has to change when one of them does.
+--- `Source.did` for Rex servers that hash files.
 ---@param plugin table
 function M.apply_config_fields(plugin)
   plugin._.registered = plugin._.registered or { keys = {}, actions = {}, modes = {}, settings = {} }

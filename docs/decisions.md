@@ -2720,14 +2720,35 @@ starting that worker and checks for exit after waiting for it (decision 33).
 
 **Revisit if:** Windows CI needs parallel workers.
 
-## 32. What clutch.rex loads and does for plugins goes into Rex's hash through its module searcher
+## 32. Keep key bindings current on Rex servers that hash files
 
-**Status:** Active (2026-12-11)
+**Status:** Active for compatibility (2026-12-11, revisited 2026-12-15)
 
 **Goal:** After a config reload, every Rex client has the keys and actions the config now gives,
 whoever asked for the reload: a background run, `rex config reload` in a terminal, or the app.
 
-**What we measured** (Rex server 1.0.2-snapshot.3148, Rex for Mac 1.0.1 build 2383):
+**Revisited 2026-12-15.** Rex server `1.0.2-snapshot.3291` hashes the keymap the config
+produces. In a config without clutch.rex, changing a binding in a file loaded with `dofile`
+changed the hash in `server.status`, `client.keymap` and the `keymap_changed` event. Restoring
+the binding restored the hash. On `1.0.2-preview.3` and `1.0.2-snapshot.3210` the binding
+changed and the hash stayed the same. We haven't established the first build with the fix.
+
+We also tried a lazy plugin with its action and key declared in the spec. Only its directory
+and a README appeared between loads. With `Source.publish` stubbed out, both servers added
+the key to `client.keymap`, but only snapshot 3291 changed the hash. With the record enabled,
+both changed the hash.
+
+Keep the searcher and the registration record for now. Lua has no documented way to tell
+which hash the server uses while the config loads. `rex.call` can't reach `server.status` then,
+and the CLI on `PATH` can be a different build. On servers that hash the keymap we still pay
+for an extra metadata read and for recording, hashing and publishing registrations.
+
+`tests/config_hash_spec.lua` changes a binding through each kind of file clutch.rex loads.
+On both kinds of server the old key must disappear, the new one must appear and the hash
+must change. A trailing comment in `init.lua` tells the test how the server treats comments
+in loaded files. Only a server that hashes files should report a change for that edit.
+
+**Original measurements** (Rex server 1.0.2-snapshot.3148, Rex for Mac 1.0.1 build 2383):
 - Rex gives each load of the config a hash and sends it to every client after a reload (the
   `keymap_changed` event). Its API reference says a client can keep its keymap when the hash is
   the one its last `client.keymap` result had.
@@ -2848,7 +2869,7 @@ For the file:
   nothing reads no file. Only under Rex and while the config loads: a standalone Lua and a
   `rex do` script have no such hash, and write nothing.
 
-**Trade-offs:**
+**Trade-offs on servers that hash files:**
 - This leans on things Rex doesn't document: that the second `package.loaders` entry is its
   searcher, that the searcher takes a `package.path` that is one file's path, and that the hash
   covers what it reads. If one of them changes, files are compiled with `loadfile` again or the
@@ -2856,7 +2877,7 @@ For the file:
   breaks. `tests/config_hash_spec.lua` fails then.
 - What a plugin or the user's own config loads another way still isn't in the hash: a file
   loaded with `dofile`, `loadfile`, or `load`, and a data file that `setup()` reads to decide
-  keys. The README and the plugin guide say to use `require`.
+  keys. The operations and plugin guides recommend `require` for compatibility.
 - A lazy plugin's modules aren't read during the config load, so they aren't in the hash. Its
   keys and actions come from its spec, which is.
 - Any change to a loaded file changes the hash, also one that changes no key (a comment). Every
@@ -2885,9 +2906,10 @@ For the file:
   that decides its keys from something else is the case above.
 - Not run on Windows.
 
-**Revisit if:** Rex's hash comes to cover what a load registered, or Rex gives a config a
-documented way to name a file or a text as part of it. Then use that, and drop the call to the
-searcher, the record's files, and the SHA-256.
+**Revisit if:** Rex exposes the hash behavior to config-load Lua, or every supported server
+hashes the keymap. In the first case, skip the workaround where Rex handles it. In the second,
+retire the searcher calls for hashing, the records and their cleanup, and the plain Lua SHA-256.
+Keep the plugin loader's eligibility checks, the metadata sandbox and the binding tests.
 
 ## 33. First install and interrupted runs on Windows
 
