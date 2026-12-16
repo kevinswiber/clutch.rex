@@ -176,8 +176,9 @@ helper's own standard streams, directory and environment, and the helper writes 
 unless the program can't be started: then the reason goes to standard error and the exit
 status is 127. For a command line `exec` can't read that is 2.
 
-Whoever kills the helper, after a timeout say, ends the program and everything it started.
-What the program leaves running when it ends by itself stays.
+Killing the helper, after a timeout say, ends the program. On Windows it also ends
+everything the program started. Elsewhere that is no different from starting the program
+directly. What the program leaves running when it ends by itself stays.
 
 clutch.rex uses this on Windows for what it waits for in a Rex server, which has no console.
 A program started by `rex do` shares that command's console and needs no `exec`.
