@@ -227,6 +227,16 @@ test_plain("release is bounded even while a child holds the helper's input (revi
   assert_true(child_alive, "the unrelated child was left alone")
 end)
 
+test_plain("release waits for a holder that is slow to exit", function()
+  local lock = lock_setup("slow_holder")
+  assert_true(Oplock.acquire())
+  local pid = assert(assert(Fs.read_file(lock)):match("^%S+ (%d+)"))
+  -- Stopped, the holder can't see that its input closed, as when a busy machine doesn't run it.
+  os.execute(("kill -STOP %s; (sleep 3; kill -CONT %s) >/dev/null 2>&1 &"):format(pid, pid))
+  Oplock.release()
+  assert_eq(Oplock.held(), false, "the lock is free after release")
+end)
+
 test_plain("a TMPDIR whose name has spaces works (review 5)", function()
   local lock = lock_setup("tmpdir_space")
   local root = Util.dirname(lock)

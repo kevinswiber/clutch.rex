@@ -242,7 +242,11 @@ echo "$!"
 -- `cat` ends: at end of file on the owner's pipe (a release, or the owner exited and no child of
 -- it inherited the pipe), or when a watchdog stops it because the owner created `$1/release` or
 -- is gone (this wrapper was reparented). Either way the wrapper then closes descriptor 4, so the
--- helper and anything under it read end of file and exit by themselves.
+-- helper and anything under it read end of file and exit by themselves. One that said `ok` (the
+-- relay leaves `$1/ok`) gets five seconds for it, as `close` gives it inside Rex. Killing it is
+-- the last resort: what runs under it (the process that has the lock open) isn't the wrapper's
+-- to kill and may outlive it, so the release would return with the lock still held. One that
+-- never said `ok` holds nothing anybody waits for, and gets no more than a second.
 --
 -- Lua can't mark the owner's pipe close-on-exec, so a child the owner starts (`os.execute`) can
 -- inherit its write end; that is why the owner's end of file alone isn't enough. No process is
@@ -264,7 +268,10 @@ exec 3<&0 </dev/null
 exec 1<>"$d/f" 2>/dev/null || exit 1
 { mkfifo -m 600 "$d/in" && mkfifo -m 600 "$d/out" && exec 4<>"$d/in"; } || { echo eof; exit 1; }
 (
-  while IFS= read -r l; do printf 'out %s\n' "$l"; done
+  while IFS= read -r l; do
+    case $l in ok*) true >"$d/ok" ;; esac
+    printf 'out %s\n' "$l"
+  done
   [ -n "$l" ] && printf 'out %s\n' "$l"
   echo eof
 ) <"$d/out" 3<&- 4>&- &
@@ -285,8 +292,9 @@ exec >/dev/null
 wait "$c"
 exec 4>&-
 child_of "$w" $$ && kill "$w"
-i=0
-while [ "$i" -lt 5 ] && { child_of "$h" $$ || child_of "$r" $$; }; do sleep 0.1; i=$((i + 1)); done
+end=$(date +%s)
+[ -e "$d/ok" ] && end=$((end + 5))
+while { child_of "$h" $$ || child_of "$r" $$; } && [ "$(date +%s)" -le "$end" ]; do sleep 0.1; done
 child_of "$h" $$ && kill -KILL "$h"
 child_of "$r" $$ && kill "$r"
 wait
@@ -385,7 +393,7 @@ function M.hold(argv, timeout, opts)
   local fifo = dir .. "/f"
   local timed_out = ("Timed out after %ds waiting for %s"):format(timeout, tostring(argv[1]))
   local function remove_dir()
-    for _, name in ipairs({ "release", "in", "out", "f" }) do
+    for _, name in ipairs({ "release", "ok", "in", "out", "f" }) do
       os.remove(dir .. "/" .. name)
     end
     os.remove(dir)

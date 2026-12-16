@@ -1845,11 +1845,15 @@ LuaJIT, and Lua 5.4.
     reparented (the owner is gone; unlike the owner's PID, this can't be fooled by PID reuse).
     So a release returns within about a second even while a child holds the pipe.
   - Nothing is killed from a snapshot. The wrapper signals only its own children (the `cat`,
-    the watchdog, and a helper that still runs half a second after its input closed), each
+    the watchdog, and a helper that still runs some time after its input closed), each
     right after `ps` shows it is still the wrapper's child. A PID can't be reused before its
     parent reaps it, and the wrapper reaps only its own children, so the remaining window is the
     microseconds between that check and the signal, and only after the child exited and was
     reaped in them.
+  - A helper that said `ok` gets five seconds to exit, as it does inside Rex, and one that never
+    did gets no more than one. It was half a second for both until 2026-12-15. A holder slower
+    than that outlived the helper above it, so the release returned with the lock still held
+    (reproduced by stopping the holder; most likely what failed `oplock_spec` on a macOS runner).
   A timer independent of the wrapper writes `timeout` into the FIFO the answer is read from
   after the timeout, so a lost wrapper or a helper that never answers can't block the caller;
   such a hold is then ended the same way (a helper that ignores end of file is killed, as
