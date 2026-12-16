@@ -3317,6 +3317,17 @@ way follows every use.
   a console. It starts background runs in place of `cmd` and records their PID,
   which saves the PowerShell probes (decision 33). It also covers automatic
   installs, which start before a launcher can be registered.
+- **What the server waits for on Windows goes through `exec`** (2026-12-15). A server
+  has no console, so each `git` behind Status or Health opened a window: 13 for the
+  two with two plugins and a development checkout of clutch.rex, and none with `exec`.
+  Status took about half as long (2.2 to 1.2 seconds, median of five). The prefix
+  keeps Rex's own pipes, timeouts and parallel starts, which an operation
+  of `serve` would have had to do again. Rex can only kill the helper, so a job
+  object ends the program with it. `rex do` has a console
+  (hidden in a background run), so `clutch.script` turns the prefix off there.
+- **A registered launcher still comes before `run`.** Someone chose it, and the helper
+  can't know what else it does. With windowless.rex that brings `cmd` back, so the
+  Windows guide says to install one or the other.
 
 **What it saves** (milliseconds each through the library, without and with the
 Go helper; macOS and Windows 11 on the same Mac, Windows and Ubuntu 26.04 in

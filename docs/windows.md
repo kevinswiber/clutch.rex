@@ -187,9 +187,15 @@ close the [floating pane](#floating-panes) in Rex at any time.
 
 To hide both, use a [native helper](native-helper.md): with `native = true`
 clutch.rex reserves the directory and starts the run through it, and neither
-opens a console. This covers automatic installation too.
+opens a console. This covers automatic installation too. **Don't install windowless.rex
+as well**: its launcher comes before the helper's, so background runs go through `cmd.exe`
+again.
 
-To hide only the second window, install the optional
+The helper also hides the windows that reports such as **Plugins: Status** and
+**Plugins: Health Check** open, one for each Git command they run. This needs native.rex
+0.2.0 or later. **Plugins: Health Check** shows the version in use.
+
+Without a helper, you can hide only the second window. Install the optional
 [windowless.rex](https://github.com/kevinswiber/windowless.rex) plugin and its
 executable. The first window can still flash. Automatic installation of missing
 plugins starts before startup plugins register their launchers, so it can still
@@ -197,9 +203,9 @@ show both windows.
 
 **Plugins: Log** runs Git in the pane to avoid flashing a console window for each checkout.
 If the pane can't find Git, a checkout path is relative, or the list is too long for the
-launch command, the server reads the logs instead. That fallback, the picker and
-`rex do clutch_log` can still flash. When the pane runs Git, it shows any checkout that
-failed alongside the history it could read.
+launch command, the server reads the logs instead. Without a native helper, that fallback,
+the picker and `rex do clutch_log` can still flash. When the pane runs Git, it shows any
+checkout that failed alongside the history it could read.
 
 ## Files and builds
 

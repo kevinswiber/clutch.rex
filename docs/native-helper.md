@@ -57,13 +57,17 @@ account's rights, like `git` does, and `strict_lockfile` doesn't cover it.
 | The operation lock | `flock`, `lockf`, perl or `cmd` | `lock` |
 | Whether a run's process is alive | `sh` and `ps`, or Windows PowerShell | `proc.alive` |
 | A background run on Windows | `cmd` in a visible console | `run`, with no console |
+| `git` or `rex` started by the server on Windows | a console window each | `exec`, with no console |
+
+A [job launcher](writing-plugins.md#detached-job-launchers) that a plugin registers, such as
+windowless.rex, comes before `run`. With a helper you don't need one.
 
 Work that costs no process today (reading and writing files, plain renames,
 looking at a path on Windows) stays in Lua.
 
 ## The protocol
 
-A helper has three modes. clutch.rex picks one with the first argument.
+A helper has four modes. clutch.rex picks one with the first argument.
 
 ### `serve`
 
@@ -107,7 +111,7 @@ error  not_found  lstat /srv/x: no such file or directory
 
 The first request is `hello` with the protocol's version, `1`. The answer is
 `ok`, `clutch-native`, `1`, the helper's own version, and then the name of
-every operation it has, with `lock` and `run` for those modes. clutch.rex uses
+every operation it has, with `lock`, `run` and `exec` for those modes. clutch.rex uses
 Lua for whatever isn't named, so a helper may have only some of them, and an
 older helper keeps working when clutch.rex learns a new one. An operation the
 helper doesn't have gets `unsupported`, and so does a `hello` with a version it
@@ -164,5 +168,18 @@ When the program can't be started, the reason goes to the log, and 127 to
 `CLUTCH_JOB_EXIT` and the exit status. For a command line `run` can't read that
 is 2. The program gets the environment unchanged, these three included, so
 whatever starts another `run` from inside one has to clear them.
+
+### `exec -- PROGRAM [ARG...]`
+
+Runs the program without a console window and exits with its status. The program gets the
+helper's own standard streams, directory and environment, and the helper writes nothing
+unless the program can't be started: then the reason goes to standard error and the exit
+status is 127. For a command line `exec` can't read that is 2.
+
+Whoever kills the helper, after a timeout say, ends the program and everything it started.
+What the program leaves running when it ends by itself stays.
+
+clutch.rex uses this on Windows for what it waits for in a Rex server, which has no console.
+A program started by `rex do` shares that command's console and needs no `exec`.
 
 [Operations guide](operations.md) · [Back to the README](../README.md)
