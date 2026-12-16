@@ -161,3 +161,52 @@ jobs:
         run: |
           git --version
           python tests/run-windows.py
+
+  native-helper:
+    name: native helper (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      # Its default branch, on purpose: that is what a spec for native.rex installs.
+      - name: Check out native.rex
+        uses: actions/checkout@v7
+        with:
+          repository: kevinswiber/native.rex
+          path: native.rex
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: native.rex/go.mod
+          cache-dependency-path: native.rex/go.sum
+
+      - name: Build and install native.rex
+        shell: bash
+        working-directory: native.rex
+        run: |
+          git log -1 --format='native.rex %H %s'
+          helper=$(go run ./cmd/install --dir "$RUNNER_TEMP/clutch-native")
+          echo "CLUTCH_TEST_NATIVE=$helper" | tee -a "$GITHUB_ENV"
+
+      - name: Install rex CLI
+        if: runner.os != 'Windows'
+        run: tests/ci/install-rex.sh
+
+      - name: Install rex CLI (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tests/ci/install-rex.ps1
+
+      - name: Run the helper specs
+        if: runner.os != 'Windows'
+        run: tests/run.sh rex tests/native_helper_spec.lua tests/native_spec.lua
+
+      - name: Run the helper specs (Windows)
+        if: runner.os == 'Windows'
+        run: python tests/run-windows.py native_helper_spec.lua native_spec.lua
