@@ -302,7 +302,8 @@ require("clutch").setup({ { import = "plugins" } }, {
 | `dev.patterns` | `{}` | URL substrings that turn on `dev` automatically |
 | `dev.fallback` | `false` | Use the remote when the local copy is missing |
 | `pkg.enabled` | `true` | Read [plugin metadata](docs/writing-plugins.md#plugin-metadata-clutchlua) from installed plugins |
-| `pkg.files` | `{ "clutch.lua", "rex-plugin.lua" }` | Metadata filenames to look for |
+| `pkg.format` | `"lua"` | [Experimental JSON metadata](docs/operations.md#choosing-a-metadata-format). Use `"prefer_json"` to try JSON first or `"json"` to disable Lua metadata |
+| `pkg.files` | `{ "clutch.lua", "rex-plugin.lua" }` | Lua metadata filenames, in order. In either JSON mode, an empty list still allows `clutch.json` and [protects cleanup](docs/operations.md#choosing-a-metadata-format) for standard Lua-only plugins |
 | `security.lockfile_install` | `true` | Install the exact commits in the lockfile (Restore from Lockfile always does) |
 | `security.explicit_dependencies` | `false` | [Experimental](docs/operations.md#requiring-explicit-dependencies). Require a user spec for every helper and leave cleanup to a separate Clean |
 | `security.strict_lockfile` | `false` | Check managed plugins against the lockfile before reading metadata and loading code |

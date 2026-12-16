@@ -1111,6 +1111,51 @@ local function load_sandboxed_data_file(pkg_path, content)
   return ret, nil
 end
 
+local JSON_FILE = "clutch.json"
+-- Config loads also hash each accepted document on older Rex servers. Bound the
+-- total work of decoding and hashing, in addition to limiting individual reads.
+local MAX_JSON_TOTAL = 128 * 1024
+
+local function package_files()
+  local pkg = Config.options.pkg
+  if pkg.format == "lua" then
+    return pkg.files
+  end
+  local names = { JSON_FILE }
+  for _, name in ipairs(pkg.files) do
+    if name ~= JSON_FILE then
+      names[#names + 1] = name
+    end
+  end
+  -- An excluded Lua file may be the only record of an installed helper.
+  -- Probe the standard names last, even with an empty list. file_policy
+  -- refuses these names unless the user also selected them for fallback.
+  for _, name in ipairs(Config.defaults.pkg.files) do
+    if not Util.tbl_contains(names, name) then
+      names[#names + 1] = name
+    end
+  end
+  return names
+end
+
+--- Limit the first choice before reading its bytes, even for a locked Git blob.
+---@param name string
+---@return integer? limit
+---@return string? refusal
+local function file_policy(name)
+  local pkg = Config.options.pkg
+  if pkg.format ~= "lua" and name == JSON_FILE then
+    return require("clutch.core.manifest").MAX_BYTES
+  end
+  if pkg.format == "json" then
+    return nil, "Lua metadata is disabled. Use a version with clutch.json or enable a trusted Lua fallback and reload."
+  end
+  if pkg.format == "prefer_json" and not Util.tbl_contains(pkg.files, name) then
+    return nil,
+      "This Lua file is excluded by pkg.files. Use a version with clutch.json or list the trusted file and reload."
+  end
+end
+
 --- Find the first file, including a file that exists but cannot be read.
 ---@param dir string
 ---@param files string[]
@@ -1120,9 +1165,16 @@ end
 local function read_first(dir, files)
   for _, name in ipairs(files) do
     local path = Util.join(dir, name)
-    local bytes, err, missing = Fs.read_all(path)
-    if not missing then
-      return path, bytes, err
+    local limit, refusal = file_policy(name)
+    if refusal then
+      if Fs.present(path) then
+        return path, nil, refusal
+      end
+    else
+      local bytes, err, missing = Fs.read_all(path, limit)
+      if not missing then
+        return path, bytes, err
+      end
     end
   end
 end
@@ -1147,7 +1199,7 @@ local function read_package(plugin, files, guarded)
         return nil, nil, "strict_lockfile: expected a plain relative metadata filename in pkg.files"
       end
     end
-    return Strict.metadata(plugin, files)
+    return Strict.metadata(plugin, files, file_policy)
   end
   if guarded then
     return read_first(plugin.dir, files)
@@ -1168,6 +1220,7 @@ end
 function Spec:load_package(plugin, files, probe_only)
   local guarded = self.guard_metadata
   local function unavailable(message)
+    self.metadata_inputs = nil -- no pruning until the next parse, so release the saved bytes
     if not probe_only and Strict.enabled() and not plugin._.is_local then
       plugin._.pkg_unavailable = true
     end
@@ -1186,7 +1239,7 @@ function Spec:load_package(plugin, files, probe_only)
     return
   end
   local path, bytes, err, head = read_package(plugin, files, guarded)
-  if guarded and not err then
+  if guarded and not self.incomplete_metadata and not err then
     -- Remember absence too. An earlier choice can appear before we take the operation lock.
     self.metadata_inputs = self.metadata_inputs or {}
     self.metadata_inputs[plugin] = { files = files, path = path, bytes = bytes, head = head }
@@ -1200,7 +1253,26 @@ function Spec:load_package(plugin, files, probe_only)
   end
   local spec
   if path and bytes then
-    spec, err = load_sandboxed_data_file(path, bytes)
+    if Config.options.pkg.format ~= "lua" and path == Util.join(plugin.dir, JSON_FILE) then
+      self.json_bytes = (self.json_bytes or 0) + #bytes
+      if self.json_bytes > MAX_JSON_TOTAL then
+        err = ("JSON metadata exceeds %d bytes in one spec. Reduce the combined manifest size."):format(MAX_JSON_TOTAL)
+      else
+        spec, err = require("clutch.core.manifest").decode(bytes)
+        if spec then
+          -- The single root object describes this checkout, even under a user alias.
+          -- Only a dependency may select another plugin by name or source.
+          spec.name, spec[1] = plugin.name, nil
+        end
+        if spec and not self.shell_refresh then
+          -- JSON cannot go through the Lua searcher. Record the exact accepted
+          -- bytes without writing any of the plugin's data to the record file.
+          Source.did("metadata", plugin.name, "json", require("clutch.core.sha256").hex(bytes))
+        end
+      end
+    else
+      spec, err = load_sandboxed_data_file(path, bytes)
+    end
   end
   if err or type(spec) ~= "table" then
     if err or guarded then
@@ -1280,7 +1352,8 @@ function M.refresh_shell()
           end
         end
       end
-      fresh:load_package(supplier, Config.options.pkg.files)
+      fresh.shell_refresh = true
+      fresh:load_package(supplier, package_files())
       plugin._.pkg_unavailable = supplier._.pkg_unavailable
       -- Sync may install before it writes a new pin. The later sync can retry.
       plugin._.retry_shell = supplier._.pkg_unavailable
@@ -1293,16 +1366,24 @@ function Spec:load_pkg_specs()
   if not Config.options.pkg.enabled then
     return
   end
-  local files = Config.options.pkg.files or { "clutch.lua", "rex-plugin.lua" }
+  local files = package_files()
   if #files == 0 then
     return
   end
   local explicit = Config.options.security.explicit_dependencies == true
-  self.guard_metadata = Strict.enabled() or explicit
+  local json = Config.options.pkg.format ~= "lua"
+  self.guard_metadata = Strict.enabled() or explicit or json
   if explicit then
     Explicit.begin(self, fold_name)
   end
-  for _, plugin in ipairs(Util.tbl_values(self.plugins)) do
+  local suppliers = Util.tbl_values(self.plugins)
+  if json then
+    -- The budget and the source record must not depend on table iteration.
+    table.sort(suppliers, function(a, b)
+      return a.name < b.name
+    end)
+  end
+  for _, plugin in ipairs(suppliers) do
     if plugin.dir and not plugin.virtual and (explicit or not self._pkg_loaded[plugin.dir]) then
       self._pkg_loaded[plugin.dir] = true
       self:load_package(plugin, files)

@@ -540,6 +540,43 @@ reserved names are rejected. A user spec for `clutch.rex` configures
 Shell hook paths may not contain control characters. The loader percent-encodes
 labels in its comments. See [what approval covers](#what-approval-covers).
 
+### Choosing a metadata format
+
+Clutch reads Lua metadata by default. To try the experimental
+[data-only format](writing-plugins.md#writing-a-json-manifest), choose one
+of these settings in the options passed to `setup`.
+
+| Setting | What Clutch reads |
+| --- | --- |
+| `pkg = { format = "lua" }` | The first file in `pkg.files` that exists. This is the default. |
+| `pkg = { format = "prefer_json" }` | `clutch.json` first. Only if it is absent can a file in `pkg.files` run. |
+| `pkg = { format = "json" }` | Only `clutch.json`. Clutch checks for Lua metadata without running it. |
+| `pkg = { enabled = false }` | No metadata, in any format. |
+
+If JSON is present but invalid, unreadable or too large, Clutch reports why
+and stops there. It never falls back to Lua in that case. Strict lockfile
+checks also apply to the JSON file, including its spelling and committed bytes.
+
+**When switching formats**, keep any custom Lua filenames in `pkg.files`.
+In either JSON mode, Clutch still looks for `clutch.json` with an empty list.
+If neither the JSON file nor any configured Lua file exists, Clutch checks
+for `clutch.lua` and `rex-plugin.lua`. An excluded file never runs. If the
+only metadata is a Lua file Clutch cannot run, Clean and Sync keep unclaimed
+checkouts and pins. With `security.explicit_dependencies = true`, Clutch also
+skips that plugin and its dependents. Choose a plugin version with a valid
+manifest or select a Lua file you trust, reload and preview **Clean Unused**
+again.
+
+Clutch cannot detect a custom filename you removed from the list.
+Disabling metadata with `pkg.enabled = false` also disables these checks.
+Declare any helpers you want to keep before making either change. A helper
+missing from the selected manifest can also become eligible for cleanup.
+
+JSON lets you read defaults without evaluating a Lua metadata program. It can
+still request dependencies. To control the install list, also enable
+[explicit dependencies](#requiring-explicit-dependencies). Plugin code,
+builds and approved shell hooks still run with their usual permissions.
+
 ### Requiring explicit dependencies
 
 By default, plugin metadata can add a helper to the install list. To choose
@@ -582,9 +619,9 @@ plugin that starts immediately can still load its lazy helpers at startup.
    dependency. Repeat for any additional helpers.
 
 While discovery is incomplete, Clean keeps unclaimed pins and directories.
-Sync always skips cleanup in this mode, even if `pkg.enabled = false` or
-`pkg.files = {}` disables discovery. Preview **Clean Unused** separately
-after reloading.
+With explicit dependencies, Sync always skips cleanup, even if metadata is
+disabled or `pkg.files` is empty. Preview **Clean Unused** separately after
+reloading.
 
 You can combine this setting with [strict checks](#lockfile-integrity).
 `pkg.enabled = false` switches off metadata discovery altogether. The policy
@@ -635,8 +672,9 @@ commit at startup, during `clutch.load` and on a lazy `require()`. Modified
 tracked files, unreadable working trees, and untracked or ignored Lua files
 anywhere in the checkout prevent loading.
 
-Clutch checks metadata even for lazy plugins and in background runs. It tries
-`pkg.files` in order, including custom filenames. Use plain relative paths and
+Clutch checks metadata even for lazy plugins and in background runs. It checks
+the [selected format](#choosing-a-metadata-format) and tries Lua files in
+`pkg.files` order when allowed, including custom filenames. Use plain relative paths and
 the exact spelling in Git. The first file must be a regular file in the locked
 commit and match it byte for byte. A deleted or unreadable first choice stops
 discovery. Clutch never runs a later file to replace it. Local directories,

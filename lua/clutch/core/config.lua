@@ -104,9 +104,10 @@ function M.build_defaults()
     -- The native helper (docs/native-helper.md): false for Lua only, true for the one
     -- installed beside the plugin root, or the absolute path of one.
     native = false,
-    -- Package metadata files inside plugins (clutch.lua / rex-plugin.lua).
+    -- Lua metadata remains the default. Both JSON modes prefer clutch.json.
     pkg = {
       enabled = true,
+      format = "lua", -- "lua", "prefer_json" or "json"
       files = { "clutch.lua", "rex-plugin.lua" },
     },
     -- Supply-chain and integrity settings.
@@ -202,6 +203,11 @@ end
 function M.setup(opts)
   M.defaults = M.build_defaults()
   M.options = Util.tbl_deep_extend("force", M.defaults, opts or {})
+
+  local format = M.options.pkg.format
+  if M.options.pkg.enabled and format ~= "lua" and format ~= "prefer_json" and format ~= "json" then
+    error("pkg.format must be 'lua', 'prefer_json' or 'json'", 2)
+  end
 
   if type(M.options.security) ~= "table" then
     Util.log("warn", "security must be a table. Using the default security settings.")

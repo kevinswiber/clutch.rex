@@ -433,10 +433,14 @@ local JSON_ESCAPES = {
 --- exactly as written in `str` (whitespace inside it included), by key.
 ---@param str string
 ---@param members? table<string, string>
+---@param opts? ClutchJsonDecodeOptions
 ---@return any
-local function pure_json_decode(str, members)
+local function pure_json_decode(str, members, opts)
   local byte, find, sub = string.byte, string.find, string.sub
   local pos = 1
+  local strict = opts and opts.strict
+  local count = 0
+  local path = {}
 
   local function fail(what)
     error(what .. " at " .. pos, 0)
@@ -466,6 +470,9 @@ local function pure_json_decode(str, members)
       end
       -- `fail` raises.
       ---@cast at integer
+      if strict and find(sub(str, pos, at - 1), "[%z\1-\31]") then
+        fail("Unescaped control character in JSON string")
+      end
       if byte(str, at) == 34 then
         local tail = sub(str, pos, at - 1)
         pos = at + 1
@@ -503,28 +510,36 @@ local function pure_json_decode(str, members)
         elseif cp >= 0xDC00 and cp <= 0xDFFF then
           cp = nil
         end
+        if strict and not cp then
+          fail("Unpaired Unicode surrogate")
+        end
         n = n + 1
         out[n] = cp and utf8_char(cp) or REPLACEMENT_CHAR
       else
         pos = at
-        fail("Invalid escape \\" .. (esc and string.char(esc) or ""))
+        fail(strict and "Invalid JSON escape" or ("Invalid escape \\" .. (esc and string.char(esc) or "")))
       end
     end
   end
 
   local parse_value
 
-  local function parse_array()
+  local function parse_array(depth)
     pos = pos + 1
     skip_ws()
     local arr, n = {}, 0
+    if opts and opts.kinds then
+      opts.kinds[arr] = "array"
+    end
     if byte(str, pos) == 93 then -- ]
       pos = pos + 1
       return arr
     end
     while true do
       n = n + 1
-      arr[n] = parse_value()
+      path[#path + 1] = n
+      arr[n] = parse_value(nil, depth + 1)
+      path[#path] = nil
       skip_ws()
       local c = byte(str, pos)
       if c == 93 then
@@ -538,10 +553,14 @@ local function pure_json_decode(str, members)
     end
   end
 
-  local function parse_object(raw)
+  local function parse_object(raw, depth)
     pos = pos + 1
     skip_ws()
     local obj = {}
+    local seen = strict and {} or nil
+    if opts and opts.kinds then
+      opts.kinds[obj] = "object"
+    end
     if byte(str, pos) == 125 then -- }
       pos = pos + 1
       return obj
@@ -552,6 +571,12 @@ local function pure_json_decode(str, members)
         fail("Expected string key")
       end
       local key = parse_string()
+      if seen then
+        if seen[key] then
+          fail("Duplicate JSON object key")
+        end
+        seen[key] = true
+      end
       skip_ws()
       if byte(str, pos) ~= 58 then -- :
         fail("Expected ':'")
@@ -559,7 +584,9 @@ local function pure_json_decode(str, members)
       pos = pos + 1
       skip_ws()
       local start = pos
-      obj[key] = parse_value()
+      path[#path + 1] = key
+      obj[key] = parse_value(nil, depth + 1)
+      path[#path] = nil
       if raw then
         raw[key] = sub(str, start, pos - 1)
       end
@@ -576,15 +603,28 @@ local function pure_json_decode(str, members)
     end
   end
 
-  parse_value = function(raw)
+  parse_value = function(raw, depth)
+    depth = depth or 0
     skip_ws()
     local c = byte(str, pos)
+    if opts then
+      count = count + 1
+      if opts.max_values and count > opts.max_values then
+        fail("JSON exceeds " .. opts.max_values .. " values")
+      end
+      if (c == 123 or c == 91) and opts.max_depth and depth >= opts.max_depth then
+        fail("JSON exceeds " .. opts.max_depth .. " container levels")
+      end
+      if opts.on_value then
+        opts.on_value(path, sub(str, pos, pos))
+      end
+    end
     if c == 34 then
       return parse_string()
     elseif c == 123 then
-      return parse_object(raw)
+      return parse_object(raw, depth)
     elseif c == 91 then
-      return parse_array()
+      return parse_array(depth)
     elseif c == 116 and sub(str, pos, pos + 3) == "true" then
       pos = pos + 4
       return true
@@ -592,6 +632,9 @@ local function pure_json_decode(str, members)
       pos = pos + 5
       return false
     elseif c == 110 and sub(str, pos, pos + 3) == "null" then
+      if strict then
+        fail("JSON null is not supported")
+      end
       pos = pos + 4
       return null_value
     end
@@ -604,6 +647,14 @@ local function pure_json_decode(str, members)
     local _, exp = find(str, "^[eE][%+%-]?%d+", stop + 1)
     stop = exp or stop
     local num = tonumber(sub(str, pos, stop))
+    if strict then
+      if find(sub(str, pos, stop), "^%-?0%d") then
+        fail("Leading zero in JSON number")
+      end
+      if not num or num ~= num or num == math.huge or num == -math.huge then
+        fail("Non-finite JSON number")
+      end
+    end
     pos = stop + 1
     return num
   end
@@ -641,18 +692,27 @@ function M.json_encode(val, opts)
   return nil, tostring(res)
 end
 
+---@class ClutchJsonDecodeOptions
+---@field null? any
+---@field members? table<string, string>
+---@field strict? boolean Reject duplicate keys, null, malformed strings and non-finite numbers.
+---@field max_depth? integer Maximum container nesting, including the root container.
+---@field max_values? integer Maximum parsed values, including containers but excluding object keys.
+---@field kinds? table<table, string> Receives `object` or `array` for each decoded table.
+---@field on_value? fun(path: (string|integer)[], token: string) Called before parsing each value; path is borrowed.
+
 --- JSON `null` decodes as nil, so an object member that is `null` is absent, unless
 --- `opts.null` gives a value to stand for it. With `opts.members` (a table) and an object, that
 --- table gets each member's value as written in `str`, by key, so it can be written back verbatim.
---- With either option, Lua's own decoder is used.
+--- Either option or `strict` selects Lua's decoder; strict decoding never evaluates code.
 ---@param str string
----@param opts? {null?: any, members?: table<string, string>}
+---@param opts? ClutchJsonDecodeOptions
 ---@return any
 ---@return string?
 function M.json_decode(str, opts)
-  if opts and (opts.null ~= nil or opts.members ~= nil) then
+  if opts and (opts.null ~= nil or opts.members ~= nil or opts.strict) then
     null_value = opts.null
-    local ok, res = pcall(pure_json_decode, str, opts.members)
+    local ok, res = pcall(pure_json_decode, str, opts.members, opts)
     null_value = nil
     if ok then
       return res, nil

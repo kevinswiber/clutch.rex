@@ -735,6 +735,45 @@ no extra declarations because their installed plugins requested no helpers.
 Try independent installations that depend on metadata for setup and loading
 order. Check how often a pending request prevents useful cleanup.
 
+**Optional data-only metadata (2026-12-15, #48).** Evaluating even an
+empty-environment Lua chunk permits unbounded computation. A JSON document
+can supply the same defaults without running a program. Keep Lua as the
+default. Let users try JSON first during migration or disable Lua metadata
+entirely. A present but rejected first choice stops selection.
+
+In either JSON mode, try `clutch.json` first. Only `prefer_json` can fall
+back to the Lua names in `pkg.files`. If no file was selected, check for
+the standard Lua names even when the list is empty. A file excluded from
+execution may be the only declaration of a helper. In a migration trial
+that skipped this check, Sync removed the helper's checkout, local edit and
+pin. With explicit dependencies, a separate Clean after reload did the
+same. Treat a detected but excluded file as incomplete discovery until
+the next successful parse. This can delay unrelated cleanup. It cannot
+identify previously configured custom names the user has since removed.
+Keep the default Lua mode and `pkg.enabled = false` behavior unchanged.
+
+Use the existing pure Lua decoder with strict syntax and limits enabled only
+for manifests. This preserves the lockfile reader's handling of nulls and raw
+members. A manifest always describes its own checkout. Binding its root to
+the user's name keeps defaults and hook paths with that checkout if the
+user renames it. Only dependencies can select other plugins. Apply the
+existing field, path and dependency rules. Check the size of a selected
+strict JSON blob with one extra Git query before asking for the contents.
+
+The 16 KiB file cap leaves room for far more than the small bundled example.
+The 128 KiB aggregate cap limits decoding and the plain Lua hashing that
+older Rex servers require (decision 32). In one local Rex config check on
+macOS, hashing eight copies of the bundled example padded to 16 KiB each
+took 0.49 s of the 0.53 s spent in `setup`. This measurement excludes Git
+checks and says little about more complex JSON.
+
+Each file can contain up to 16 nested containers, 1,024 values and 128
+dependency declarations. The decoder enforces these limits as it parses.
+These are experimental limits. They bound manifest work, and give no time
+guarantee for a whole configuration. Supporting two formats means authors
+may maintain two copies. Revisit the limits and the default once we have
+measurements from larger real plugin collections.
+
 ## 17. A symlink in the plugin root is a local plugin
 
 **Status:** Active (2026-12-10) · b95e4bb
@@ -2942,6 +2981,9 @@ For the file:
 - A plugin's metadata file (`clutch.lua`) is still compiled from the bytes that were read and
   checked, in its sandbox. `Source.note(file)` then has the searcher read the file too, and
   drops the chunk without running it.
+- JSON manifests cannot be compiled by the searcher. In JSON modes, visit
+  suppliers in name order and record the SHA-256 of the accepted bytes with
+  `Source.did`. The published file contains only the digest of the record.
 - `Source.did(what, plugin, ...)` records one line for each thing the load does for a plugin
   that depends on more than the files: the handlers for each mode, setting, action, and key
   they register (with its name and arguments), the loader for each `init` it runs and each
@@ -2977,12 +3019,14 @@ For the file:
   client then fetches its keymap once more than it needed to.
 - A file whose path has a `;` or a `?` in it isn't covered: `package.path` can't name it. That
   includes the record's file when the state directory has one.
-- The metadata file is read twice.
+- The Lua metadata file is read twice. JSON uses the selected bytes for the
+  digest and the decoder.
 - A config load now writes a small file, `rex config check` included, when it did something
   for plugins that no file in the directory stands for. When it can't be written, the load
   warns and the hash covers the files only, as in the first version.
 - Every config load that did something for plugins computes a SHA-256 in Lua: a few
   milliseconds for a usual config, about 4 for each 1000 bytes of record.
+  JSON modes also hash the manifest bytes within the budget in decision 16.
 - The first load that has something to record starts a command to make the directory. No
   other load starts one for the record.
 - The directory gains a file for each different thing a load did since the last run: an edited

@@ -273,10 +273,11 @@ end
 --- told apart from a file that is there but can't be read in full: the bytes read are checked
 --- against the file's size, so a short read is an error, not a shorter file.
 ---@param path string
+---@param max_bytes? integer read at most this many bytes plus one to detect overflow
 ---@return string? data
 ---@return string? err
 ---@return boolean? missing true when there is nothing at `path`
-function M.read_all(path)
+function M.read_all(path, max_bytes)
   local f, err, code = io.open(path, "rb")
   if not f then
     if M.is_missing(err, code) then
@@ -284,7 +285,10 @@ function M.read_all(path)
     end
     return nil, tostring(err), false
   end
-  local ok, data, rerr = pcall(f.read, f, "*a")
+  local ok, data, rerr = pcall(f.read, f, max_bytes and max_bytes + 1 or "*a")
+  if max_bytes and ok and data == nil and not rerr then
+    data = "" -- a counted read at EOF
+  end
   local size = ok and data ~= nil and f:seek("end") or nil
   f:close()
   if not ok then
@@ -292,6 +296,9 @@ function M.read_all(path)
   end
   if data == nil then
     return nil, path .. ": " .. tostring(rerr or "read failed"), false
+  end
+  if max_bytes and (#data > max_bytes or (size and size > max_bytes)) then
+    return nil, ("%s exceeds %d bytes"):format(path, max_bytes), false
   end
   if size ~= #data then
     return nil, ("%s: read %d bytes of %s"):format(path, #data, tostring(size)), false

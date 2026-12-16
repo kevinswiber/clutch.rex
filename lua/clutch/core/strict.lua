@@ -202,10 +202,11 @@ end
 ---@param file string
 ---@param in_config_load? fun():boolean skip only the config-load module blob check
 ---@param metadata? table tree entries for the configured metadata filenames
+---@param max_bytes? integer limit both the checkout read and the Git blob
 ---@return boolean ok
 ---@return string? err
 ---@return string? bytes the checked contents of `file`, when it was read
-function M.read(plugin, file, in_config_load, metadata)
+function M.read(plugin, file, in_config_load, metadata, max_bytes)
   if not M.enabled() or plugin._.is_local or plugin.virtual or not plugin.dir then
     return true, nil
   end
@@ -256,7 +257,22 @@ function M.read(plugin, file, in_config_load, metadata)
     )
   end
   -- Read the file once; the caller compiles these bytes, so a change after this check can't run.
-  local bytes = Fs.read_all(file)
+  if max_bytes then
+    -- The blob can be larger than the working copy. Ask for its size before
+    -- letting rex.exec bring any of its contents into memory.
+    local result = git(plugin.dir, { "cat-file", "-s", entry.oid })
+    local size = result and result.ok and tonumber(result.stdout)
+    if not size or size < 0 then
+      return reject(plugin, "strict_lockfile: could not check the size of " .. file)
+    end
+    if size > max_bytes then
+      return reject(plugin, ("strict_lockfile: %s exceeds %d bytes in the locked commit"):format(file, max_bytes))
+    end
+  end
+  local bytes, err = Fs.read_all(file, max_bytes)
+  if max_bytes and not bytes then
+    return reject(plugin, "strict_lockfile: " .. tostring(err))
+  end
   local blob = bytes and git(plugin.dir, { "cat-file", "blob", entry.oid })
   if not blob or not blob.ok then
     return reject(plugin, "strict_lockfile: could not check " .. rel .. " in plugin `" .. plugin.name .. "`")
@@ -274,11 +290,12 @@ end
 --- choice must never silently select another file or orphan dependencies.
 ---@param plugin table a managed checkout
 ---@param files string[] validated literal paths in priority order
+---@param policy? fun(name: string): integer?, string? byte limit or refusal for the first choice
 ---@return string? path
 ---@return string? bytes
 ---@return string? error
 ---@return string? head the checked commit, even when it has no metadata
-function M.metadata(plugin, files)
+function M.metadata(plugin, files, policy)
   local head, reason = locked_head(plugin)
   local entries = head and tree_entries(plugin.dir, head, files)
   if not entries then
@@ -291,11 +308,18 @@ function M.metadata(plugin, files)
   for _, name in ipairs(files) do
     local path = Util.join(plugin.dir, name)
     if entries[name] or Fs.present(path) then
+      local max_bytes, why
+      if policy then
+        max_bytes, why = policy(name)
+        if why then
+          return path, nil, why
+        end
+      end
       local ok, err = M.check(plugin)
       if not ok then
         return path, nil, err
       end
-      local _, read_err, bytes = M.read(plugin, path, nil, entries)
+      local _, read_err, bytes = M.read(plugin, path, nil, entries, max_bytes)
       return path, bytes, read_err, head
     end
   end
