@@ -16,6 +16,7 @@ local Loader = require("clutch.core.loader")
 local Manage = require("clutch.manage")
 local Oplock = require("clutch.manage.oplock")
 local Platform = require("clutch.core.platform")
+local Process = require("clutch.core.process")
 local Progress = require("clutch.manage.progress")
 local Report = require("clutch.report")
 local Source = require("clutch.core.source")
@@ -740,6 +741,8 @@ end
 ---@return integer
 main = function(args, opts)
   local out = opts.print or print
+  -- `rex do` has a console: the terminal's, the pane's, or a background run's hidden one.
+  Process.has_console = true
   local cmd = args.cmd
   -- Across hosts the app can restore focus to the underlying pane after
   -- the server has focused the layer. Repeating that focus is a no-op.

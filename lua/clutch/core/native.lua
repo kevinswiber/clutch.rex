@@ -297,7 +297,7 @@ function M.has(op)
   return helper ~= nil and helper.ops[op] == true
 end
 
---- The command that runs the helper in another mode (`lock`, `run`), or nil when it has none.
+--- The command that runs the helper in another mode (`lock`, `run`, `exec`), or nil when it has none.
 ---@param mode string
 ---@param ... string
 ---@return string[]?

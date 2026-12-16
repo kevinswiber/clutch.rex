@@ -24,6 +24,23 @@ local bin_cache = {}
 -- Optional test/host override backend: { exec = fn, start = fn }
 M._backend = nil
 
+--- Whether this process has a console, even a hidden one, for what it starts to share
+--- (`clutch.script` says so). A Rex server has none: on Windows each console program it starts
+--- (`git`, `rex`) opens a window of its own.
+M.has_console = false
+
+--- `argv` behind the native helper's `exec` mode where the program would open a window. Its
+--- streams, exit status and timeout stay the same: a helper that is killed takes it along.
+---@param argv string[]
+---@return string[]
+local function windowless(argv)
+  if not Platform.windows or M.has_console then
+    return argv
+  end
+  local wrapper = Native.command("exec", "--")
+  return wrapper and Util.list_extend(wrapper, argv) or argv
+end
+
 -- Test hook: called by `M.hold` outside Rex after the wrapper starts and before the reader reads.
 M._before_hold_read = nil
 
@@ -103,6 +120,7 @@ end
 ---@return ClutchProcessResult?
 ---@return string?
 function M.exec(argv, opts)
+  argv = windowless(argv)
   if M._backend and M._backend.exec then
     return M._backend.exec(argv, opts)
   end
@@ -124,6 +142,9 @@ end
 ---@return ClutchProcessHandle?
 ---@return string?
 function M.start(argv, opts)
+  if not (opts and opts.detach) then
+    argv = windowless(argv)
+  end
   if M._backend and M._backend.start then
     return M._backend.start(argv, opts)
   end

@@ -546,6 +546,9 @@ else
     local config = T.tmp .. "/owner.lua"
     assert(Fs.write_file(config, 'require("clutch").setup({})\n'))
     local id = fake_run(Job.ABANDON_SECONDS + 10, "started")
+    -- This file runs under `rex do` too. Behind a helper's `exec` the child would be the helper.
+    local console = Process.has_console
+    Process.has_console = true
     local child = assert(Process.start({
       assert(Process.find_rex_cli()),
       "--autostart=false",
@@ -556,6 +559,7 @@ else
       "job=" .. id,
       "job_state=" .. Job.state_dir(),
     }))
+    Process.has_console = console
     local result = assert(child:wait(20))
     assert_true(result.ok, result.stderr)
     local pid = assert(tonumber(Fs.read_file(Job.pid_path(id))), "missing rex do pid")

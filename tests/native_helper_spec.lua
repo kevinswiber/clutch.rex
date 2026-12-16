@@ -102,6 +102,7 @@ T.test("it speaks the protocol and has every operation this library asks for", f
       "lock.held",
       "lock",
       "run",
+      "exec",
     }) do
       assert_true(Native.has(op), op .. " is missing")
     end
@@ -291,6 +292,32 @@ T.test("a helper that doesn't start leaves the lock to the system's, and its err
 end)
 
 if Platform.windows then
+  T.test("a command behind exec gives what it gives without it", function()
+    local git = assert(Process.find_git())
+    local function ran(argv, opts)
+      local res = assert(Process.exec(argv, opts))
+      return { res.code, res.ok, res.stdout, res.stderr, res.timed_out }
+    end
+    local cases = {
+      { { git, "--version" } },
+      { { git, "no-such-command" } },
+      { { git, "hash-object", "--stdin" }, { stdin = "some text\n" } },
+      { { git, "-c", 'a.b=two words "quoted" \\', "config", "--get", "a.b" } },
+      { { git, "rev-parse", "--show-toplevel" }, { cwd = T.tmp, env = { GIT_DIR = "x" } } },
+    }
+    for _, case in ipairs(cases) do
+      local with
+      with_native(function()
+        with = ran(case[1], case[2])
+      end)
+      assert_eq(Util.inspect(with), Util.inspect(ran(case[1], case[2])), table.concat(case[1], " "))
+    end
+    with_native(function()
+      local res = assert(Process.exec({ "ping", "-n", "20", "127.0.0.1" }, { timeout = 1 }))
+      assert_true(res.timed_out and not res.ok, Util.inspect(res))
+    end)
+  end)
+
   T.test("a background run records its log, pid and exit without cmd", function()
     Config.setup({ root = Util.join(T.tmp, "run", "clutch"), state_dir = T.tmp, config_dir = T.tmp, native = helper })
     local started

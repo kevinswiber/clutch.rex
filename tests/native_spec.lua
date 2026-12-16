@@ -793,6 +793,38 @@ T.test("on Windows the delayed reload goes through it, and touches no run's file
   end)
 end)
 
+T.test("on Windows what a server starts goes through it, so no window opens", function()
+  local function started(ops, windows, console, opts)
+    local ran = {}
+    with_fake(ops, function()
+      local saved = { Platform.windows, Process._backend, Process.has_console }
+      Platform.windows, Process.has_console = windows, console
+      local function note(argv)
+        ran[#ran + 1] = table.concat(argv, " ")
+        return nil, "not run"
+      end
+      Process._backend = { exec = note, start = note }
+      local argv = { "C:/git.exe", "status" }
+      local ok, err = pcall(function()
+        Process.exec(argv)
+        Process.start(argv, opts)
+      end)
+      Platform.windows, Process._backend, Process.has_console = saved[1], saved[2], saved[3]
+      assert_true(ok, tostring(err))
+      assert_eq(#argv, 2, "the caller's argv is left alone")
+    end)
+    return table.concat(ran, "\n")
+  end
+  local exec = { exec = function() end }
+  local plain = "C:/git.exe status"
+  local wrapped = HELPER .. " exec -- " .. plain
+  assert_eq(started(exec, true, false), wrapped .. "\n" .. wrapped)
+  assert_eq(started(exec, true, false, { detach = true }), wrapped .. "\n" .. plain, "it would end with the helper")
+  assert_eq(started(exec, true, true), plain .. "\n" .. plain, "a script has a console")
+  assert_eq(started(exec, false, false), plain .. "\n" .. plain, "only Windows opens windows")
+  assert_eq(started({}, true, false), plain .. "\n" .. plain, "an older helper has no exec")
+end)
+
 T.test("Health names the helper, or why there is none", function()
   local function row()
     for _, check in ipairs(Manage.health().checks) do
