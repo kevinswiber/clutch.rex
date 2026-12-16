@@ -249,6 +249,44 @@ needs only one user declaration, even if multiple plugins request it.
 In this mode, an unnamed metadata record belongs to its own plugin even
 inside a list. Clutch ignores list entries that target other plugins.
 
+### Writing a JSON manifest
+
+For users who opt in, put a UTF-8 `clutch.json` at the root of the checkout.
+You can ship it alongside equivalent Lua metadata while users migrate. See
+the [two versions of the scratchpad example](../examples/structured-plugin).
+The [format setting](operations.md#choosing-a-metadata-format) selects one
+file. Clutch never merges the two. Keep dependencies in sync across both
+files so switching formats leaves the same helpers installed.
+
+```json
+{
+  "name": "my-plugin.rex",
+  "main": "my_plugin",
+  "dependencies": [
+    "owner/helper.rex",
+    { "source": "owner/library.rex", "opts": { "quiet": true } }
+  ],
+  "opts": { "greeting": "Hello" },
+  "shell": { "fish": "hooks/start.fish" }
+}
+```
+
+Use one object. Its optional fields are `name`, `main`, `source`, `opts`,
+`dependencies` and `shell`. Use `source` for the string that would come first in
+a Lua spec. At the top level, `name` and `source` are descriptive. Clutch applies
+the manifest to the checkout that supplies it, even under a user-chosen alias.
+A dependency can be a single string or an array of strings and objects.
+Each helper object needs a `source` or `name`. Options are an object
+or array. Shell names map to relative paths and the usual review rules apply.
+The same rules for user overrides, dependency sources and shell paths apply
+to both formats.
+
+Keep a file within 16 KiB, 16 nested containers, 1,024 JSON values (including
+containers) and 128 dependencies in total. The decoder rejects duplicate
+keys, unknown spec fields, `null`, non-finite numbers and invalid Unicode.
+The combined budget for decoding and hashing JSON in one spec is 128 KiB,
+processed by plugin name. Keep large data outside the manifest.
+
 ## Shell hooks
 
 Keep hooks short enough to [review before approval](operations.md#shell-hooks).

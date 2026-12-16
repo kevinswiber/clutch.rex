@@ -37,7 +37,7 @@ end
 --- is Lua to run before and after `setup()`.
 ---@param base string
 ---@param specs_lua string
----@param around? {before?: string, after?: string}
+---@param around? {before?: string, after?: string, pkg_format?: string}
 local function make_config(base, specs_lua, around)
   local dir = Util.join(base, "config")
   local config = Util.join(dir, "init.lua")
@@ -52,6 +52,7 @@ local function make_config(base, specs_lua, around)
       ("  config_dir = %q, root = %q,"):format(dir, Util.join(base, "data")),
       ("  lockfile = %q, state_dir = %q,"):format(Util.join(dir, "clutch-lock.json"), Util.join(base, "state")),
       "  git = { filter = false },",
+      around and around.pkg_format and ("  pkg = { format = %q },"):format(around.pkg_format) or "",
       "})",
       around and around.after or "",
       "",
@@ -166,6 +167,43 @@ else
       -- The Rex app fetches its keymap again only when this differs.
       T.assert_true(after.hash ~= before.hash, "the hash changed with the plugin: " .. after.hash)
       T.assert_eq(reload(server).hash, after.hash, "and stays while nothing changes")
+    end)
+  end)
+
+  T.test("a binding supplied by a JSON manifest changes the server and client hash together", function()
+    local base = Util.join(T.tmp, "manifest")
+    local plugin = Util.join(base, "jsonkeys")
+    local path = Util.join(plugin, "clutch.json")
+    write(
+      Util.join(plugin, "lua", "jsonkeys.lua"),
+      [[
+      return { setup = function(opts) rex.bind(opts.key, "pane.split") end }
+    ]]
+    )
+    write(path, '{"opts":{"key":"ctrl+cmd+7"}}')
+    local config = make_config(base, ('{ { dir = %q, name = "jsonkeys" } }'):format(plugin), { pkg_format = "json" })
+    Server.with({
+      rex = rex_bin,
+      base = base,
+      config = config,
+      env = { "REX_CLUTCH_PATH=" .. root_dir },
+    }, function(server)
+      local function has_key(hash, key)
+        for _, binding in ipairs(bindings_of(server, hash)) do
+          if binding.action == "pane.split" and binding.keys[1] == key then
+            return true
+          end
+        end
+        return false
+      end
+      local before = config_of(server).hash
+      T.assert_true(has_key(before, "ctrl+cmd+7"))
+      T.assert_eq(reload(server).hash, before)
+      write(path, '{"opts":{"key":"ctrl+cmd+8"}}')
+      local after = reload(server).hash
+      T.assert_true(after ~= before, "the JSON file alone changed the key")
+      T.assert_true(has_key(after, "ctrl+cmd+8") and not has_key(after, "ctrl+cmd+7"))
+      T.assert_eq(reload(server).hash, after)
     end)
   end)
 

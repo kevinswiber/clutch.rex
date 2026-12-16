@@ -38,6 +38,7 @@ M.MODULES = {
   "clutch.core.fs",
   "clutch.core.handlers",
   "clutch.core.loader",
+  "clutch.core.manifest",
   "clutch.core.native",
   "clutch.core.platform",
   "clutch.core.process",

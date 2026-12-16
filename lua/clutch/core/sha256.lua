@@ -1,10 +1,10 @@
--- SHA-256 of a short text, in plain Lua arithmetic.
+-- SHA-256 in plain Lua for the config-load record and accepted JSON manifests.
 --
--- For the one place that needs a digest while the config loads, where no command may be
--- started: the name of the record Rex reads (`clutch.core.source`, docs/decisions.md 32).
+-- Hash the bytes already in memory without starting a command. Manifest hashing
+-- is capped at 16 KiB per file and 128 KiB per spec (docs/decisions.md 16 and 32).
 -- Lua 5.1 has no bitwise operators, so a 32-bit word is a number here, and `and` and `xor` go
 -- through a table four bits at a time. That takes about 4 ms for each 1000 bytes under Rex.
--- Anything large, and any file, is hashed with the system's tool instead (`Shell.sha256`).
+-- Shell hook files use the system's tool outside config load (`Shell.sha256`).
 local floor = math.floor
 
 ---@class ClutchCoreSha256
