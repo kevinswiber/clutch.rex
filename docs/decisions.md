@@ -1918,7 +1918,16 @@ LuaJIT, and Lua 5.4.
 - `Oplock.held` probes in a short-lived process with the same tool: `flock -n -s` or Perl's
   `LOCK_SH | LOCK_NB` (shared, so probes never block each other), or `lockf -k -s -t 0`, which has
   no shared mode and so takes and drops the exclusive lock at once (an acquirer that collides
-  with it retries). It reports the holder's age from `.oplock`.
+  with it retries). It reports the holder's age from `.oplock`. It has three answers: free only
+  when there is no file or a probe got the lock, held only when the tool said so, and nil with a
+  reason for everything else (the file can't be read, the probe didn't start, timed out or
+  failed). That used to count as free, so a background run was started that could only fail.
+  `Job.start` now says it couldn't tell and reserves nothing, and a config load starts nothing
+  and tries again at the next one. An
+  unreadable file isn't probed at all: BusyBox's `flock` exits 1 for it, as for a held lock.
+  When the native helper can't tell, the system's probe is asked. The cost is that a
+  background Check for Updates, which needs no lock, doesn't start either until the file can be
+  read again. Nothing that needs the lock would work until then: `ensure()` reads the file.
 - Fencing: the lock can still be lost if the helper is killed from outside or `.oplock` is
   replaced. `Oplock.ensure()` checks that the helper still runs (inside Rex, where that is free)
   and that `.oplock` still names our `<id> <pid>`; if not, it raises an error beginning
@@ -1948,8 +1957,9 @@ LuaJIT, and Lua 5.4.
   runs and still holds the lock, that operation is still going (another coroutine) and the
   caller gets "busy". Outside Rex whether the helper runs isn't known cheaply; that unknown
   counted as dead, so a coroutine that yielded inside `with_lock` lost its lock to the next
-  caller (fifth review). Now the kernel lock is probed (as `held()` does) and decides. Otherwise the hold is retired (its helper closed) and the lock is taken
-  anew. A retired hold's function is remembered, so an interrupted operation that resumes is
+  caller (fifth review). Now the kernel lock is probed (as `held()` does) and decides; when the
+  probe can't tell, the hold stays and the caller is told so. Otherwise the hold is retired (its
+  helper closed) and the lock is taken anew. A retired hold's function is remembered, so an interrupted operation that resumes is
   fenced: its `ensure()` and any nested acquisition raise "lost the operation lock". A bare
   `Oplock.acquire()` (tests) isn't tied to a call and is re-entered by anything in the state
   until `release()`. `tests/action_timeout_spec.lua` checks this with a real action on a scratch
@@ -2471,7 +2481,10 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   a local trace. Checking an idle lock and listing the runs and lock claims accounted for
   three. Opening the existing lock file with `r+` proves no `Win.HOLD` is denying writes.
   Close it without writing. Any failure still goes through `Win.PROBE`, and the worker
-  still has to take the lock. The worker prunes runs in the launcher's pinned state
+  still has to take the lock. A file that can't be read is neither held nor free and isn't
+  probed, since `Win.HOLD` lets others read it. `Win.PROBE` can't tell a held file from one
+  that may be read but not written (the read-only attribute, an ACL), so that still reads as
+  held, as it does when taking the lock. The worker prunes runs in the launcher's pinned state
   directory after loading the config and reporting in. A failed launch or config load
   leaves cleanup to a later run. Reservation and launch still opened two windows.
   Starting the worker from the pane instead lost a run when the pane closed immediately,

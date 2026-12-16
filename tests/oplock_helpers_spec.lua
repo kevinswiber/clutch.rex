@@ -49,6 +49,7 @@ local function process_with(name)
 end
 
 local kill_holder = require("helpers.oplock").kill_holder
+local unreadable = require("helpers.oplock").unreadable
 
 local windows = require("clutch.core.platform").windows
 local installed = windows and { "cmd" } or {}
@@ -89,6 +90,88 @@ for _, name in ipairs(installed) do
   end)
 end
 
+--- Run `fn` with every command answered by `answer(argv)`.
+local function with_answer(answer, fn)
+  local saved = Process._backend
+  Process._backend = { exec = answer }
+  local ok, err = pcall(fn)
+  Process._backend = saved
+  if not ok then
+    error(err, 0)
+  end
+end
+
+--- `copy.held()` has to say that it can't tell, and why.
+local function assert_unknown(copy, why, msg)
+  local held, age, holder, err = copy.held()
+  assert_eq(held, nil, msg)
+  assert_eq(age, nil, msg)
+  assert_eq(holder, nil, msg)
+  assert_true(tostring(err):find("Could not tell whether another clutch.rex operation is running", 1, true), err)
+  assert_true(tostring(err):find(why, 1, true), tostring(err) .. " should say " .. why)
+end
+
+for _, name in ipairs(installed) do
+  T.test(name .. ": a lock file that can't be read is neither held nor free", function()
+    local lock = lock_setup("unreadable_" .. name)
+    local A, B = process_with(name), process_with(name)
+    assert_true(A.acquire())
+    local restore = unreadable(lock)
+    local ok, err = pcall(assert_unknown, B, lock, "held")
+    restore()
+    assert_true(ok, err)
+    assert_true(B.held(), "B sees it held again")
+    A.release()
+    restore = unreadable(lock)
+    ok, err = pcall(assert_unknown, B, lock, "free")
+    restore()
+    assert_true(ok, err)
+    assert_eq(B.held(), false)
+  end)
+
+  if not windows then
+    T.test(name .. ": a probe that fails is neither held nor free", function()
+      local lock = lock_setup("failed_probe_" .. name)
+      local copy = process_with(name)
+      assert_true(Fs.write_file(lock, ""))
+      assert_eq(copy.held(), false, "a probe that works")
+      for why, answer in pairs({
+        ["no such program"] = { nil, "no such program" },
+        ["it timed out"] = { { ok = false, code = 0, stdout = "", stderr = "", timed_out = true } },
+        ["out of descriptors"] = { { ok = false, code = 71, stdout = "", stderr = "out of descriptors\n" } },
+        ["exit status 71"] = { { ok = false, code = 71, stdout = "", stderr = "" } },
+      }) do
+        with_answer(function()
+          return answer[1], answer[2]
+        end, function()
+          assert_unknown(copy, why, why)
+        end)
+      end
+    end)
+  end
+end
+
+if not windows and Oplock.available("perl") then
+  T.test("perl's probe says when it can't open the file", function()
+    local lock = lock_setup("perl_open")
+    local copy = process_with("perl")
+    assert_true(Fs.write_file(lock, ""))
+    local restore = unreadable(lock)
+    local present = Fs.present
+    -- As if it became unreadable right after it was looked at.
+    rawset(Fs, "present", function()
+      return true, nil
+    end)
+    local ok, err = pcall(assert_unknown, copy, "ermission denied")
+    restore()
+    os.remove(lock)
+    local held = copy.held()
+    rawset(Fs, "present", present)
+    assert_true(ok, err)
+    assert_eq(held, false, "and one that was removed is free")
+  end)
+end
+
 for _, a in ipairs(installed) do
   for _, b in ipairs(installed) do
     if a ~= b then
@@ -126,6 +209,8 @@ else
     assert_true(not ok)
     assert_true(tostring(err):find("`flock`, `lockf`, or `perl`", 1, true), tostring(err))
     assert_eq(copy.held(), false)
+    assert_true(Fs.write_file(Oplock.path(), ""))
+    assert_unknown(copy, "`flock`, `lockf`, or `perl`", "a file, and nothing to look at it with")
   end)
 end
 
@@ -201,7 +286,7 @@ test_plain("the lock goes when its owner exits, even if a child inherited the he
   local child = Util.trim(Fs.read_file(pidfile) or "")
   assert_true(child:match("^%d+$") and alive(child), "the inheriting child runs: " .. child)
   local ok = eventually(5, function()
-    return not Oplock.held()
+    return Oplock.held() == false
   end)
   Process.exec({ "/bin/kill", child }, { timeout = 5 })
   assert_true(ok, "the lock is released once its owner is gone, while the child still runs")
@@ -219,7 +304,7 @@ test_plain("release is bounded even while a child holds the helper's input (revi
   local t0 = os.time()
   Oplock.release()
   local took = os.time() - t0
-  local free = not Oplock.held()
+  local free = Oplock.held() == false
   local child_alive = alive(child)
   Process.exec({ "/bin/kill", child }, { timeout = 5 })
   assert_true(took <= 3, "release returned after " .. took .. "s")

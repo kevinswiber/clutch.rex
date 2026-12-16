@@ -83,12 +83,17 @@ close(STDOUT);
 exit 0;
 ]]
 
--- Exits 0 when no one holds the lock, 75 when someone does. A shared lock never blocks another
--- probe; an acquirer that collides with one retries (see HOLD_SCRIPT).
+-- Exits 0 when no one holds the lock, 75 when someone does, and 2 with the reason when it can't
+-- tell. A shared lock never blocks another probe; an acquirer that collides with one retries
+-- (see HOLD_SCRIPT).
 local PROBE_SCRIPT = [[
+use Errno qw(ENOENT EWOULDBLOCK);
 use Fcntl qw(:flock);
-open(my $fh, "<", $ARGV[0]) or exit 0;
-exit(flock($fh, LOCK_SH | LOCK_NB) ? 0 : 75);
+sub unknown { print STDERR "$!\n"; exit 2 }
+open(my $fh, "<", $ARGV[0]) or ($! == ENOENT ? exit 0 : unknown());
+exit 0 if flock($fh, LOCK_SH | LOCK_NB);
+exit 75 if $! == EWOULDBLOCK;
+unknown();
 ]]
 
 -- The command `flock(1)` or `lockf(1)` runs once it holds the lock: record who holds it (the
@@ -197,6 +202,8 @@ function M.set_helpers(order)
   try_native = order == nil
   chosen = nil
 end
+
+local NO_HELPER = "clutch.rex needs `flock`, `lockf`, or `perl` for its operation lock, and found none of them"
 
 --- Whether helper `name` is installed (tests).
 ---@param name string
@@ -315,33 +322,71 @@ local function close(hold)
   pcall(hold.holder.close)
 end
 
+--- What a probe's exit status says: 0 is free, the helper's `busy` is held, and anything else
+--- (it didn't start, timed out, or failed) is no answer.
+---@param h {name: string, busy: integer}
+---@param res ClutchProcessResult?
+---@param err string?
+---@return boolean? held
+---@return string? why with a nil `held`, why it can't be told
+local function probed(h, res, err)
+  if res and not res.timed_out then
+    if res.code == 0 then
+      return false, nil
+    elseif res.code == h.busy then
+      return true, nil
+    end
+  end
+  local why = err or "it didn't start"
+  if res then
+    why = res.timed_out and "it timed out" or Util.trim(res.stderr or "")
+    if why == "" then
+      why = "exit status " .. tostring(res.code)
+    end
+  end
+  return nil, ("`%s` could not check %s: %s"):format(h.name, M.path(), why)
+end
+
 --- Whether anyone (this process's own helper included) holds the kernel lock on `.oplock`,
---- without changing its contents.
----@return boolean
+--- without changing its contents. Nil when that can't be told, which is never "no": the lock is
+--- free only when there is no file or a probe got it.
+---@return boolean? held
+---@return string? why with a nil `held`, why it can't be told
 local function locked()
   local h = M.helper()
   if h and h.name == "native" then
     local held = Native.call("lock.held", M.path())
     if held then
-      return held[1] == "yes"
+      if held[1] == "yes" or held[1] == "no" then
+        return held[1] == "yes", nil
+      end
+      Native.reject("what it said about the operation lock is neither yes nor no")
     end
     h = system_helper()
   end
-  if not h or not Fs.fast_file_exists(M.path()) then
-    return false
+  -- The probes below open the file for reading. A tool's exit status for a file it can't open
+  -- may be the one for "busy" (BusyBox's `flock`), so that is found out here.
+  local present, unreadable = Fs.present(M.path())
+  if not present then
+    return false, nil
   end
-  local argv
+  if unreadable then
+    return nil, unreadable
+  end
+  if not h then
+    return nil, NO_HELPER
+  end
   if h.name == "cmd" then
     -- Win.HOLD denies other writers. Opening the existing file for update proves it
     -- is free without spawning a console. Never truncate it or infer busy from an error.
     local f = io.open(M.path(), "r+")
     if f then
       f:close()
-      return false
+      return false, nil
     end
-    local res = Win.exec(Win.PROBE, { A = M.path() }, { timeout = 5 })
-    return res ~= nil and res.code == h.busy
+    return probed(h, Win.exec(Win.PROBE, { A = M.path() }, { timeout = 5 }))
   end
+  local argv
   if h.name == "flock" then
     argv = { h.bin, "-n", "-s", M.path(), "/bin/sh", "-c", "exit 0" }
   elseif h.name == "lockf" then
@@ -350,23 +395,34 @@ local function locked()
   else
     argv = { h.bin, "-e", PROBE_SCRIPT, M.path() }
   end
-  local res = Process.exec(argv, { timeout = 5 })
-  return res ~= nil and res.code == h.busy
+  return probed(h, Process.exec(argv, { timeout = 5 }))
 end
 
---- Whether another process holds the lock, without taking it.
----@return boolean held
+---@param why string?
+---@return string
+local function unknown_message(why)
+  return "Could not tell whether another clutch.rex operation is running: " .. tostring(why)
+end
+
+--- Whether another process holds the lock, without taking it. Nil when that can't be told (the
+--- lock file can't be read, or the probe failed): that isn't "no", so compare with `false`
+--- before going on as if the lock were free.
+---@return boolean? held
 ---@return integer? age seconds the holder has held it, when known
 ---@return string? holder the holder's line in the lock file, when it could be read
+---@return string? err with a nil `held`, a message that says why it can't be told
 function M.held()
   local a = active()
   if a and a ~= RETIRED then
-    return false, nil, nil
+    return false, nil, nil, nil
   end
-  if locked() then
-    return true, held_for(), recorded()
+  local held, why = locked()
+  if held then
+    return true, held_for(), recorded(), nil
+  elseif held == nil then
+    return nil, nil, nil, unknown_message(why)
   end
-  return false, nil, nil
+  return false, nil, nil, nil
 end
 
 --- Have `helper` take the lock, recording `id` as its holder.
@@ -442,10 +498,13 @@ local function acquire_hold(frame)
     -- retire the hold, so a resumed operation is fenced, and take the lock anew. Outside Rex
     -- the helper's liveness is unknown (nil): then the kernel lock decides. Held while the lock
     -- file still names our hold means our helper still holds it, so a coroutine that yielded
-    -- inside `with_lock` keeps its lock.
-    local alive = current.holder.running()
+    -- inside `with_lock` keeps its lock. It keeps it too when that can't be told either.
+    local alive, why = current.holder.running(), nil
     if alive == nil then
-      alive = locked()
+      alive, why = locked()
+    end
+    if alive == nil then
+      return nil, unknown_message(why)
     end
     if alive and recorded() == current.identity then
       return nil, busy_message(held_for())
@@ -459,7 +518,7 @@ local function acquire_hold(frame)
   end
   local helper = M.helper()
   if not helper then
-    return nil, "clutch.rex needs `flock`, `lockf`, or `perl` for its operation lock, and found none of them"
+    return nil, NO_HELPER
   end
   Fs.mkdir_p(Config.options.root)
   if Fs.is_symlink(M.path()) then

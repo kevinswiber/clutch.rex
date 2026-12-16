@@ -925,6 +925,57 @@ T.test("the operation lock's helper on Windows is cmd", function()
   end
 end)
 
+T.test("a Windows lock that can't be opened for writing is held only if the probe says so", function()
+  Config.setup({ root = Util.join(T.tmp, "probed lock") })
+  local path = Oplock.path()
+  T.assert_true(Fs.write_file(path, "9-9-9 0\n"))
+  local open = io.open
+  local function held(readable, answer)
+    local asked = 0
+    Oplock.set_helpers(nil)
+    rawset(io, "open", function(name, mode)
+      if name == path and (mode == "r+" or not readable) then
+        return nil, name .. ": Permission denied", 13
+      end
+      return open(name, mode)
+    end)
+    local res
+    local ok, err = pcall(on, true, nil, function()
+      with_commands(function(argv)
+        asked = asked + 1
+        T.assert_eq(line_of(argv), line_of((assert(Win.command(Win.PROBE, { A = path })))))
+        return answer[1], answer[2]
+      end, function()
+        res = { Oplock.held() }
+      end)
+    end)
+    rawset(io, "open", open)
+    Oplock.set_helpers(nil)
+    T.assert_true(ok, err)
+    return res[1], res[4], asked
+  end
+  local function exit(code, timed_out)
+    return { { ok = code == 0, code = code, stdout = "", stderr = "", timed_out = timed_out == true } }
+  end
+  T.assert_eq((held(true, exit(75))), true)
+  T.assert_eq((held(true, exit(0))), false)
+  for why, answer in pairs({
+    ["exit status 1"] = exit(1),
+    ["it timed out"] = exit(75, true),
+    ["no cmd"] = { nil, "no cmd" },
+  }) do
+    local answered, err, asked = held(true, answer)
+    T.assert_eq(answered, nil, why)
+    T.assert_true(tostring(err):find(why, 1, true), tostring(err))
+    T.assert_eq(asked, 1)
+  end
+  -- A holder lets others read the file. One that can't be read says nothing about the lock.
+  local answered, err, asked = held(false, exit(75))
+  T.assert_eq(answered, nil)
+  T.assert_true(tostring(err):find("Permission denied", 1, true), tostring(err))
+  T.assert_eq(asked, 0)
+end)
+
 T.test("a free Windows lock needs no command and keeps its holder line", function()
   local root = Util.join(T.tmp, "free lock")
   Config.setup({ root = root })
