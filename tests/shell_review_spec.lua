@@ -20,6 +20,8 @@ local Shell = require("clutch.manage.shell")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
 local T = require("helpers.build").new("shell_review")
+-- The native helper hashes without a tool and without a copy.
+local without_native = require("helpers.native").without
 
 io.stderr:write("Running clutch.rex shell hook review tests in " .. _VERSION .. "...\n")
 
@@ -309,7 +311,9 @@ T.test("review: a hook it can't read or hash is shown as such, and can't be appr
   review = with(Shell, "sha256", function()
     return nil
   end, function()
-    return Shell.review("shplug")
+    return without_native(function()
+      return Shell.review("shplug")
+    end)
   end)
   local h = hook(review, "zsh")
   assert_eq(h.lines[1], "echo one")
@@ -326,7 +330,9 @@ T.test("review: a hook it can't read or hash is shown as such, and can't be appr
   review = with(Fs, "mkdir", function()
     return false, "no space left on device"
   end, function()
-    return Shell.review("shplug")
+    return without_native(function()
+      return Shell.review("shplug")
+    end)
   end)
   assert_true(hook(review, "zsh").error:find("could not reserve a directory", 1, true), hook(review, "zsh").error)
   assert_true(hook(review, "zsh").error:find("no space left on device", 1, true), hook(review, "zsh").error)

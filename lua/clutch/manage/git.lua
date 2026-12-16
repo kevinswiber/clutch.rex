@@ -5,7 +5,6 @@ local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
 local Semver = require("clutch.manage.semver")
 local Util = require("clutch.core.util")
-local Win = require("clutch.core.win")
 
 ---@class ClutchManageGit
 local M = {}
@@ -992,7 +991,7 @@ end
 
 --- Take the repo's index lock (`.git/index.lock`) as git does: create it, failing when it is
 --- there already. The new file is a hard link to a file of ours holding `lock_claim(token)`,
---- since `ln` (`mklink /h` on Windows) refuses an existing name and plain Lua can't open a file
+--- since `link` (`mklink /h` on Windows) refuses an existing name and plain Lua can't open a file
 --- exclusively.
 ---@param gitdir string
 ---@param private string
@@ -1007,13 +1006,7 @@ local function lock_index(gitdir, private, token)
     return false, "Can't discard local changes: " .. tostring(err)
   end
   Oplock.ensure()
-  local linked
-  if Platform.windows then
-    linked = Win.hardlink(claim, lock)
-  else
-    local res = Process.exec({ "/bin/ln", claim, lock }, { timeout = 5 })
-    linked = res ~= nil and res.ok
-  end
+  local linked = Fs.hardlink(claim, lock)
   os.remove(claim)
   if not linked then
     return false,

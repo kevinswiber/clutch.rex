@@ -27,6 +27,8 @@ if Platform.windows then
 end
 
 local T = require("helpers.build").new("fs_mkdir")
+-- What is tested here is how the system's `mkdir` is used, which the native helper replaces.
+require("helpers.native").off()
 
 --- Run a command for real, whatever stands in for commands just now.
 local function real_exec(argv, opts)

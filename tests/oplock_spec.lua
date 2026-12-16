@@ -157,6 +157,24 @@ T.test("one holder at a time; re-entrant within a process; released on release",
   assert_true(Fs.exists(lock), "the lock file is never removed")
 end)
 
+T.test("a lock file that is a link is refused, and what it leads to is left alone", function()
+  local _, lock = lock_setup("linked")
+  -- A junction leads to a directory; a file's link needs special rights on Windows.
+  local windows = require("clutch.core.platform").windows
+  local target = Util.join(T.tmp, "linked-target")
+  local kept = windows and Util.join(target, "kept.txt") or target
+  assert_true(Fs.write_file(kept, "keep me\n"))
+  require("helpers.host").dir_link(target, lock)
+  local ok, err = Oplock.acquire()
+  assert_true(not ok, "the holder's line would replace the target's content")
+  assert_true(tostring(err):find("is a link", 1, true), tostring(err))
+  assert_eq(Fs.read_file(kept), "keep me\n")
+  assert_true(Fs.rm_rf(lock))
+  assert_eq(Fs.read_file(kept), "keep me\n")
+  assert_true(Oplock.acquire())
+  Oplock.release()
+end)
+
 T.test("a crashed holder's lock is free at once, with nothing to expire or clean up", function()
   local _, lock = lock_setup("crash")
   local dead = other_process()

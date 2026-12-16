@@ -338,6 +338,9 @@ diagnostic to `CLUTCH_JOB_LOG` and then a nonzero decimal code to
 `CLUTCH_JOB_EXIT`. Both are unquoted file paths. If Rex cannot start the
 wrapper, clutch.rex records a failed run. It never retries a launch.
 
+On Windows a [native helper](native-helper.md) starts background runs itself,
+with no shell in between. A launcher registered here still comes first.
+
 ## Testing your plugin
 
 Use `rex config check` to check your config in Rex's Lua 5.1 runtime. If you

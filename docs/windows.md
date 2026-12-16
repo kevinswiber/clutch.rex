@@ -185,7 +185,11 @@ and records its exit code. It can look idle because the worker sends its output
 to the run log. **Leave that console open until the run finishes.** You can
 close the [floating pane](#floating-panes) in Rex at any time.
 
-To hide the second window, install the optional
+To hide both, use a [native helper](native-helper.md): with `native = true`
+clutch.rex reserves the directory and starts the run through it, and neither
+opens a console. This covers automatic installation too.
+
+To hide only the second window, install the optional
 [windowless.rex](https://github.com/kevinswiber/windowless.rex) plugin and its
 executable. The first window can still flash. Automatic installation of missing
 plugins starts before startup plugins register their launchers, so it can still

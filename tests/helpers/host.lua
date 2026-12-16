@@ -44,10 +44,14 @@ function M.dir_link(target, path)
 end
 
 -- Inspect the arguments handed to a fake Process.start. On Windows each argument
--- lives in its own quoted environment variable, referenced by the cmd line.
+-- lives in its own quoted environment variable, referenced by the cmd line, or follows the
+-- native helper's `run --` as it is.
 function M.launch(argv, opts)
   if not Platform.windows then
     return argv
+  end
+  if argv[2] == "run" and argv[3] == "--" then
+    return { Util.unpack(argv, 4) }
   end
   local args = {}
   for key in table.concat(argv, " "):gmatch("!(CLUTCH_C%d+)!") do

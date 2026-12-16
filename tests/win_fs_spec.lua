@@ -346,7 +346,10 @@ T.test("what takes a file's place after the look loses nothing inside it", funct
       end
       return stat(p)
     end
-    local ok, err = Fs.rm_rf(path)
+    -- The native helper looks for itself, at what it has open.
+    local ok, err = require("helpers.native").without(function()
+      return Fs.rm_rf(path)
+    end)
     Win.stat = stat
     return ok, err
   end
@@ -517,7 +520,7 @@ end)
 T.test("the operation lock is held by one process at a time and freed when its holder ends", function()
   local root = Util.join(base, "lock root")
   Config.setup({ root = root })
-  Oplock.set_helpers(nil)
+  Oplock.set_helpers({}) -- no native one: `cmd` is always there
   T.assert_eq(assert(Oplock.helper()).name, "cmd")
   T.assert_eq((Oplock.held()), false, "no lock file yet")
 

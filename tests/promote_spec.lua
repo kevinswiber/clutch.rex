@@ -53,6 +53,7 @@ local tmp_root = require("helpers.tmp").root("promote")
 Fs.mkdir_p(tmp_root)
 
 local Host = require("helpers.host")
+local NativeHelper = require("helpers.native")
 local TestGit = require("helpers.git")
 TestGit.setup(tmp_root)
 
@@ -156,7 +157,10 @@ test("rename_noreplace: a claim that gets filled in is left alone", function()
     end
     return ok, err
   end
-  local ok, err = Fs.rename_noreplace(src, dest)
+  -- The native helper needs neither a claim nor a retry.
+  local ok, err = NativeHelper.without(function()
+    return Fs.rename_noreplace(src, dest)
+  end)
   Fs.mkdir = real_mkdir
   assert_true(not ok, "rename over a non-empty claim must fail")
   assert(err, "a refused move reports why")
@@ -183,7 +187,10 @@ test("rename_noreplace: works where rename refuses an existing directory (Go's o
     end
     return real_rename(from, to)
   end
-  local ok, err = Fs.rename_noreplace(src, dest)
+  -- The native helper needs neither a claim nor a retry.
+  local ok, err = NativeHelper.without(function()
+    return Fs.rename_noreplace(src, dest)
+  end)
   os.rename = real_rename
   assert_true(ok, err)
   assert_eq(calls, 2)
@@ -262,6 +269,120 @@ test("install: refuses to replace what appears at the plugin dir, removes stagin
     assert_true(entry.name:sub(1, 9) ~= ".staging-", "staging dir left behind: " .. entry.name)
   end
   assert_true(Config.plugins["p-absent"]._.installed)
+end)
+
+test("a move nobody answers for is neither undone nor built, and ends a Sync; the next one settles it", function()
+  for i, case in ipairs({ { true, "install" }, { false, "install" }, { true, "sync" }, { false, "sync" } }) do
+    local moved, first = case[1], case[2]
+    local name = "q-" .. i
+    local base = Util.join(tmp_root, name)
+    local root, cfg_dir = Util.join(base, "data"), Util.join(base, "config")
+    local remote = Util.join(base, "remote")
+    Fs.mkdir_p(Util.join(remote, "lua"))
+    Fs.write_file(Util.join(remote, "lua", "p.lua"), "return {}\n")
+    TestGit.run(remote, { "init", "-b", "main" })
+    TestGit.run(remote, { "add", "." })
+    TestGit.run(remote, { "commit", "-m", "initial" })
+    local built = 0
+    clutch.setup({
+      {
+        url = "file://" .. remote,
+        name = name,
+        build = function()
+          built = built + 1
+        end,
+      },
+    }, {
+      root = root,
+      config_dir = cfg_dir,
+      lockfile = Util.join(cfg_dir, "clutch-lock.json"),
+      state_dir = Util.join(cfg_dir, "state"),
+      git = { filter = false },
+      actions = { enabled = false },
+      install = { missing = false },
+    })
+    local rename = Fs.rename_noreplace
+    Fs.rename_noreplace = function(src, dest, guard)
+      if moved then
+        assert_true(rename(src, dest, guard))
+      end
+      return false, "no answer", true
+    end
+    local ok, summary = pcall(clutch[first])
+    Fs.rename_noreplace = rename
+    assert_true(ok, tostring(summary))
+    if first == "sync" then
+      require("clutch.script").format("sync", summary)
+      summary = summary.install
+    end
+    assert_eq(#summary.failed, 1, Util.inspect(summary))
+    assert_true(summary.failed[1].error:find("no answer. Run Plugins: Sync", 1, true), summary.failed[1].error)
+    assert_eq(built, 0)
+    local names = {}
+    for _, entry in ipairs(Fs.list_dir(root)) do
+      if entry.type == "directory" then
+        names[#names + 1] = entry.name:gsub("^(%.staging%-).*", "%1")
+      end
+    end
+    assert_eq(table.concat(names, " "), moved and name or ".staging-", "the checkout is kept, where it is")
+    local builds = require("clutch.manage.builds").load()
+    assert_true(builds[name] and builds[name].pending, "it still needs its build: " .. Util.inspect(builds))
+
+    summary = clutch.sync()
+    assert_eq(built, 1, Util.inspect(summary))
+    assert_eq(Fs.read_file(Util.join(root, name, "lua", "p.lua")), "return {}\n")
+    for _, entry in ipairs(Fs.list_dir(root)) do
+      assert_true(entry.name:sub(1, 9) ~= ".staging-", "staging dir left behind: " .. entry.name)
+    end
+  end
+end)
+
+test("a move nobody answers for records nothing of what is at the plugin's directory", function()
+  local Shell = require("clutch.manage.shell")
+  for _, op in ipairs({ "install", "sync", "restore" }) do
+    local base = Util.join(tmp_root, "rival-" .. op)
+    local root, cfg_dir = Util.join(base, "data"), Util.join(base, "config")
+    local remote = Util.join(base, "remote")
+    local hook, theirs = Util.join("shell", "zsh", "hook.zsh"), Util.join("shell", "zsh", "theirs.zsh")
+    Fs.write_file(Util.join(remote, hook), "echo ours\n")
+    TestGit.run(remote, { "init", "-b", "main" })
+    TestGit.run(remote, { "add", "." })
+    TestGit.run(remote, { "commit", "-m", "initial" })
+    clutch.setup({ { url = "file://" .. remote, name = "q", shell = true } }, {
+      root = root,
+      config_dir = cfg_dir,
+      lockfile = Util.join(cfg_dir, "clutch-lock.json"),
+      state_dir = Util.join(cfg_dir, "state"),
+      git = { filter = false },
+      actions = { enabled = false },
+      install = { missing = false },
+    })
+    assert_eq(#clutch.sync().install.installed, 1)
+    local function recorded()
+      local loader = assert(Fs.read_file(Shell.loader_path("zsh")))
+      return Fs.read_file(Util.join(cfg_dir, "clutch-lock.json")) .. loader
+    end
+    local before = recorded()
+    assert_true(before:find("hook", 1, true), before)
+
+    -- The checkout goes, and while it is installed again something else takes its place.
+    local dir = Util.join(root, "q")
+    assert_true(Fs.rm_rf(dir))
+    local rename = Fs.rename_noreplace
+    Fs.rename_noreplace = function(_, dest)
+      Fs.write_file(Util.join(dest, theirs), "echo theirs\n")
+      TestGit.run(dest, { "init", "-b", "main" })
+      TestGit.run(dest, { "add", "." })
+      TestGit.run(dest, { "commit", "-m", "theirs" })
+      return false, "no answer", true
+    end
+    local ok, summary = pcall(clutch[op])
+    Fs.rename_noreplace = rename
+    assert_true(ok, tostring(summary))
+    assert_eq(#(summary.install or summary).failed, 1, Util.inspect(summary))
+    assert_eq(recorded(), before, op)
+    assert_eq(Fs.read_file(Util.join(dir, theirs)), "echo theirs\n")
+  end
 end)
 
 Fs.rm_rf(tmp_root)

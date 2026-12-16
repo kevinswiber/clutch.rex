@@ -24,6 +24,8 @@ local Spec = require("clutch.core.spec")
 local Util = require("clutch.core.util")
 local Win = require("clutch.core.win")
 local T = require("helpers.build").new("win")
+-- What is tested here are the `cmd` lines, which the native helper replaces.
+require("helpers.native").off()
 
 io.stderr:write("Running clutch.rex Windows runtime tests in " .. _VERSION .. "...\n")
 
