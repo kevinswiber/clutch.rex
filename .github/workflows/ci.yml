@@ -115,12 +115,12 @@ jobs:
   alpine:
     name: test (Alpine, BusyBox)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Run Alpine compatibility tests with BusyBox
+      - name: Run BusyBox compatibility tests and the musl Rex suite
         run: sh tests/ci/test-alpine.sh
 
   network-smoke:
