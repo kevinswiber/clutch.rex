@@ -94,6 +94,38 @@ T.test("runs started in the same second by unseeded processes get their own ids 
   assert_true(Fs.is_dir(Job.run_dir(a.id)) and Fs.is_dir(Job.run_dir(b.id)))
 end)
 
+T.test("nothing starts while it can't be told whether an operation is running", function()
+  setup("lock_unknown")
+  local lock = require("clutch.manage.oplock").path()
+  assert_true(Fs.mkdir_p(Util.dirname(lock)))
+  assert_true(Fs.write_file(lock, ""))
+  local started = 0
+  local res
+  with_start(
+    function()
+      started = started + 1
+      return fake_start()
+    end,
+    "/fake/rex",
+    function()
+      local restore = require("helpers.oplock").unreadable(lock)
+      local ok, err = pcall(function()
+        res = Job.start("update")
+      end)
+      restore()
+      assert_true(ok, err)
+      assert_eq(res.started, false)
+      assert_eq(res.busy, nil, "nobody is known to hold it")
+      assert_true(res.error:find("Could not tell whether another clutch.rex operation is running", 1, true), res.error)
+      assert_true(res.error:find(lock, 1, true), res.error)
+      assert_eq(started, 0)
+      assert_eq(Job.last(), nil, "no run was published")
+      assert_true(not Fs.is_dir(Job.run_dir("x"):match("^(.*)/[^/]+$")), "or reserved")
+      assert_true(Job.start("update").started, "readable again, it starts")
+    end
+  )
+end)
+
 T.test("a nested start tells the child the directory its id was reserved in (review 5)", function()
   setup("nested")
   local pinned_dir = Util.join(T.tmp, "nested", "pinned-state")

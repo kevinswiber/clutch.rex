@@ -672,6 +672,41 @@ T.test("digests, tools, processes and the lock probe come from the helper", func
   end)
 end)
 
+T.test("a helper that can't tell whether the lock is held leaves it to the system's probe", function()
+  local windows = Platform.windows
+  assert_true(Fs.write_file(Oplock.path(), ""))
+  local answers = {
+    { "error", "denied", "permission denied" },
+    { "ok", "perhaps" },
+    { "ok" },
+  }
+  for _, answer in ipairs(answers) do
+    with_fake({
+      ["lock.held"] = function()
+        return Util.unpack(answer)
+      end,
+      lock = function() end,
+    }, function(fake)
+      assert_eq(Oplock.held(), false, "the system's probe found it free")
+      assert_eq(table.concat(fake.asked, " "), "lock.held")
+      assert_eq(Native.has("lock.held"), answer[1] == "error", "an answer that can't be right ends the helper")
+      if not windows then
+        local saved = Process._backend
+        Process._backend = {
+          exec = function()
+            return nil, "no such program"
+          end,
+        }
+        local ok, held, _, _, err = pcall(Oplock.held)
+        Process._backend = saved
+        assert_true(ok, tostring(held))
+        assert_eq(held, nil, "neither could tell")
+        assert_true(tostring(err):find("no such program", 1, true), tostring(err))
+      end
+    end)
+  end
+end)
+
 T.test("a file is hashed as long as it was when it was opened, or by the system's tool", function()
   local digest = ("cd"):rep(32)
   local path = Util.join(T.tmp, "hashed")

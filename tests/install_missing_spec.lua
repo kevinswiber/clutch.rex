@@ -79,13 +79,23 @@ T.test("install.missing: starts one background install, never waits, guards agai
     assert_true(res.busy, "busy reported")
     other.release()
 
+    -- So does a lock file that can't be read. The load after it tries again: the guard file
+    -- wasn't written.
+    local restore = require("helpers.oplock").unreadable(other.path())
+    local loaded, why = pcall(clutch.setup, { { url = url_a, name = "a.rex" } }, opts)
+    restore()
+    assert_true(loaded, why)
+    assert_eq(#started, 2, "lock unknown: no launch")
+    clutch.setup({ { url = url_a, name = "a.rex" } }, opts)
+    assert_eq(#started, 3, "readable again: it launches")
+
     -- Off by default.
     Fs.write_file(Util.join(opts.state_dir, "jobs", "install-missing"), "0\nold\n")
     clutch.setup(
       { { url = url_a, name = "a.rex" } },
       { root = opts.root, lockfile = opts.lockfile, state_dir = opts.state_dir }
     )
-    assert_eq(#started, 2, "install.missing defaults to false")
+    assert_eq(#started, 3, "install.missing defaults to false")
   end)
   Process._backend, Process.find_rex_cli = saved_backend, saved_find
   if not ok then

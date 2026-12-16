@@ -89,7 +89,7 @@ function M.restrict(path, mode, restore)
   ---@diagnostic disable-next-line: duplicate-set-field -- test a denied open
   io.open = function(file, ...) -- luacheck: ignore 122 (inject a denied fixture read)
     if (mode == "000" and file == path) or (mode == "a-x" and file:sub(1, #path + 1) == path .. "/") then
-      return nil, "permission denied", 13
+      return nil, file .. ": permission denied", 13
     end
     return open(file, ...)
   end

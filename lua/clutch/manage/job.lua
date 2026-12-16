@@ -725,7 +725,10 @@ function M.start(cmd, args, opts)
   if not M.COMMANDS[cmd] then
     return { started = false, cmd = cmd, error = "Unknown clutch.rex command: " .. tostring(cmd) }
   end
-  local held, age, holder = Oplock.held()
+  local held, age, holder, unknown = Oplock.held()
+  if held == nil then
+    return { started = false, cmd = cmd, error = unknown }
+  end
   if held then
     local msg = ("Another clutch.rex operation is running (lock %s%s)"):format(
       Oplock.path(),
@@ -867,6 +870,23 @@ function M.record_missing_attempt()
   end
 end
 
+--- Whether a config load may start a run of its own (`what`): not while an operation runs, and
+--- not when that can't be told, which is logged. Asked before the guard file is written, so the
+--- next load tries again.
+---@param what string
+---@return string? reason why not
+---@return string? err
+local function load_must_wait(what)
+  local held, _, _, unknown = Oplock.held()
+  if held then
+    return "operation running", nil
+  elseif held == nil then
+    Util.log("warn", ("Could not start background %s: %s"):format(what, tostring(unknown)))
+    return "lock state unknown", unknown
+  end
+  return nil, nil
+end
+
 --- `install.missing`: start a background install of missing plugins, at most once per
 --- `MISSING_RETRY_SECONDS` for the same set of plugins, and never while an operation runs.
 --- The background run reloads the config when it installs something; on that reload nothing is
@@ -887,8 +907,9 @@ function M.install_missing()
       return { started = false, missing = missing, reason = "recently attempted" }
     end
   end
-  if Oplock.held() then
-    return { started = false, missing = missing, reason = "operation running" }
+  local reason, err = load_must_wait("install")
+  if reason then
+    return { started = false, missing = missing, reason = reason, error = err }
   end
   Fs.write_file(guard, tostring(os.time()) .. "\n" .. key .. "\n")
   local res = M.start("install", { reload = true }, { at_load = true })
@@ -920,8 +941,9 @@ function M.build_needed(names)
       return { started = false, reason = "recently attempted" }
     end
   end
-  if Oplock.held() then
-    return { started = false, reason = "operation running" }
+  local reason, err = load_must_wait("build")
+  if reason then
+    return { started = false, reason = reason, error = err }
   end
   Fs.write_file(guard, tostring(os.time()) .. "\n" .. key .. "\n")
   local res = M.start("build", { reload = true }, { at_load = true })

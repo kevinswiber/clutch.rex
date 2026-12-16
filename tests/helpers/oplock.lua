@@ -51,19 +51,38 @@ function M.kill_holder(lock)
   if windows then
     local h = assert(holders[id], "missing test holder for " .. id)
     h.close()
-    assert(not probe.held(), "holder did not release the Windows lock")
+    assert(probe.held() == false, "holder did not release the Windows lock")
     return
   end
   assert(tonumber(pid) > 1)
   local res = Process.exec({ "/bin/kill", "-KILL", pid }, { timeout = 5 })
   assert(res and res.ok, Util.inspect(res))
   for _ = 1, 250 do
-    if not probe.held() then
+    if probe.held() == false then
       return
     end
     Process.exec({ "sleep", "0.02" }, { timeout = 5 })
   end
   error("the lock " .. lock .. " is still held 5 seconds after its holder was killed")
+end
+
+--- Make the lock file unreadable for this process. Returns a function that undoes it.
+---
+--- Windows only pretends, in `io.open`, which the native helper doesn't go through: this state's
+--- lock module does without it meanwhile.
+---@param lock string
+---@return fun()
+function M.unreadable(lock)
+  local restore = require("helpers.host").restrict(lock, "000", "644")
+  if not windows then
+    return restore
+  end
+  local Oplock = require("clutch.manage.oplock")
+  Oplock.set_helpers({})
+  return function()
+    Oplock.set_helpers(nil)
+    restore()
+  end
 end
 
 return M
