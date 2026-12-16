@@ -1,3 +1,4 @@
+local Native = require("clutch.core.native")
 local Platform = require("clutch.core.platform")
 local Util = require("clutch.core.util")
 
@@ -100,6 +101,9 @@ function M.build_defaults()
     install = {
       missing = false,
     },
+    -- The native helper (docs/native-helper.md): false for Lua only, true for the one
+    -- installed beside the plugin root, or the absolute path of one.
+    native = false,
     -- Package metadata files inside plugins (clutch.lua / rex-plugin.lua).
     pkg = {
       enabled = true,
@@ -222,6 +226,9 @@ function M.setup(opts)
   if type(M.options.dev.path) == "string" then
     M.options.dev.path = Util.norm(M.options.dev.path)
   end
+  -- Here, not in a plugin's setup like the job launcher: what costs most processes, the scan
+  -- of the plugin root, comes before any plugin loads, and a background run loads none.
+  Native.setup(M.options.native, M.options.root)
 end
 
 return M

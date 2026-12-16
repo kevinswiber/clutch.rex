@@ -7,6 +7,7 @@
 -- the state directory, and reloads the Rex config when it changed something.
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
+local Native = require("clutch.core.native")
 local Oplock = require("clutch.manage.oplock")
 local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
@@ -167,14 +168,18 @@ end
 --- Record the pid of the `rex do` process running this script as run `id`'s owner. Inside Rex,
 --- a command started with `rex.exec` is a child of that process, so its `$PPID` is the pid. Not
 --- recorded elsewhere (the tests run the script inside their own interpreter), so such a run is
---- never pruned before it finishes. On Windows the probe asks CIM for its parent.
+--- never pruned before it finishes. On Windows the probe asks CIM for its parent. The native
+--- helper is such a child too, and knows its parent on every system.
 ---@param id string
 function M.record_own_pid(id)
   if type(rex) ~= "table" or rex.exec == nil then
     return
   end
   local pid
-  if Platform.windows then
+  local parent = Native.call("proc.parent")
+  if parent then
+    pid = tonumber(parent[1])
+  elseif Platform.windows then
     pid = Win.own_pid()
   else
     local res = Process.exec({ "/bin/sh", "-c", 'echo "$PPID"' }, { timeout = 5 })
@@ -223,6 +228,10 @@ function M.alive(pid)
   if not pid or pid < 1 or pid > 2147483647 or pid ~= math.floor(pid) then
     -- Not a pid any system hands out: nothing proves it gone.
     return true
+  end
+  local answer = Native.call("proc.alive", ("%d"):format(pid))
+  if answer ~= nil then
+    return not (answer and answer[1] == "dead")
   end
   if Platform.windows then
     return Win.alive(pid)
@@ -748,8 +757,9 @@ function M.start(cmd, args, opts)
   local started_at = os.time()
   M.write_run(id, { cmd = cmd, state = "started", started_at = started_at, log = log })
   M.publish(id)
-  -- Windows checks for abandoned runs in the script, off the config and action clocks.
-  if not Platform.windows then
+  -- Windows checks for abandoned runs in the script, off the config and action clocks. A config
+  -- load leaves old runs to the next start from anywhere else: removing them can take too long.
+  if not Platform.windows and not opts.at_load then
     M.prune_runs(id)
   end
   -- The directory the id was just reserved in, which is the pinned one when this runs inside a
@@ -768,7 +778,15 @@ function M.start(cmd, args, opts)
   local command = M.script_argv(cli, cmd, script_args, server_address(opts.at_load, opts.ctx))
   local argv, handle, err
   local start_opts = { detach = true, env = { REX_CLUTCH_NO_INSTALL = "1", CLUTCH_JOB_LOG = log } }
-  if Platform.windows then
+  -- A launcher a plugin registered wraps the shell, as it always has.
+  local wrapper = Platform.windows and not M.launcher and Native.command("run", "--") or nil
+  if wrapper then
+    -- The native helper stands in for `cmd`: no console, and it records the run's own pid.
+    argv = Util.list_extend(wrapper, command)
+    start_opts.env.CLUTCH_JOB_EXIT = M.exit_path(id)
+    start_opts.env.CLUTCH_JOB_PID = M.pid_path(id)
+    start_opts.stdout, start_opts.stderr = false, false
+  elseif Platform.windows then
     local env
     argv, env = Win.job(command, log, M.exit_path(id))
     if argv then

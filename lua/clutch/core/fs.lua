@@ -1,3 +1,4 @@
+local Native = require("clutch.core.native")
 local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
@@ -6,9 +7,37 @@ local Win = require("clutch.core.win")
 -- On Windows the checks open the path (`Platform.kind`, no process) and the changes run
 -- commands built into `cmd.exe` (`clutch.core.win`); everywhere else both use the system's
 -- own tools, found by `Process.which` in `/bin` or `/usr/bin` (Alpine has no `/bin/test`).
+-- What takes a process is first asked of the native helper (`clutch.core.native`), when there
+-- is one; what takes none stays in Lua.
 
 ---@class ClutchCoreFs
 local M = {}
+
+--- What the native helper says is at `path`: its type, or false when the helper can't say or
+--- nothing is there (the same answer `test` gives for both). Nil without a helper.
+---@param path string
+---@param follow boolean whether a link at `path` is followed
+---@return string|false|nil
+local function stat_type(path, follow)
+  local found = Native.call("fs.stat", path, follow and "follow" or "nofollow")
+  return found and found[1]
+end
+
+--- Ask the native helper to change what is at `path`.
+---@param op string
+---@param path string
+---@param failure string what a failure starts with, as it does without the helper
+---@return boolean? done nil: there is no helper to do it
+---@return string? err
+local function native_change(op, path, failure)
+  local done, nerr = Native.call(op, path)
+  if done == nil then
+    return nil, nil
+  elseif not done then
+    return false, failure .. ": " .. tostring(nerr)
+  end
+  return true, nil
+end
 
 --- Whether Windows reads `path` as another one: it drops the dots and spaces a name ends in.
 --- `x.` and `x` can both be there (made by WSL, say), and a command given the first one works on
@@ -36,10 +65,17 @@ end
 --- Whether `test -<flag> <path>` holds, run with the `test` this system has
 --- (`Process.which("test")`: `/bin/test`, or `/usr/bin/test` on Alpine). With no
 --- `test` at all the answer is no, as it was when `/bin/test` could not be started.
----@param flag string
+---@param flag "-d"|"-f"|"-L"|"-e"
 ---@param path string
 ---@return boolean
 local function test_check(flag, path)
+  local there = stat_type(path, flag ~= "-L")
+  if there ~= nil then
+    if flag == "-e" then
+      return there ~= false
+    end
+    return there == (flag == "-d" and "directory" or flag == "-f" and "file" or "link")
+  end
   local test = Process.which("test")
   if not test then
     return false
@@ -81,6 +117,10 @@ function M.is_symlink(path)
     return false
   end
   if Platform.windows then
+    local there = stat_type(path, false)
+    if there ~= nil then
+      return there == "link"
+    end
     local entry = Win.stat(path)
     return entry ~= nil and entry.type == "link"
   end
@@ -259,6 +299,42 @@ function M.read_all(path)
   return data, nil, false
 end
 
+--- Read all of `path` when that is at most `max` bytes, or say why not. Takes no more memory
+--- than the file had bytes when it was opened, and one: that one says that the file grew.
+---@param path string
+---@param max integer
+---@return string? data
+---@return string? err
+function M.read_at_most(path, max)
+  local f, err = io.open(path, "rb")
+  if not f then
+    return nil, tostring(err)
+  end
+  local ok, data, rerr = pcall(function()
+    local size, serr = f:seek("end")
+    if not size or size > max then
+      return nil, serr or size .. " bytes"
+    end
+    local at, aerr = f:seek("set")
+    if not at then
+      return nil, aerr
+    end
+    local data, rerr = f:read(size + 1)
+    if data == nil and rerr == nil and size == 0 then
+      data = ""
+    end
+    if data ~= nil and #data ~= size then
+      return nil, ("read %d bytes of %d"):format(#data, size)
+    end
+    return data, rerr
+  end)
+  f:close()
+  if not ok or data == nil then
+    return nil, path .. ": " .. tostring(not ok and data or rerr or "read failed")
+  end
+  return data, nil
+end
+
 ---@param path string
 ---@return string?
 ---@return string?
@@ -371,6 +447,10 @@ end
 ---@return boolean
 ---@return string?
 function M.mkdir_p(path)
+  local made, nerr = native_change("fs.mkdirs", path, "Failed to create directory")
+  if made ~= nil then
+    return made, nerr
+  end
   if Platform.windows then
     return Win.mkdir_p(path)
   end
@@ -503,6 +583,10 @@ end
 ---@return boolean
 ---@return string?
 function M.mkdir(path)
+  local made, nerr = native_change("fs.mkdir", path, "Failed to create directory")
+  if made ~= nil then
+    return made, nerr
+  end
   if Platform.windows then
     return Win.mkdir(path)
   end
@@ -529,6 +613,10 @@ end
 function M.rmdir(path)
   if misread(path) then
     return false, misread_error(path)
+  end
+  local removed, nerr = native_change("fs.rmdir", path, "Failed to remove directory")
+  if removed ~= nil then
+    return removed, nerr
   end
   if Platform.windows then
     return Win.rmdir(path)
@@ -557,14 +645,42 @@ end
 --- move the library makes: the system's own rename refuses a name that is taken (`Win.rename`).
 --- It is tried again for a moment when it fails with nothing at `dest` (see `M.rename`).
 ---
+--- With a native helper it is one system call that refuses a name that is taken, on every
+--- system; the steps above are for a filesystem that has no such call. On Windows that too is
+--- tried again for a moment.
+---
 --- `guard`, if given, runs before every try after the first and raises to stop it (the
 --- operation lock's `ensure`; the caller checked before the first).
+---
+--- `unknown` says that the helper stopped before it answered: `src` may have moved or not, and
+--- what has either name now can't tell which, so neither is the caller's to change.
 ---@param src string
 ---@param dest string
 ---@param guard? fun()
 ---@return boolean ok
 ---@return string? err
+---@return boolean? unknown
 function M.rename_noreplace(src, dest, guard)
+  local tries = Platform.windows and M.RENAME_TRIES or 0
+  for try = 0, tries do
+    if try > 0 then
+      Win.pause(M.RENAME_PAUSE)
+      if guard then
+        guard()
+      end
+    end
+    local moved, nerr, code = Native.call("fs.rename", src, dest, "noreplace")
+    if moved then
+      return true, nil
+    elseif moved == nil then
+      break
+    elseif code == "exists" then
+      return false, dest .. " already exists; not replacing it"
+    elseif try == tries or (code ~= "busy" and code ~= "permission") then
+      -- Only those two say that nothing moved and that it may go better in a moment.
+      return false, ("Could not move %s to %s: %s"):format(src, dest, tostring(nerr)), code == "lost"
+    end
+  end
   if Platform.windows and Util.dirname(src) == Util.dirname(dest) then
     local ok, err
     for try = 0, M.RENAME_TRIES do
@@ -610,6 +726,26 @@ function M.rename_noreplace(src, dest, guard)
     end
   end
   return false, ("Could not move %s to %s: %s"):format(src, dest, tostring(rerr))
+end
+
+--- Make `dest` a second name (a hard link) for the file `src`. Fails when `dest` exists. The
+--- link may be there after a failure all the same, when what made it stopped before it said so.
+---@param src string
+---@param dest string
+---@return boolean
+function M.hardlink(src, dest)
+  local linked = Native.call("fs.link", src, dest)
+  if linked ~= nil then
+    return linked ~= false
+  end
+  if Platform.windows then
+    return Win.hardlink(src, dest)
+  end
+  -- `link` makes the name it is given, and so does BusyBox's `ln` with `-T`, for a system whose
+  -- BusyBox has no `link`. A plain `ln` would put the link inside a directory of that name.
+  local link = Process.which("link")
+  local res = Process.exec(link and { link, src, dest } or { "/bin/ln", "-T", src, dest }, { timeout = 5 })
+  return res ~= nil and res.ok == true
 end
 
 --- `path` with its `.` and `..` parts taken out by name alone, for comparing only: a link in
@@ -668,6 +804,10 @@ function M.rm_rf(path)
   if misread(path) then
     return false, misread_error(path)
   end
+  local removed, nerr = native_change("fs.remove", path, "Failed to remove")
+  if removed ~= nil then
+    return removed, nerr
+  end
   if Platform.windows then
     return Win.remove(path)
   end
@@ -724,21 +864,104 @@ function M.swap_dir(from, to, aside, guard, published)
   return true, nil
 end
 
+---@class ClutchFsEntry
+---@field name string
+---@field path string
+---@field type "directory"|"file"|"link"
+---@field broken? boolean a link whose target is missing
+
+local ENTRY_TYPES = { file = true, directory = true, link = true, other = true }
+
+--- What a link may lead to.
+local TARGETS = { file = true, directory = true, link = true, other = true, missing = true, unknown = true }
+
+--- Whether these three can describe something in a directory. A name that is empty, `..` or has a
+--- separator in it would make a path to somewhere else.
+---@param name string
+---@param kind string
+---@param target string?
+---@return boolean
+local function is_entry(name, kind, target)
+  return name ~= ""
+    and name ~= "."
+    and name ~= ".."
+    and not name:find(Platform.windows and "[/\\%z]" or "[/%z]")
+    and ENTRY_TYPES[kind] == true
+    and (kind == "link" and TARGETS[target] == true or kind ~= "link" and target == "")
+end
+
+--- Whether a path made from an entry's name leads to that entry. The library's paths hold no
+--- backslash (`Util.norm`), and Windows reads a name that ends in a dot or a space as another
+--- one (`misread`). A listing leaves such names out, so nobody acts on the wrong thing.
+---@param name string
+---@return boolean
+local function reachable(name)
+  return not name:find("\\", 1, true) and not misread(name)
+end
+
+--- What the native helper lists in `dir`, by name; nothing when it can't be listed, and nil
+--- without a helper, or when what it says can't be a listing.
+---@param dir string
+---@return ClutchFsEntry[]?
+local function native_list(dir)
+  -- `find` doesn't go through a link it is given, so without a helper nothing is in one; `dir`
+  -- does on Windows.
+  local found = Native.call("fs.list", dir, Platform.windows and "follow" or "nofollow")
+  if not found then
+    return found == false and {} or nil
+  end
+  -- The whole answer first: paths are made from these names, and some are removed.
+  for i = 1, #found, 3 do
+    if not is_entry(found[i], found[i + 1], found[i + 2]) then
+      Native.reject("what it listed isn't a directory's entries")
+      return nil
+    end
+  end
+  local entries = {}
+  for i = 1, #found, 3 do
+    local name, kind = found[i], found[i + 1]
+    -- What is neither file, directory nor link is left out, as it is by `find`.
+    if kind ~= "other" and reachable(name) then
+      entries[#entries + 1] = {
+        name = name,
+        path = Util.join(dir, name),
+        type = kind,
+        broken = found[i + 2] == "missing" or nil,
+      }
+    end
+  end
+  table.sort(entries, function(a, b)
+    return a.name < b.name
+  end)
+  return entries
+end
+
+--- A glob with `*` and `?` as a Lua pattern.
+---@param glob string
+---@return string
+local function glob_pattern(glob)
+  return "^" .. glob:gsub("[%^%$%(%)%%%.%[%]%+%-]", "%%%0"):gsub("%*", ".*"):gsub("%?", ".") .. "$"
+end
+
 --- List direct children of a directory with their entry type.
 --- Uses /usr/bin/find so it works identically on macOS and Linux with any filename.
---- On Windows a name that a path can't lead to (`misread`) is left out, here and in
---- `M.list_files`, so nobody acts on the wrong thing.
+--- On Windows a name that a path can't lead to (`reachable`) is left out, here and in
+--- `M.list_files`.
 ---@param dir string
----@return {name: string, path: string, type: "directory"|"file"|"link", broken?: boolean}[] `broken`: a link whose target is missing
+---@return ClutchFsEntry[]
 function M.list_dir(dir)
   dir = Util.norm(dir)
+  local listed = native_list(dir)
+  if listed then
+    return listed
+  end
   if not M.is_dir(dir) then
     return {}
   end
   local entries = {}
   if Platform.windows then
     for _, found in ipairs(Win.list(dir) or {}) do
-      if not misread(found.name) then
+      if reachable(found.name) then
         local entry = { name = found.name, path = Util.join(dir, found.name), type = found.type }
         if found.type == "link" and Platform.kind(entry.path) == nil then
           entry.broken = true
@@ -796,22 +1019,33 @@ function M.list_dir(dir)
   return entries
 end
 
---- List regular files matching a glob pattern (e.g. "*.lua") directly in `dir`.
+--- List regular files matching a glob pattern (`*` and `?`, e.g. "*.lua") directly in `dir`.
 ---@param dir string
 ---@param pattern? string
 ---@return string[]
 function M.list_files(dir, pattern)
   dir = Util.norm(dir)
+  local listed = native_list(dir)
+  if listed then
+    local match = pattern and glob_pattern(Platform.fold(pattern))
+    local files = {}
+    for _, entry in ipairs(listed) do
+      if entry.type == "file" and (not match or Platform.fold(entry.name):match(match)) then
+        files[#files + 1] = entry.path
+      end
+    end
+    table.sort(files)
+    return files
+  end
   if not M.is_dir(dir) then
     return {}
   end
   if Platform.windows then
     -- The glob as a Lua pattern, matched without regard to case as Windows matches names.
-    local match = pattern
-      and ("^" .. pattern:lower():gsub("[%^%$%(%)%%%.%[%]%+%-]", "%%%0"):gsub("%*", ".*"):gsub("%?", ".") .. "$")
+    local match = pattern and glob_pattern(pattern:lower())
     local files = {}
     for _, entry in ipairs(Win.list(dir) or {}) do
-      if entry.type == "file" and not misread(entry.name) and (not match or entry.name:lower():match(match)) then
+      if entry.type == "file" and reachable(entry.name) and (not match or entry.name:lower():match(match)) then
         files[#files + 1] = Util.join(dir, entry.name)
       end
     end

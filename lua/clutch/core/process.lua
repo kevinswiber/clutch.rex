@@ -1,3 +1,4 @@
+local Native = require("clutch.core.native")
 local Platform = require("clutch.core.platform")
 local Util = require("clutch.core.util")
 
@@ -520,12 +521,12 @@ local function which_windows(name, extra_paths)
 end
 
 --- The system's own tools, which the library itself runs: `test` for the filesystem
---- checks in `clutch.core.fs` and for the executable checks below, and `mkdir` for
---- creating directories. They are looked for in `/bin`, then `/usr/bin`, and nowhere
---- else: Alpine has `/usr/bin/test` but no `/bin/test`, and a `test` or `mkdir` from
---- `PATH` or a home directory is not the system's. `/bin` first keeps the tool every
---- other system already used.
-local SYSTEM_TOOLS = { test = true, mkdir = true }
+--- checks in `clutch.core.fs` and for the executable checks below, `mkdir` for
+--- creating directories, and `link` for hard links. They are looked for in `/bin`,
+--- then `/usr/bin`, and nowhere else: Alpine has `/usr/bin/test` but no `/bin/test`,
+--- and a program of that name from `PATH` or a home directory is not the system's.
+--- `/bin` first keeps the tool every other system already used.
+local SYSTEM_TOOLS = { test = true, mkdir = true, link = true }
 
 --- Whether `path` can be run, asked of `test` where there is one. With no `test` at
 --- all, a readable file there is taken for it (`Platform.kind`): `mkdir` was found by
@@ -547,8 +548,8 @@ end
 --- question with a known answer (`-d /`): one that is missing, cannot be started, or
 --- answers wrongly is passed over, which a check that it is merely there would miss.
 --- The shell is never asked: its built-in `test` answers `command -v test` with the
---- word `test`, which is not a program that can be run. `mkdir` is checked with the
---- `test` that was found.
+--- word `test`, which is not a program that can be run. The others are checked with
+--- the `test` that was found.
 ---
 --- What is found is kept, so this is a process or two per Lua state and none after
 --- that. Not finding one is not kept, as with `Fs.mkdir_command`: a search that failed
@@ -580,7 +581,7 @@ end
 
 --- Locate an executable binary, checking common macOS/Linux paths since the
 --- Rex server's PATH may not include Homebrew or user bin directories. The system's
---- own `test` and `mkdir` are found by `which_system_tool` instead, so
+--- own `test`, `mkdir` and `link` are found by `which_system_tool` instead, so
 --- `Process.which("test")` and `Process.which("mkdir")` answer on Alpine too;
 --- `extra_paths` do not apply to them.
 ---@param name string
@@ -614,7 +615,12 @@ function M.which(name, extra_paths)
     candidates[#candidates + 1] = dir .. "/" .. name
   end
 
-  local test = M.which("test")
+  local answer = Native.call("proc.which", Util.unpack(candidates))
+  if answer and answer[1] ~= "" then
+    bin_cache[name] = answer[1]
+    return answer[1]
+  end
+  local test = answer == nil and M.which("test") or nil
   if test then
     for _, path in ipairs(candidates) do
       if executable(path, test) then
@@ -633,9 +639,9 @@ function M.which(name, extra_paths)
     end
   end
 
-  -- Without `test` we skipped the preferred paths. Retry them on the next
-  -- lookup even if the shell found another copy of the tool.
-  if test then
+  -- Without `test` or a native helper we skipped the preferred paths. Retry them on the
+  -- next lookup even if the shell found another copy of the tool.
+  if test or answer then
     bin_cache[name] = found or false
   end
   return found

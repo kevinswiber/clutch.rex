@@ -46,7 +46,10 @@ T.test("install.missing: starts one background install, never waits, guards agai
     assert_true(line:find("cmd=install", 1, true) and line:find("reload=true", 1, true), line)
     local log = Job.log_path(Job.last().id)
     assert_eq(s.opts.env.CLUTCH_JOB_LOG, log)
-    if require("clutch.core.platform").windows then
+    if require("clutch.core.native").has("run") and require("clutch.core.platform").windows then
+      -- The native helper takes the log from CLUTCH_JOB_LOG alone.
+      assert_eq(s.opts.env.CLUTCH_LOG, nil)
+    elseif require("clutch.core.platform").windows then
       assert_eq(s.opts.env.CLUTCH_LOG, require("clutch.core.win").operand(log))
     else
       assert_true(line:find(log, 1, true), "output goes to the run's log: " .. line)

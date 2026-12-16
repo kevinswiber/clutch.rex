@@ -17,6 +17,7 @@ local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
 local Oplock = require("clutch.manage.oplock")
+local Process = require("clutch.core.process")
 local TestGit = require("helpers.git")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
@@ -235,5 +236,60 @@ T.test("a forced update that loses the operation lock leaves an index lock that 
   F.assert_cleaned_up(dir)
   T.assert_eq(Fs.read_file(file), "return 'unstaged'\n")
 end)
+
+T.test("an index lock that isn't this run's is refused without reading it", function()
+  local repo, dir, file = F.installed("ld")
+  local before = Git.head_commit(dir)
+  repo.commit("added.txt", "upstream\n")
+  Fs.write_file(file, "return 'edit'\n")
+  local lock = Util.join(dir, ".git", "index.lock")
+  local function refused(what)
+    local res = clutch.update({ force = true })
+    T.assert_eq(#res.failed, 1, what .. ": " .. Util.inspect(res))
+    T.assert_true(res.failed[1].error:find("index.lock exists", 1, true), what .. ": " .. res.failed[1].error)
+    T.assert_eq(Git.head_commit(dir), before, what)
+    T.assert_eq(Fs.read_file(file), "return 'edit'\n", what)
+  end
+  -- Another git process's index, which can be large.
+  T.assert_true(Fs.write_file(lock, ("DIRC"):rep(1000)))
+  local open = io.open
+  local opened = 0
+  rawset(io, "open", function(path, ...)
+    opened = opened + (path == lock and 1 or 0)
+    return open(path, ...)
+  end)
+  local ok, err = pcall(refused, "a file")
+  rawset(io, "open", open)
+  T.assert_true(ok, err)
+  T.assert_eq(opened, 0)
+  T.assert_eq(#Fs.read_file(lock), 4000)
+  os.remove(lock)
+  -- A plain `ln` would make the link in here and call it done.
+  T.assert_true(Fs.mkdir_p(lock))
+  refused("a directory")
+  T.assert_eq(#Fs.list_dir(lock), 0)
+end)
+
+local link = not require("clutch.core.platform").windows and Process.which("link")
+if link then
+  T.test("a system with no `link` has the index lock made under its own name too, or not at all", function()
+    local from, to = Util.join(T.tmp, "claim"), Util.join(T.tmp, "claimed")
+    T.assert_true(Fs.write_file(from, "mine\n"))
+    require("helpers.native").without(function()
+      F.patched(Process, "which", function(which)
+        return function(name, ...)
+          return name ~= "link" and which(name, ...) or nil
+        end
+      end, function()
+        local made = Fs.hardlink(from, to)
+        -- macOS's `ln` has no -T, and always has `link` beside it.
+        T.assert_eq(Fs.read_file(to), made and "mine\n" or nil)
+        T.assert_true(Fs.mkdir_p(to .. " dir"))
+        T.assert_eq(Fs.hardlink(from, to .. " dir"), false)
+        T.assert_eq(#Fs.list_dir(to .. " dir"), 0)
+      end)
+    end)
+  end)
+end
 
 T.finish()
