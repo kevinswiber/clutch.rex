@@ -75,6 +75,16 @@ end
 ---@param what string
 local function attempt(name, dir, what)
   note_change(name, dir, "attempted", true, what)
+  -- This run keeps the spec it parsed before the write. A checkout or build may
+  -- introduce a previously unknown dependency even if the operation then fails.
+  local spec = Config.spec
+  local plugin = Config.plugins[name]
+  if plugin and plugin._.pkg_unavailable then
+    plugin._.retry_shell = true
+  end
+  if spec and spec.guard_metadata and plugin and not spec.incomplete_metadata then
+    spec.incomplete_metadata = "Reload to read the dependencies of " .. name .. " after " .. what .. "."
+  end
 end
 
 --- Report a write attempt once Git has finished its read-only preflight.
@@ -575,6 +585,7 @@ local function install_unlocked(opts)
   if opts.lockfile ~= false then
     summary.lock_error = update_lockfile()
   end
+  Spec.refresh_shell()
   local shell_st = Shell.sync_loaders()
   summary.shell_pending = shell_st.pending
   summary.shell_changed = shell_st.changed
@@ -1070,6 +1081,7 @@ local function update_unlocked(opts)
     end
     summary.lock_error = update_lockfile({ repair = repair })
   end
+  Spec.refresh_shell()
   local shell_st = Shell.sync_loaders()
   summary.shell_pending = shell_st.pending
   summary.shell_changed = shell_st.changed
@@ -1079,16 +1091,21 @@ end
 
 --- Remove unmanaged plugin directories from `Config.options.root`.
 ---@param opts? {dry_run?: boolean, lockfile?: boolean}
----@return {removed: string[], failed: table[], dry_run: boolean}
+---@return {removed: string[], failed: table[], dry_run: boolean, deferred?: string}
 local function clean_unlocked(opts)
   opts = opts or {}
+  Spec.check_metadata()
   Spec.update_state()
   local root_prefix = Config.options.root .. "/"
   local summary = {
     removed = {},
     failed = {},
     dry_run = opts.dry_run == true,
+    deferred = Config.spec and Config.spec.incomplete_metadata or nil,
   }
+  if summary.deferred then
+    return summary
+  end
 
   for _, item in ipairs(Config.to_clean or {}) do
     -- Extra guard: ONLY delete paths strictly inside Config.options.root.
@@ -1127,6 +1144,7 @@ local function clean_unlocked(opts)
     summary.lock_error = update_lockfile()
   end
   if not opts.dry_run then
+    Spec.refresh_shell()
     local shell_st = Shell.sync_loaders()
     summary.shell_error = shell_st.error
   end
@@ -1356,6 +1374,7 @@ local function restore_unlocked(opts)
   if unsettled(inst) then
     return summary
   end
+  Spec.refresh_shell()
   local shell_st = Shell.sync_loaders()
   summary.shell_pending = shell_st.pending
   summary.shell_changed = shell_st.changed

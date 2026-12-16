@@ -234,6 +234,11 @@ spec takes precedence. Your metadata can add defaults to a declared plugin
 but can't rename it, change its URL or path, or name or pin clutch.rex.
 Dependencies load on demand by default.
 
+Commit the metadata as a regular file. Users with strict lockfile checks
+need the exact committed bytes, even for a lazy plugin or a custom filename.
+Only plugins declared in the user's spec supply metadata. Document any
+helper that needs metadata of its own so users know to declare it too.
+
 ## Shell hooks
 
 Keep hooks short enough to [review before approval](operations.md#shell-hooks).

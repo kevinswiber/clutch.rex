@@ -113,8 +113,7 @@ function M.build_defaults()
     security = {
       -- Reject unencrypted http:// and git:// URLs by default.
       allow_insecure_urls = false,
-      -- When true, refuse to load remote plugins whose HEAD differs from clutch-lock.json
-      -- or whose working tree has uncommitted tracked changes.
+      -- Verify managed plugins against the pinned commit before metadata and code run.
       strict_lockfile = false,
       -- Verify git commit/tag signatures on install/update/verify (can also be set per plugin).
       verify_signature = false,

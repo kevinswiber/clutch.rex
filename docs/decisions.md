@@ -1606,7 +1606,7 @@ run is detached.
 
 ## 24. `strict_lockfile` rechecks a plugin's checkout before reading new modules
 
-**Status:** Active (2026-12-10)
+**Status:** Active (2026-12-10). Extended to metadata on 2026-12-15.
 
 **Goal:** Under `security.strict_lockfile`, no module is read from a checkout that differs from
 the locked commit, including modules an already-loaded plugin first requires later, and modules
@@ -1726,7 +1726,7 @@ caught either, nor is a module that is a tracked symlink to a file the full chec
 (outside the checkout, or not named `.lua`); after the config load the per-file check refuses all
 of these. A plugin with untracked or ignored
 `.lua` files of its own (generated files, a test cache) is refused under `strict_lockfile`; non-Lua
-files are allowed. The full check trusts the index: `git status` skips entries marked
+files are allowed, with the separate metadata check below. The full check trusts the index: `git status` skips entries marked
 assume-unchanged or skip-worktree, so an edit hidden that way passes it (the per-file check
 compares bytes, so it refuses the edit); whoever can change `.git` (objects, refs) can make the
 locked commit say anything, and no check here covers that. After the config load, a module must be
@@ -1743,6 +1743,45 @@ directly) would count as a config load until it returns. A strict plugin's modul
 a coroutine during the config load (the config, a plugin's `config`, or `setup()` itself run in
 one) costs the per-file git processes, about 12 ms each, against the five-second limit; a plugin
 that lazy-loads many modules that way could make the load noticeably slower.
+
+**Metadata (2026-12-15, #47).** Both the config and the management worker
+parse plugin metadata before startup. The worker stops there. Checking only
+in the loader allowed unverified defaults, dependencies and hook paths into
+the resolved spec, including for plugins that might never load.
+
+With strict checks enabled, consult the pin and HEAD before selecting metadata.
+Use a literal, path-limited tree listing even if nothing is visible on disk.
+For a candidate, check the working tree and compare the actual bytes against
+a regular blob in the locked commit, including for names outside `*.lua`.
+Run only those bytes in the existing metadata environment. The extra read for
+older Rex hashes still supplies no executable chunk (decision 32).
+Module loading keeps its own checks because the checkout can change later.
+
+This costs a local tree lookup per installed managed plugin and the two status
+checks and a blob lookup for a selected file. Git verification runs with lazy
+fetching and transports disabled. Missing objects require repair outside config
+load. A verified Lua chunk can still do unbounded computation. Local checkouts
+and the plugin's runtime privileges remain separate trust decisions.
+
+Before removal and pin pruning, check the selected paths, bytes and strict
+pins again under the operation lock. This includes the absence of metadata.
+A worker reads its spec before acquiring that lock. Keeping the selected bytes
+until reload avoids another digest computation on the config-load path.
+
+A repair can restore a shell path that was missing from the worker's spec.
+Recheck the repaired supplier in a separate spec and take only its shell
+declarations. While verification fails, only previously active approvals can
+supply missing paths for the normal digest and snapshot checks. This does
+not apply to new approvals or to automatic updates via `shell = true`.
+
+When discovery is incomplete, pause removal and retain unclaimed pins across
+lockfile rewrites. A write attempt can make this run's spec stale even if the
+operation fails. A fresh parse can clear the pause. Case-only renames can
+still transfer an identical pin to a newly confirmed spelling (decision 30).
+Clutch checks for metadata on newly discovered helpers without evaluating
+more Lua or expanding the install set again. If it finds any, the user must
+declare the helper before cleaning. This can keep unrelated stale directories
+and pins longer. Losing a checkout with local edits would cost much more.
 
 **Revisit if:** Rex exposes file metadata (mtime) to Lua, which would let the working tree check be
 cached until something changes; Rex adds a "config loaded" event or a way to tell callback context

@@ -167,10 +167,29 @@ local function rel_from_dir(dir, abs_path)
   return nil
 end
 
+---@param plugin table
+---@param sh ClutchShellName
+---@return boolean|nil true opts into updates, false disables, nil requires approval
+local function spec_shell_pref(plugin, sh)
+  local pref = plugin.shell
+  if type(pref) == "table" then
+    pref = pref[sh]
+  end
+  if type(pref) == "boolean" then
+    return pref
+  end
+  return nil
+end
+
+local function hook_comment(plugin, rel)
+  return "# plugin: " .. M.label(plugin) .. " (" .. M.label(rel) .. ")"
+end
+
 --- Discover shell hook files inside an installed plugin directory.
 ---@param plugin table
+---@param previous? table previously approved hooks, for status and loader sync only
 ---@return table<ClutchShellName, {rel: string, path: string}[]>
-function M.discover(plugin)
+function M.discover(plugin, previous)
   local found = { zsh = {}, bash = {}, fish = {}, powershell = {} }
   if not plugin or not plugin.dir or plugin.virtual or not plugin._.installed then
     return found
@@ -194,6 +213,30 @@ function M.discover(plugin)
       local rel = plugin._.pkg_shell[sh]
       if type(rel) == "string" and is_safe_rel_path(rel) then
         add(sh, rel, Util.join(plugin.dir, rel))
+      end
+    end
+  end
+
+  -- A rejected manifest cannot supply paths. Keep only previously active
+  -- approvals eligible for the normal digest and snapshot checks. Never turn
+  -- an old approval into a direct checkout read via shell = true, or offer
+  -- a recovered path for a new approval.
+  if plugin._.pkg_unavailable and type(previous) == "table" then
+    for _, sh in ipairs(M.SHELLS) do
+      if spec_shell_pref(plugin, sh) == nil and type(previous[sh]) == "table" then
+        local loader = Fs.read_file(M.loader_path(sh)) or ""
+        for rel, digest in pairs(previous[sh]) do
+          if
+            is_safe_rel_path(rel)
+            and type(digest) == "string"
+            and #digest == 64
+            and digest:match("^%x+$")
+            and loader:find(hook_comment(plugin.name, rel) .. "\n", 1, true)
+            and Fs.fast_file_exists(Util.join(M.hooks_dir(), digest .. "." .. extension(sh)))
+          then
+            add(sh, rel, Util.join(plugin.dir, rel))
+          end
+        end
       end
     end
   end
@@ -251,20 +294,6 @@ function M.save_trust(trust)
   end
   Oplock.ensure()
   return Fs.write_file(M.trust_path(), encoded .. "\n", { guard = Oplock.ensure })
-end
-
----@param plugin table
----@param sh ClutchShellName
----@return boolean|nil true opts into updates, false disables, nil requires approval
-local function spec_shell_pref(plugin, sh)
-  local pref = plugin.shell
-  if type(pref) == "table" then
-    pref = pref[sh]
-  end
-  if type(pref) == "boolean" then
-    return pref
-  end
-  return nil
 end
 
 --- A hook's state: what `shell` in the spec says (`pref`), else how the approved digest
@@ -337,7 +366,7 @@ function M.status(opts)
     if not wanted or wanted[name] then
       local plugin = Config.plugins[name]
       if plugin._.installed and plugin._.cond ~= false then
-        local discovered = M.discover(plugin)
+        local discovered = M.discover(plugin, trust[name])
         local has_any = false
         local shells_out = {}
         local plugin_pending = {}
@@ -932,7 +961,7 @@ local function sync_unlocked()
     "# Managed by clutch.rex. Do not edit by hand; manage via `Plugins: Shell Hooks` or `rex do clutch_shell`.\n"
 
   local function comment(item)
-    return "# plugin: " .. M.label(item.plugin) .. " (" .. M.label(item.rel) .. ")"
+    return hook_comment(item.plugin, item.rel)
   end
 
   -- init.zsh

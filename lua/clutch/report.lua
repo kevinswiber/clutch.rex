@@ -219,6 +219,11 @@ local function clean(res)
     view.mark, view.headline = "fail", "Another operation is running"
     return view
   end
+  if res.deferred then
+    items[1] = row("SKIPPED", one_line(res.deferred))
+    view.mark, view.headline = "warn", "Clean deferred"
+    return view
+  end
   for _, name in ipairs(list(res.removed)) do
     items[#items + 1] = row("would rm", tostring(name))
   end

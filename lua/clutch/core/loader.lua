@@ -3,6 +3,7 @@ local Fs = require("clutch.core.fs")
 local Handlers = require("clutch.core.handlers")
 local Source = require("clutch.core.source")
 local Spec = require("clutch.core.spec")
+local Strict = require("clutch.core.strict")
 local Util = require("clutch.core.util")
 
 ---@class ClutchCoreLoader
@@ -153,218 +154,11 @@ local function publish_did()
   end
 end
 
----@return boolean
-local function strict_enabled()
-  return Config.options.security ~= nil and Config.options.security.strict_lockfile == true
-end
-
---- The commit checked out in `dir`: read from `.git` without a process, or from git when the
---- ref layout is one `Git.head_commit` doesn't read.
----@param dir string
----@return string?
-local function head_of(dir)
-  local Git = require("clutch.manage.git")
-  local head = Git.head_commit(dir)
-  if head == nil then
-    local res = Git.exec({ "rev-parse", "--verify", "-q", "HEAD" }, { cwd = dir, timeout = 5 })
-    head = res and res.ok and Util.trim(res.stdout) or nil
-  end
-  return head
-end
-
---- Verify lockfile integrity before loading when `security.strict_lockfile = true`: HEAD is the
---- locked commit, no tracked file is modified, and no untracked or ignored `.lua` file (which a
---- module root, `plugin/`, could reach) is in the checkout. Two git processes. On success,
---- records the verified commit in `plugin._.lock_verified` for `check_module_read`.
----@param plugin table
----@return boolean ok
----@return string? err
-local function check_strict_lockfile_uncached(plugin)
-  if not strict_enabled() then
-    return true, nil
-  end
-  if plugin._.is_local or plugin.virtual or not plugin.dir then
-    return true, nil
-  end
-  local Git = require("clutch.manage.git")
-  local Lock = require("clutch.manage.lock")
-  local locked = Lock.get(plugin)
-  if not locked or not Git.is_full_sha(locked.commit) then
-    return false, "strict_lockfile: plugin `" .. plugin.name .. "` has no valid locked commit in clutch-lock.json"
-  end
-  local head = Git.is_repo(plugin.dir) and head_of(plugin.dir) or nil
-  if not head then
-    return false, "strict_lockfile: plugin `" .. plugin.name .. "` is not a valid git repository"
-  end
-  if head ~= locked.commit then
-    return false,
-      "strict_lockfile: plugin `"
-        .. plugin.name
-        .. "` HEAD ("
-        .. head:sub(1, 7)
-        .. ") does not match lockfile ("
-        .. locked.commit:sub(1, 7)
-        .. ")"
-  end
-  -- `git status` failing says nothing about the working tree: refuse rather than call it clean.
-  local tracked = Git.exec({ "status", "--porcelain", "--untracked-files=no" }, { cwd = plugin.dir, timeout = 5 })
-  if not tracked or not tracked.ok then
-    return false, "strict_lockfile: could not check the working tree of plugin `" .. plugin.name .. "`"
-  end
-  if Util.trim(tracked.stdout) ~= "" then
-    return false, "strict_lockfile: plugin `" .. plugin.name .. "` has uncommitted modifications"
-  end
-  local lua = Git.exec(
-    { "status", "--porcelain", "--untracked-files=all", "--ignored", "--", ":(glob,icase)**/*.lua" },
-    { cwd = plugin.dir, timeout = 5 }
-  )
-  if not lua or not lua.ok then
-    return false, "strict_lockfile: could not check the working tree of plugin `" .. plugin.name .. "`"
-  end
-  if Util.trim(lua.stdout) ~= "" then
-    return false, "strict_lockfile: plugin `" .. plugin.name .. "` has Lua files that are not in the locked commit"
-  end
-  plugin._.lock_verified = head
-  return true, nil
-end
-
---- Remember a strict_lockfile rejection for the rest of this config load.
----@param plugin table
----@param err string
----@return boolean ok always false
----@return string err
-local function reject(plugin, err)
-  plugin._.lock_rejected = err
-  plugin._.lock_verified = nil
-  plugin._.error = err
-  Util.log("error", err)
-  return false, err
-end
-
---- `check_strict_lockfile_uncached`, remembering a rejection (with the plugin's error) for the
---- rest of this config load, so a rejected plugin stays rejected and git runs once for it.
----@param plugin table
----@return boolean ok
----@return string? err
-local function check_strict_lockfile(plugin)
-  if plugin._.lock_rejected then
-    return false, plugin._.lock_rejected
-  end
-  local ok, err = check_strict_lockfile_uncached(plugin)
-  if not ok then
-    ---@cast err string
-    return reject(plugin, err)
-  end
-  return ok, err
-end
-
---- The verified commit's tree: path -> `{ mode, oid }` for each blob, from one `git ls-tree`.
---- A commit's tree never changes, so it is kept while the plugin stays verified at that commit.
----@param plugin table
----@return table<string, {mode: string, oid: string}>?
-local function locked_tree(plugin)
-  local commit = plugin._.lock_verified
-  local cached = plugin._.lock_tree
-  if cached and cached.commit == commit then
-    return cached.entries
-  end
-  local Git = require("clutch.manage.git")
-  local res = Git.exec({ "ls-tree", "-r", "-z", "--full-tree", commit }, { cwd = plugin.dir, timeout = 5 })
-  if not res or not res.ok then
-    return nil
-  end
-  local entries = {}
-  local out, pos = res.stdout, 1
-  while pos <= #out do
-    local stop = out:find("\0", pos, true) or (#out + 1)
-    local mode, kind, oid, path = out:sub(pos, stop - 1):match("^(%d+) (%a+) (%x+)\t(.*)$")
-    if kind == "blob" then
-      entries[path] = { mode = mode, oid = oid }
-    end
-    pos = stop + 1
-  end
-  plugin._.lock_tree = { commit = commit, entries = entries }
-  return entries
-end
-
---- Under `strict_lockfile`, check a module file that a plugin is about to read for the first time
---- (a module from `require()`, or a `plugin/*.lua` file): its checkout may have changed since
---- `check_strict_lockfile`. HEAD is compared with the verified commit on every such read (read
---- from `.git`, no process). Outside the config load (`M.in_config_load`), the file is also read
---- once and compared with its blob in the verified commit, where it must be a regular file, and
---- the bytes are returned for the caller to compile instead of opening the file again. So a
---- modified file (staged or not), an untracked or ignored one, a tracked symlink, a file reached
---- through a directory link, and a change made after the check are all refused or never run.
---- Reads during the config load skip that and return no bytes. See docs/decisions.md 24.
+--- Config-load module reads still skip the per-file blob check (decision 24).
 ---@param plugin table
 ---@param file string
----@return boolean ok
----@return string? err
----@return string? bytes the checked contents of `file`, when it was read
 local function check_module_read(plugin, file)
-  if not strict_enabled() or plugin._.is_local or plugin.virtual or not plugin.dir then
-    return true, nil
-  end
-  if plugin._.lock_rejected then
-    return false, plugin._.lock_rejected
-  end
-  if not plugin._.lock_verified then
-    local ok, err = check_strict_lockfile(plugin)
-    if not ok then
-      return false, err
-    end
-  end
-  local verified = plugin._.lock_verified
-  local head = head_of(plugin.dir)
-  if head ~= verified then
-    return reject(
-      plugin,
-      ("strict_lockfile: plugin `%s` moved from %s to %s after it was verified"):format(
-        plugin.name,
-        tostring(verified):sub(1, 7),
-        tostring(head):sub(1, 7)
-      )
-    )
-  end
-  if M.in_config_load() then
-    return true, nil
-  end
-  local prefix = plugin.dir .. "/"
-  if file:sub(1, #prefix) ~= prefix then
-    return reject(plugin, "strict_lockfile: " .. file .. " is outside plugin `" .. plugin.name .. "`")
-  end
-  local rel = file:sub(#prefix + 1)
-  local tree = locked_tree(plugin)
-  if not tree then
-    return reject(plugin, "strict_lockfile: could not list the locked commit of plugin `" .. plugin.name .. "`")
-  end
-  local entry = tree[rel]
-  if not entry then
-    return reject(
-      plugin,
-      "strict_lockfile: " .. rel .. " in plugin `" .. plugin.name .. "` is not in the locked commit"
-    )
-  end
-  if entry.mode ~= "100644" and entry.mode ~= "100755" then
-    return reject(
-      plugin,
-      "strict_lockfile: " .. rel .. " in plugin `" .. plugin.name .. "` is not a regular file in the locked commit"
-    )
-  end
-  -- Read the file once; the caller compiles these bytes, so a change after this check can't run.
-  local bytes = Fs.read_file(file)
-  local Git = require("clutch.manage.git")
-  local blob = bytes and Git.exec({ "cat-file", "blob", entry.oid }, { cwd = plugin.dir, timeout = 5 })
-  if not blob or not blob.ok then
-    return reject(plugin, "strict_lockfile: could not check " .. rel .. " in plugin `" .. plugin.name .. "`")
-  end
-  if blob.stdout ~= bytes then
-    return reject(
-      plugin,
-      "strict_lockfile: " .. rel .. " in plugin `" .. plugin.name .. "` differs from the locked commit"
-    )
-  end
-  return true, nil, bytes
+  return Strict.read(plugin, file, M.in_config_load)
 end
 
 local load_string = loadstring or load
@@ -479,7 +273,7 @@ function M.package_loader(modname)
       if file then
         -- The same integrity check as `M.load`: require() must not run what loading refuses.
         -- Then the module itself, like every module read after it.
-        local ok_lock, lock_err, bytes = check_strict_lockfile(plugin)
+        local ok_lock, lock_err, bytes = Strict.check(plugin)
         if ok_lock then
           ok_lock, lock_err, bytes = check_module_read(plugin, file)
         end
@@ -727,7 +521,7 @@ function M.load(plugins, reason, opts)
         -- its build hasn't run for this checkout, or its submodules aren't set up; `M.startup`
         -- warned about it
       else
-        if check_strict_lockfile(plugin) then
+        if Strict.check(plugin) then
           M._load_one(plugin, reason or { manual = true }, opts)
         end
       end

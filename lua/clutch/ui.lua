@@ -727,6 +727,9 @@ end
 
 function M.show_clean_result(res, ctx)
   local lines = {}
+  if res.deferred then
+    lines[1] = { title = "Clean deferred", subtitle = res.deferred, icon = "folder" }
+  end
   local verb = res.dry_run and "Would remove " or "Removed "
   for _, name in ipairs(res.removed or {}) do
     lines[#lines + 1] = { title = verb .. name, icon = "folder" }
