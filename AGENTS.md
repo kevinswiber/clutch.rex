@@ -101,8 +101,12 @@ Notes for anyone, human or agent, changing clutch.rex itself. To use clutch.rex,
 ## Tests
 
 On Windows use `python tests/run-windows.py` with native Python 3.9+ and Rex.
-Use `--list` for the CI selection or pass test filenames to run them directly. New specs
-run by default. Use `tests/helpers/host.lua` for Git for Windows tools, directory links,
+Use `--list` for the CI selection or pass test filenames to run them directly.
+CI uses `-j 3`. The default is serial. Keep config checks and scripts that run
+nested config checks (currently the Windows bootstrap) alone before parallel work.
+Keep the promotion test serial too so Git for Windows prints stable junction targets.
+Each worker owns its server, named pipe, environment, logs and fixtures.
+New specs run by default. Use `tests/helpers/host.lua` for Git for Windows tools, directory links,
 launcher arguments and simulated permission errors. Keep the server on its own pipe.
 Request shutdown through that pipe. If it still hasn't exited
 after 15 seconds, the runner terminates only its own child through its process handle
