@@ -2158,7 +2158,12 @@ T.test("ui: pickers use Rex's own icons, flag what needs attention, and hold not
     plugin("missing", { installed = false }),
     plugin("unbuilt", { needs_build = "the build has not run yet", build = { error = "exit 2" } }),
     plugin("partial", { incomplete = "x", checkout_incomplete = true, held_back = true }),
-    plugin("held", { held_back = true, dependencies = { "fine" } }),
+    plugin("held", {
+      held_back = true,
+      dependencies = { "fine" },
+      dependency_hold = "first request",
+      dependency_notes = { "second request" },
+    }),
     plugin("bad", { error = "boom" }),
     plugin("dangling", { installed = false, broken = "points nowhere" }),
     plugin("here", { local_plugin = true, loaded = true }),
@@ -2255,6 +2260,11 @@ T.test("ui: pickers use Rex's own icons, flag what needs attention, and hold not
       UI.show_job()
       for _, name in ipairs({ "unbuilt", "held", "bad", "dangling", "clutch.rex", "nope" }) do
         UI.show_plugin_info(name)
+        if name == "held" then
+          local rows = picks[#picks].items
+          assert_eq(rows[#rows - 1].subtitle, "first request")
+          assert_eq(rows[#rows].subtitle, "second request")
+        end
       end
       UI.show_health({ checks = { { level = "ok", label = "git", detail = "2.4" }, { level = "error", label = "x" } } })
       UI.show_verify({

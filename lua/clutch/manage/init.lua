@@ -1517,6 +1517,12 @@ local function sync_unlocked(opts)
       build = empty(BUILD_FIELDS),
     }
   end
+  -- An update can introduce new requests after Sync's cleanup step. Always
+  -- leave removal to a separate Clean in this mode, even with discovery off.
+  if Config.spec and Config.options.security.explicit_dependencies then
+    Config.spec.incomplete_metadata = Config.spec.incomplete_metadata
+      or "Explicit dependencies are enabled. Run Clean Unused separately after reloading."
+  end
   local cln = M.clean({ lockfile = false })
   -- A Sync of everything names no plugin, so a rejected lockfile entry stops that plugin. A Sync
   -- that names plugins names them for the update step too, like an update that names them.
@@ -1754,6 +1760,8 @@ function M.status()
       -- Why it was held back, as the loader recorded it. It stays until the config loads
       -- again, also once `needs_build` and `incomplete` (read from disk just now) are clear.
       held_back_reason = plugin._.held_back,
+      dependency_hold = plugin._.explicit_dependency_hold,
+      dependency_notes = plugin._.dependency_notes,
       -- The checkout's submodules aren't set up, a forced discard didn't finish, or an ordinary
       -- checkout stopped partway. `incomplete` is the reason as text, whichever it is
       -- (unreadable git metadata included), so no held-back plugin is listed without one.
@@ -1964,7 +1972,7 @@ function M.health()
 
   if Config.spec then
     for _, n in ipairs(Config.spec.notifs or {}) do
-      record(n.level == "error" and "error" or "warn", "spec", n.msg)
+      record(n.level, "spec", n.msg)
     end
   end
 

@@ -111,6 +111,8 @@ function M.build_defaults()
     },
     -- Supply-chain and integrity settings.
     security = {
+      -- Metadata may request only dependencies already declared in the user's own spec.
+      explicit_dependencies = false,
       -- Reject unencrypted http:// and git:// URLs by default.
       allow_insecure_urls = false,
       -- Verify managed plugins against the pinned commit before metadata and code run.
@@ -200,6 +202,15 @@ end
 function M.setup(opts)
   M.defaults = M.build_defaults()
   M.options = Util.tbl_deep_extend("force", M.defaults, opts or {})
+
+  if type(M.options.security) ~= "table" then
+    Util.log("warn", "security must be a table. Using the default security settings.")
+    M.options.security = M.defaults.security
+  end
+  if type(M.options.security.explicit_dependencies) ~= "boolean" then
+    Util.log("warn", "security.explicit_dependencies must be a boolean. Requiring explicit user dependencies.")
+    M.options.security.explicit_dependencies = true
+  end
 
   local ui = M.options.ui
   if type(ui) == "table" then
