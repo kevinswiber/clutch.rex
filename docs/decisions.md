@@ -2797,7 +2797,7 @@ release manifest. A download failure fails the job. Git Bash can rewrite paths a
 so native Python starts Rex directly. The runner puts its config, data, state and fixtures
 in one fresh directory and uses a unique pipe for the server, tests and shutdown.
 
-Test files run one at a time. Each marked config load runs first under `rex config check`,
+Each marked config load runs alone first under `rex config check`,
 with the same five-second limit as a user's config. Each of the five fixtures previously in
 `strict_load_spec` and `strict_read_spec` gets its own load. The shell hook management test
 from `clutch_spec` runs under `rex do` like the other management tests.
@@ -2829,7 +2829,18 @@ runner requests shutdown through the private pipe if the server is running. If t
 still hasn't exited after 15 seconds, the runner uses its child process handle to terminate
 and reap that server and reports failure.
 
-**Trade-offs:** The Windows job takes longer than a parallel run. It runs new files by default
+**Parallel scripts (2026-12-16).** In the [Windows job for #60](https://github.com/kevinswiber/clutch.rex/actions/runs/49878682668/job/153708103326),
+the 19 config files took 16 seconds together. The other 77 files took over 11 minutes.
+Run config checks, `promote_spec.lua` and `win_bootstrap_spec.lua` alone first.
+The bootstrap starts nested config checks. With concurrent Git for Windows processes
+using different temporary directories, the promotion test saw a junction target change
+from a drive path to a `/tmp` path in `ls` output. Running it alone preserves the
+exact before-and-after comparison. Shut down the serial server before starting up to three
+workers in the same CI job. Each worker has a private server, pipe, home, state,
+temporary directory and logs. Workers take the next script as they finish a file.
+The local default remains serial. Use `-j 3` to reproduce CI or `-j 1` to debug.
+
+**Trade-offs:** Parallel scripts compete for CPU and disk. The runner runs new files by default
 and reports a failure for any selected file that fails. The only file exclusions are the standalone
 bootstrap and action timeout tests, the Unix mkdir probe and the Unix lock handshake. Naming a file
 explicitly runs it even when excluded. Failed runs keep their logs and fixtures for inspection.
@@ -2850,7 +2861,7 @@ The Windows job now tests the Windows bootstrap through a nested config check an
 private server. It also compares the recorded worker PID with the process handle from
 starting that worker and checks for exit after waiting for it (decision 33).
 
-**Revisit if:** Windows CI needs parallel workers.
+**Revisit if:** Script contention causes timeouts or another script needs an idle machine.
 
 ## 32. Keep key bindings current on Rex servers that hash files
 

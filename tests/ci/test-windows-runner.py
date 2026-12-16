@@ -6,8 +6,9 @@ from pathlib import Path
 import runpy
 import subprocess
 import tempfile
+import threading
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 
 runner = runpy.run_path(str(Path(__file__).resolve().parents[1] / "run-windows.py"))
 
@@ -16,7 +17,10 @@ class WindowsRunnerTest(unittest.TestCase):
     def test_selection(self):
         cases = runner["suite"]([])
         self.assertEqual(len(cases), len(set(cases)))
-        self.assertEqual(cases, sorted(cases))
+        configs = sorted(case for case in cases if case[0] == "config")
+        alone = [("do", "tests/promote_spec.lua"), ("do", "tests/win_bootstrap_spec.lua")]
+        scripts = sorted(case for case in cases if case[0] == "do" and case not in alone)
+        self.assertEqual(cases, configs + alone + scripts)
         for name in ("strict_load", "strict_load_files", "strict_load_status",
                      "strict_read", "strict_read_active", "strict_read_lazy", "strict_read_nested",
                      "strict_read_plugin", "build_load", "build_auto", "install_missing"):
@@ -80,6 +84,80 @@ class WindowsRunnerTest(unittest.TestCase):
                     server.wait.assert_called_once_with(timeout=15)
                     server.kill.assert_not_called()
                     self.assertEqual(os.environ["REX_SERVER"], "live")
+
+    def test_parallel_workers(self):
+        cases = runner["suite"](["strict_load_spec.lua", "win_bootstrap_spec.lua", "build_spec.lua",
+                                 "git_spec.lua", "job_spec.lua", "win_fs_spec.lua", "win_spec.lua"])
+        servers = {}
+        events = []
+        barrier = threading.Barrier(3, timeout=10)
+
+        def launch(argv, **kwargs):
+            env = kwargs["env"]
+            pipe = env["REX_SERVER"]
+            self.assertEqual(argv[argv.index("--listen") + 1], pipe)
+            server = Mock()
+            server.poll.return_value = None
+            server.wait.return_value = 0
+            servers[pipe] = (server, env)
+            return server
+
+        def invoke(argv, **kwargs):
+            env = kwargs["env"]
+            pipe = env["REX_SERVER"]
+            self.assertEqual(env, servers[pipe][1])
+            name = argv[-1]
+            events.append((name, pipe))
+            # All three must be active at once. The last two files need no barrier.
+            if name in [path for _, path in cases[2:5]]:
+                barrier.wait()
+            if name == "tests/git_spec.lua":
+                kwargs["stdout"].write(b"partial git log")
+                raise subprocess.TimeoutExpired(argv, 300)
+            return subprocess.CompletedProcess(argv, int(name in (cases[0][1], "tests/win_spec.lua")))
+
+        with tempfile.TemporaryDirectory() as tmp, patch("subprocess.Popen", side_effect=launch), \
+                patch("subprocess.run", side_effect=invoke), patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(runner["run"](cases, Path(tmp) / "rex.exe", Path(tmp), jobs=3), 1)
+            self.assertEqual(len(servers), 4)
+            for key in ("HOME", "TEMP", "XDG_STATE_HOME"):
+                self.assertEqual(len({env[key] for _, env in servers.values()}), 4)
+            first = events[0][1]
+            self.assertEqual(events[:4], [(name, first) for name in
+                                          ("server.status", cases[0][1], cases[1][1], "server.stop")])
+            self.assertCountEqual([name for name, _ in events if name.endswith(".lua")],
+                                  [path for _, path in cases])
+            for pipe, (server, _) in servers.items():
+                calls = [name for name, address in events if address == pipe]
+                self.assertEqual(calls[0], "server.status")
+                self.assertEqual(calls[-1], "server.stop")
+                self.assertEqual(calls.count("server.stop"), 1)
+                server.wait.assert_called_once_with(timeout=15)
+            self.assertIn("partial git log", out.getvalue())
+            self.assertIn("7 files, 3 failed\ntests/git_spec.lua\ntests/strict_load_spec.lua\ntests/win_spec.lua",
+                          out.getvalue())
+
+    def test_parallel_server_failure(self):
+        cases = runner["suite"](["win_fs_spec.lua", "win_spec.lua"])
+        barrier = threading.Barrier(2, timeout=10)
+        stopped = []
+
+        def invoke(argv, **kwargs):
+            if argv[-1] == "server.status":
+                barrier.wait()
+            elif argv[-1] == "server.stop":
+                stopped.append(kwargs["env"]["REX_SERVER"])
+                raise subprocess.TimeoutExpired(argv, 10)
+            return subprocess.CompletedProcess(argv, 0)
+
+        with tempfile.TemporaryDirectory() as tmp, patch("subprocess.Popen") as start, \
+                patch("subprocess.run", side_effect=invoke), patch("builtins.print"):
+            start.return_value.poll.return_value = None
+            start.return_value.wait.return_value = 0
+            with self.assertRaises(subprocess.TimeoutExpired):
+                runner["run"](cases, Path(tmp) / "rex.exe", Path(tmp), jobs=3)
+            self.assertEqual(len(set(stopped)), 2)
+            self.assertEqual(start.return_value.wait.call_count, 2)
 
     def test_legacy_stdout(self):
         data = io.BytesIO()

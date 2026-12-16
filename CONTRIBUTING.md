@@ -36,9 +36,11 @@ require("clutch").setup({ { import = "plugins" } })
 Run `python tests/run-windows.py` with Python 3.9 or newer, Git for Windows
 and `rex.exe` on PATH. Use `--list` to see the Windows CI selection, or name files to run them
 individually, for example `python tests/run-windows.py tests/win_fs_spec.lua`.
-The runner starts a private Rex server on a unique named pipe. It prints the scratch directory
-on failure so you can inspect the log and fixtures. Tests use the tools bundled with Git
-for Windows. `win_bootstrap_spec.lua` exercises the Windows guide against a local Git repository
+The default is serial. Use `python tests/run-windows.py -j 3` to match CI.
+Config checks, promotion and the Windows bootstrap run alone first. Up to three workers
+run the other scripts, each with a private Rex server, named pipe and scratch directory.
+On failure the runner prints the directory containing the logs and fixtures. Tests use the tools
+bundled with Git for Windows. `win_bootstrap_spec.lua` exercises the Windows guide against a local Git repository
 and the private server. The Windows suite leaves out the Unix bootstrap and action timeout tests
 and the Unix-specific mkdir and lock handshake tests.
 

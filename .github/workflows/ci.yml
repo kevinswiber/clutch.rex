@@ -160,7 +160,7 @@ jobs:
       - name: Run Windows suite
         run: |
           git --version
-          python tests/run-windows.py
+          python tests/run-windows.py -j 3
 
   native-helper:
     name: native helper (${{ matrix.os }})

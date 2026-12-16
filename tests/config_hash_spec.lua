@@ -18,19 +18,11 @@ package.path = root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;" .. pa
 package.path = root_dir .. "/tests/?.lua;" .. package.path
 
 local Fs = require("clutch.core.fs")
-local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
 local Server = require("helpers.server")
 local T = require("helpers.build").new("config_hash")
 
 io.stderr:write("Running clutch.rex config hash tests in " .. _VERSION .. "...\n")
-
--- Child processes run elsewhere, so make root_dir absolute.
-if root_dir:sub(1, 1) ~= "/" then
-  local res = assert(Process.exec({ "pwd" }, { timeout = 5 }))
-  root_dir = Util.trim(res.stdout) .. "/" .. root_dir:gsub("^%./?", "")
-  root_dir = root_dir:gsub("/$", "")
-end
 
 --- A Rex config under `base` that sets clutch.rex up with `specs_lua`. Its directory is the
 --- config directory, so `{ import = "plugins" }` reads `<base>/config/plugins/*.lua`. `around`
@@ -130,6 +122,9 @@ local rex_bin, why_not = Server.find_rex()
 if not rex_bin then
   io.stderr:write("  SKIP  scratch server: " .. why_not .. "\n")
 else
+  -- The scratch server starts child processes outside the repository.
+  root_dir = require("helpers.host").root(root_dir)
+
   T.test("a run that installs a plugin changes the hash its reload reports", function()
     local base = Util.join(T.tmp, "run")
     local repo = T.make_repo("hk", "hk")
