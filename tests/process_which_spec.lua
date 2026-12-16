@@ -84,6 +84,7 @@ end
 ---@field test table<string, boolean> which `test` paths run ("/bin/test", "/usr/bin/test")
 ---@field broken_test? table<string, boolean> `test` paths that start but answer no to `-d /`
 ---@field mkdir table<string, boolean> which `mkdir` paths run
+---@field unlaunchable? string path that opens but fails to start
 ---@field missing? string how a command that isn't there fails: "nil" (Rex) or "127" (a shell)
 
 --- Run `fn` on a fake system. `fn` gets the list of commands run, as joined argv strings.
@@ -92,10 +93,9 @@ end
 local function on_system(world, fn)
   local saved, saved_kind = Process._backend, Platform.kind
   local calls = {}
-  -- Without `test`, discovery opens the candidate directly. Keep that lookup
-  -- on the fake system too, including when the candidate is missing.
+  -- Keep file probes on the fake system too.
   Platform.kind = function(path)
-    return world.mkdir[path] and "file" or nil
+    return (world.test[path] or world.mkdir[path] or world.unlaunchable == path) and "file" or nil
   end
   local function missing(argv)
     if world.missing == "127" then
@@ -197,14 +197,10 @@ T.test("on Alpine, where only /usr/bin/test runs, the checks answer for real pat
     T.assert_eq(Process.which("test"), "/usr/bin/test")
     T.assert_eq(Process.which("mkdir"), "/bin/mkdir")
     assert_checks("alpine")
-    -- Finding `test` cost one failed probe and one that answered, once: the checks above
-    -- and asking again run no more probes.
-    local probes = count(calls, "/bin/test -d /") + count(calls, "/usr/bin/test -d /")
-    T.assert_eq(probes, 2, "probed once each")
+    T.assert_eq(count(calls, "/bin/test -d /"), 0, "launching a missing tool warns during config load")
     T.assert_eq(Process.which("test"), "/usr/bin/test")
     assert_checks("alpine again")
-    probes = count(calls, "/bin/test -d /") + count(calls, "/usr/bin/test -d /")
-    T.assert_eq(probes, 2, "and not again")
+    T.assert_eq(count(calls, "/usr/bin/test -d /"), 1, "the successful probe is cached")
   end)
 end)
 
@@ -230,10 +226,11 @@ T.test("a /bin/test that starts but answers wrongly is passed over", function()
   end)
 end)
 
-T.test("a missing test that fails as exit 127 is passed over too", function()
+T.test("a readable test that fails as exit 127 is passed over too", function()
   on_system({
     test = { ["/usr/bin/test"] = true },
     mkdir = { ["/bin/mkdir"] = true },
+    unlaunchable = "/bin/test",
     missing = "127",
   }, function()
     T.assert_eq(Process.which("test"), "/usr/bin/test")
@@ -242,14 +239,14 @@ T.test("a missing test that fails as exit 127 is passed over too", function()
 end)
 
 T.test("with no test at all the checks say no, mkdir is still found, and test is asked again", function()
-  on_system({ test = {}, mkdir = { ["/usr/bin/mkdir"] = true } }, function(calls)
+  local test = {}
+  on_system({ test = test, mkdir = { ["/usr/bin/mkdir"] = true } }, function()
     T.assert_eq(Process.which("test"), nil)
     T.assert_eq(Fs.is_dir("/work/dir"), false)
     T.assert_eq(Fs.exists("/work/file"), false)
     T.assert_eq(Process.which("mkdir"), "/usr/bin/mkdir")
-    local probes = count(calls, "/bin/test -d /")
-    T.assert_eq(Process.which("test"), nil)
-    T.assert_true(count(calls, "/bin/test -d /") > probes, "a failed search is not kept")
+    test["/bin/test"] = true
+    T.assert_eq(Process.which("test"), "/bin/test", "a failed search is not kept")
   end)
   on_system({ test = {}, mkdir = {} }, function()
     T.assert_eq(Process.which("mkdir"), nil)
