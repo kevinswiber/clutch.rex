@@ -85,6 +85,7 @@ with real Rex required.
 | Config loads and actions | [Runner notes](AGENTS.md#tests) explain which files run as a config load and which use `rex do` against a scratch server. |
 | Script reloads | [script_spec.lua](tests/script_spec.lua) and [script_reload_spec.lua](tests/script_reload_spec.lua) cover the CLI and a failed reload. |
 | Self-updates | [self_update_spec.lua](tests/self_update_spec.lua) and the other `self_update_*` tests use a disposable checkout. |
+| Update previews | [preview_spec.lua](tests/preview_spec.lua) compares local Git commits. [preview_script_spec.lua](tests/preview_script_spec.lua) checks what a job saves. [capture_spec.lua](tests/capture_spec.lua) checks byte limits and command failures. |
 | Plugin trust | [trust_spec.lua](tests/trust_spec.lua) covers metadata, shell loaders and locking. The `strict_metadata*`, `strict_load*` and `strict_read*` tests cover metadata, loading and later module reads. `metadata_preservation_spec.lua` covers Clean and pins in management runs. `explicit_*` covers the opt-in policy and migration. `manifest*` covers bounded JSON, selection, cleanup and verified reads. `config_hash_spec.lua` checks JSON bindings with a scratch server. |
 
 ## Formatting, linting, and types

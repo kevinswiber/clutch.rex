@@ -31,6 +31,7 @@ local M = {}
 
 --- Longest error message kept in a record.
 M.MAX_ERROR = 500
+M.STEP_CHANGED = "the build step changed since the last build"
 
 ---@type table<string, ClutchBuildRecord>
 M.records = {}
@@ -109,6 +110,25 @@ end
 ---@return ClutchBuildRecord?
 function M.get(name)
   return M.load()[name]
+end
+
+--- Interpret a build the same way when showing it and running it. A list of strings
+--- is one argv, while a list containing functions or tables gives separate steps.
+---@param build any
+---@return table
+function M.steps(build)
+  if not build then
+    return {}
+  end
+  if type(build) ~= "table" or (type(build[1]) == "string" and build._is_argv) then
+    return { build }
+  end
+  for _, item in ipairs(build) do
+    if type(item) ~= "string" then
+      return build
+    end
+  end
+  return #build > 0 and { build } or {}
 end
 
 local function quote(s)
@@ -293,7 +313,7 @@ function M.needs_build(plugin, commit, records, installed)
     return "the build has not run yet", rec
   end
   if rec.build ~= fp then
-    return "the build step changed since the last build", rec
+    return M.STEP_CHANGED, rec
   end
   if rec.ok == false then
     return "the last build failed", rec

@@ -158,6 +158,7 @@ For example, `rex -S ubuntu do clutch_status --json` selects Ubuntu directly.
 | **Plugins: Status** | `rex do clutch_status --json` | Show installed versions, load times, and errors. |
 | **Plugins: Install** | `rex do clutch_install --json` | Install missing plugins and run their builds. |
 | **Plugins: Check for Updates** | `rex do clutch_check --json` | Preview available updates without changing checkouts. |
+| **Manage a Plugin… → Preview Update** | `rex do clutch_check plugin=NAME preview=true --json` | [Compare one plugin's commits](docs/operations.md#previewing-one-update) before updating. The run saves selected file excerpts. |
 | **Plugins: Update** | `rex do clutch_update --json` | Update unpinned plugins and clutch.rex. |
 | **Plugins: Restore from Lockfile** | `rex do clutch_restore --json` | Return to the commits in `clutch-lock.json`. |
 | **Plugins: Sync** | `rex do clutch_sync --json` | Install missing plugins, remove unused directories when permitted, update plugins, and finish pending builds. |

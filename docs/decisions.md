@@ -3503,3 +3503,36 @@ is none, because only Rex can write to a running command.
 while staying connected, or if keeping both ways costs more than it saves. Drop the `exec`
 prefix once the console window fix is in stable, after checking that Rex ends a command's
 children on a timeout as the helper's job object does.
+
+## 42. Preview one update by comparing committed Git objects
+
+**Goal.** A plugin update can replace `build.sh` while the user's build
+command stays the same. Let the user see that change before Update moves
+the checkout. Keep ordinary Check as cheap as before.
+
+**Decision.** An explicit Preview Update runs Check for one installed,
+unpinned Git plugin on the selected host. A separate host operation lets
+an older receiver reject the request instead of losing the preview flag.
+Keep Check's temporary refs until the comparison finishes. Identify the
+two trees by full commit IDs and read selected regular blobs by object ID.
+Disable lazy fetch, object replacement, external diff and text conversion
+for these reads. Never check out the candidate, interpret its metadata
+or run its build during the comparison.
+
+**Considered.** A temporary checkout would need cleanup and could run
+checkout filters. A complete patch can overwhelm a job log. Instead, cap
+the raw path list and each blob read, give metadata priority, and bound
+the displayed changes. Show one replacement block per file, spelling out
+hidden characters. Label omissions. A Lua callback has no command line
+we can show reliably.
+
+**Trade-offs.** File excerpts persist in the run summary and background
+log. Show configured commands only on explicit request in foreground
+text, outside the saved result. A preview excludes uncommitted changes
+and may miss inputs to a build. Check runs without the operation lock.
+The next Update can resolve another commit. Neither the preview nor
+the lockfile records consent.
+
+**Revisit if** we add approval before activation. That would require a
+separate decision bound to the host, plugin, source, commit and build,
+and a fresh check under the operation lock before applying it.

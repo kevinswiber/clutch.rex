@@ -403,7 +403,8 @@ T.test("nested management, dry runs, picker fallback and reload use only the sel
   fixture(function(f)
     f.replace(Manage, "status", function()
       f.on_host()
-      return { plugins = { { name = "there", installed = true } }, root = "/remote", to_clean = {} }
+      local p = { name = "there", installed = true, full_commit = string.rep("a", 40) }
+      return { plugins = { p }, root = "/remote", to_clean = {} }
     end)
     f.replace(Job, "last", function()
       f.on_host()
@@ -418,6 +419,16 @@ T.test("nested management, dry runs, picker fallback and reload use only the sel
     eq(#f.jobs, 1)
     check(f.panes[2]:find("report=clean", 1, true))
     check(f.panes[2]:find("do -s session:1 ", 1, true))
+    f.run("clutch", { "remote", "plugin", "plugin:there", "preview" })
+    eq(#f.jobs, 2)
+    local preview = f.jobs[2]
+    check(preview.remote)
+    eq(preview.cmd, "check")
+    eq(preview.args.plugin, "there")
+    eq(preview.args.preview, true)
+    eq(preview.ctx.listener, listener)
+    eq(f.calls[#f.calls - 1].host_op, "preview")
+    check(f.panes[3]:find("host=ubuntu job=1-2-3", 1, true))
     f.no_pane = true
     f.replace(Manage, "log", function(opts)
       f.on_host()
@@ -435,6 +446,23 @@ T.test("nested management, dry runs, picker fallback and reload use only the sel
     end)
     f.run("clutch", { "remote", "reload" })
     eq(f.menus[#f.menus].items[1].subtitle, "reload failed")
+  end)
+end)
+
+T.test("a host without preview support never gets an ordinary check as a fallback", function()
+  fixture(function(f)
+    local ok, err = pcall(f.run, "clutch_check", {
+      function()
+        f.respond(function(args)
+          eq(args.host_op, "preview")
+          return nil, "Invalid Clutch host operation"
+        end)
+        return "remote"
+      end,
+    }, { plugin = "one", preview = true })
+    check(not ok and tostring(err):find("Invalid Clutch host operation"), err)
+    eq(#f.calls, 2)
+    eq(#f.jobs, 0)
   end)
 end)
 

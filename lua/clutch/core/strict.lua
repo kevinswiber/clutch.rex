@@ -8,20 +8,7 @@ local Util = require("clutch.core.util")
 
 local M = {}
 
--- A partial clone may lack an object. During verification a missing object is
--- an error. No config load should wait for a remote or ask for credentials.
-local function git(dir, args, literal)
-  return Git.exec(args, {
-    cwd = dir,
-    timeout = 5,
-    env = {
-      GIT_NO_LAZY_FETCH = "1",
-      GIT_ALLOW_PROTOCOL = "",
-      GIT_NO_REPLACE_OBJECTS = "1",
-      GIT_LITERAL_PATHSPECS = literal and "1" or nil,
-    },
-  })
-end
+local git = Git.read_objects
 
 ---@return boolean
 function M.enabled()

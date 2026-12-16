@@ -258,6 +258,14 @@ function M.show_plugin_detail(p, ctx)
     if not p.installed then
       items[#items + 1] = { id = "install", title = "Install " .. p.name, icon = "plus" }
     else
+      if p.full_commit and not p.pin and not p.dev then
+        items[#items + 1] = {
+          id = "preview",
+          title = "Preview Update",
+          subtitle = "Saves selected file excerpts in the run log",
+          icon = "branch",
+        }
+      end
       items[#items + 1] = { id = "update", title = "Update " .. p.name, icon = "branch" }
       items[#items + 1] = { id = "log", title = "View Recent Commits", icon = "clock" }
       items[#items + 1] = { id = "restore", title = "Restore Locked Commit", icon = "tag" }
@@ -285,6 +293,12 @@ function M.show_plugin_detail(p, ctx)
     M.report("status", { plugin = p.name }, ctx)
   elseif choice == "log" then
     M.report("log", { plugin = p.name }, ctx)
+  elseif choice == "preview" then
+    M.show_started(
+      "Plugins: Preview Update " .. p.name,
+      Host.start(ctx, "check", { plugin = p.name, preview = true }),
+      ctx
+    )
   elseif choice == "self-update" then
     M.show_started("Plugins: Update clutch.rex", Host.start(ctx, "self-update"), ctx)
   elseif choice and titles[choice] then

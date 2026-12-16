@@ -176,27 +176,7 @@ function M.build_plugin(plugin)
     return true, nil
   end
 
-  local steps
-  if type(build) == "table" and not (type(build[1]) == "string" and build._is_argv) then
-    -- Distinguish between an argv table (e.g. { "make", "install" }) vs a list of build steps:
-    -- If every item is a string and #build >= 1 and plugin.build_argv is not set, treat string list:
-    -- Convention: a string is a shell command, a function is a Lua hook, a table of strings is argv,
-    -- and a table containing tables/functions is a list of steps.
-    local all_strings = #build > 0
-    for _, item in ipairs(build) do
-      if type(item) ~= "string" then
-        all_strings = false
-        break
-      end
-    end
-    if all_strings then
-      steps = { build }
-    else
-      steps = build
-    end
-  else
-    steps = { build }
-  end
+  local steps = Builds.steps(build)
 
   local env = {
     REX_PLUGIN_DIR = plugin.dir or "",
@@ -1382,24 +1362,96 @@ local function restore_unlocked(opts)
   return summary
 end
 
+local function check_job(plugin, ns)
+  return {
+    name = plugin.name,
+    argv = Git.check_fetch_argv(plugin, ns),
+    cwd = plugin.dir,
+    env = GIT_ENV,
+    timeout = Config.options.git.timeout or 120,
+  }
+end
+
+-- A preview selects one plugin before Check can expand an empty selection to
+-- everything. Don't include Git diagnostics or old build errors in this report.
+local function preview_update(names, summary)
+  local function fail(reason)
+    summary.failed[#summary.failed + 1] = { name = "preview", error = reason }
+  end
+  local name = type(names) == "string" and names or Util.is_list(names) and #names == 1 and names[1]
+  if not Spec.validate_name(name) then
+    return fail("Choose one installed plugin for Preview Update")
+  end
+  local plugin
+  for configured, entry in pairs(Config.plugins) do
+    if Spec.fold_name(configured) == Spec.fold_name(name) then
+      plugin = entry
+      break
+    end
+  end
+  if not plugin or plugin.pin or Builds.exempt(plugin) or not plugin._.installed or not Git.is_repo(plugin.dir) then
+    return fail("Preview Update needs one installed, unpinned Git plugin")
+  end
+  if not Git.validate_url(plugin.url) then
+    return fail("Invalid source for " .. plugin.name)
+  end
+
+  local ns = Git.check_ns()
+  local ok, preview, reason = pcall(function()
+    local results = Runner.run_parallel({ check_job(plugin, ns) }, { verb = "checking" })
+    if not results[plugin.name] or not results[plugin.name].ok then
+      return nil, "Could not fetch " .. plugin.name
+    end
+    return require("clutch.manage.preview").compare(plugin, ns)
+  end)
+  -- Even an interrupted comparison or a failed fetch may have written refs.
+  local cleaned, removed = pcall(Git.check_cleanup, plugin.dir, ns)
+  if not cleaned or not removed then
+    fail("Could not remove temporary check refs for " .. plugin.name)
+  end
+  if not ok or not preview then
+    return fail(ok and reason or "Could not preview " .. plugin.name)
+  end
+  summary.preview = preview
+  if preview.current == preview.target then
+    summary.up_to_date[1] = plugin.name
+  else
+    summary.updates[1] = { name = plugin.name, current = preview.current, target = preview.target }
+  end
+  -- Some reasons quote the on-disk record (or a read error). Do not copy
+  -- anything from those files to the preview, even on a broken installation.
+  local needed = Builds.needs_build(plugin, preview.current)
+  if needed then
+    local changed = needed == Builds.STEP_CHANGED
+    summary.needs_build[1] = { name = plugin.name, reason = changed and needed or "current checkout needs a build" }
+  end
+end
+
+---@class ClutchCheckOptions: ClutchPluginSelection
+---@field preview? boolean Show the committed changes for a single installed plugin
+
 --- Check for available updates without modifying any plugin working trees. Runs without the
 --- operation lock, so it changes nothing an operation relies on: it fetches each spec URL into
 --- a ref namespace of this run's own (`Git.check_ns`, `Git.check_fetch_argv`), removes it when
 --- done (`Git.check_cleanup`), and leaves origin, its remote-tracking branches, tags,
 --- FETCH_HEAD, and the git config alone.
----@param opts? ClutchPluginSelection
----@return {updates: table[], up_to_date: string[], pinned: string[], skipped: string[], failed: table[], needs_build: table[], self_skipped?: string}
+---@param opts? ClutchCheckOptions
+---@return {updates: table[], up_to_date: string[], pinned: string[], skipped: string[], failed: table[], needs_build: table[], self_skipped?: string, preview?: table}
 function M.check(opts)
   opts = opts or {}
   Spec.update_state()
 
   local summary = { updates = {}, up_to_date = {}, pinned = {}, skipped = {}, failed = {}, needs_build = {} }
+  Builds.reset()
+  if opts.preview then
+    preview_update(opts.plugins, summary)
+    return summary
+  end
   local jobs = {}
   local candidates = {}
   local plugins = select_plugins(opts)
   local ns = Git.check_ns()
 
-  Builds.reset()
   for _, plugin in ipairs(plugins) do
     local reason, rec = Builds.needs_build(plugin)
     if reason then
@@ -1433,13 +1485,7 @@ function M.check(opts)
           summary.failed[#summary.failed + 1] = { name = plugin.name, error = uerr }
         else
           candidates[#candidates + 1] = plugin
-          jobs[#jobs + 1] = {
-            name = plugin.name,
-            argv = Git.check_fetch_argv(plugin, ns),
-            cwd = plugin.dir,
-            env = GIT_ENV,
-            timeout = Config.options.git.timeout or 120,
-          }
+          jobs[#jobs + 1] = check_job(plugin, ns)
         end
       end
     end
@@ -1607,6 +1653,9 @@ end
 local function locked(fn, fields)
   local on_busy = type(fields) == "function" and fields or busy(fields)
   return function(opts)
+    if opts and (opts.preview or opts.show_build) then
+      error("Preview Update requires clutch.check with preview = true", 0)
+    end
     return Oplock.with_lock(function(hold)
       -- This call took the lock (it isn't one of Sync's steps re-entering it): it owns the
       -- acquisition's change list and hands it on. Tied to the hold, not to a counter.

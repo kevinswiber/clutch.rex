@@ -648,6 +648,20 @@ function M.script_argv(cli, cmd, args, server, session)
     argv[#argv + 1] = session
   end
   argv[#argv + 1] = M.script_path()
+  if cmd == "check" and args and args.preview == true then
+    -- A script has no action schema. Rex reads plugin=1e3 as the number
+    -- 1000 and plugin=null as nil. Keep the user's exact selection.
+    argv[#argv + 1] = "--args"
+    argv[#argv + 1] = assert(Util.json_encode({
+      cmd = cmd,
+      config = Config.config_file,
+      job = args.job,
+      job_state = args.job_state,
+      plugin = args.plugin,
+      preview = true,
+    }))
+    return argv
+  end
   argv[#argv + 1] = "cmd=" .. cmd
   if Config.config_file then
     argv[#argv + 1] = "config=" .. Config.config_file

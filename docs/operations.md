@@ -9,7 +9,7 @@
 | Run a script and wait for its exit code | [From a terminal](#from-a-terminal) · [Time limits](#time-limits) |
 | Update or roll back | [Plugin updates](#keeping-plugins-up-to-date) · [Lockfile](#restoring-from-the-lockfile) · [Updating clutch.rex](#updating-clutchrex) |
 | Fix a plugin that won't load | [Build steps](#build-steps) · [Interrupted checkouts](#interrupted-checkouts) · [Invalid pins](#invalid-lockfile-entries) |
-| Review what runs on your machine | [Shell hooks](#shell-hooks) · [Security](#security) |
+| Review what runs on your machine | [Preview Update](#previewing-one-update) · [Shell hooks](#shell-hooks) · [Security](#security) |
 | Find a checkout, log or snapshot | [Where files live](#where-files-live) · [Letter case in names](#letter-case-in-names) |
 
 ## Commands
@@ -23,6 +23,7 @@
 | **Plugins: Update** ¹ | `rex do clutch_update --json` | Fetch and update non-pinned plugins, then clutch.rex itself |
 | **Plugins: Update clutch.rex** ¹ | `rex do clutch_self_update --json` | Update only clutch.rex (see [Updating clutch.rex](#updating-clutchrex)) |
 | **Plugins: Check for Updates** ¹ | `rex do clutch_check --json` | Check remotes without modifying checkouts |
+| **Manage a Plugin… → Preview Update** ¹ | `rex do clutch_check plugin=NAME preview=true --json` | [Compare one plugin's commits](#previewing-one-update) and save selected file excerpts |
 | **Plugins: Clean Unused** ¹ | `rex do clutch_clean dry_run=true --json` | Remove unused plugin directories. The CLI example previews the list without deleting anything |
 | **Plugins: Restore from Lockfile** ¹ | `rex do clutch_restore --json` | Check out exact commits from `clutch-lock.json` |
 | **Plugins: Build** ¹ | `rex do clutch_build --json` | Run pending builds. Add `force=true` to rebuild all |
@@ -210,6 +211,8 @@ rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=report report=she
 | Argument | What it does |
 | --- | --- |
 | `cmd=` | Choose `sync`, `install`, `update`, `self-update`, `clean`, `restore`, `build`, `check`, `status`, `verify`, or `health`. Use `watch` or `report` for the [pane viewers](#the-floating-pane) |
+| `preview=true` | With `cmd=check plugin=NAME`, [preview one update](#previewing-one-update) |
+| `show_build=true` | Include the configured command and arguments in a preview printed as foreground text |
 | `plugin=NAME` | Select one plugin or a comma-separated list for install, update, sync, restore, check, verify, or build. A named build runs even if current. **Clean covers the whole plugin root**. Sync skips cleanup with [explicit dependencies](#requiring-explicit-dependencies) |
 | `force=true` | With `update`, `restore`, or `sync`, [discard tracked edits](#forced-updates-and-restores). With `build`, rebuild even if the last build succeeded |
 | `dry_run=true` | With `clean`, list what would be removed |
@@ -281,6 +284,60 @@ keeps tracking you set yourself.
 If a build fails after the checkout moved, the result shows both the update
 and the failure. The script exits with status 1 and reloads the config so
 the plugin stays [held back](#build-steps) until its build succeeds.
+
+### Previewing one update
+
+Suppose your build runs `sh build.sh`. The command in your config can stay
+the same while the script it runs changes. Open **Plugins: Manage… → Manage
+a Plugin…**, choose the plugin, then **Preview Update**. Or run
+`rex do clutch_check plugin=NAME preview=true --json` with the plugin's name.
+The action starts a background check. Read the result in the pane or open
+**Plugins: Last Background Run** on the [chosen host](#choosing-a-host).
+For a remote preview, update Clutch on both machines.
+
+Choose one installed, unpinned Git plugin managed by Clutch. Local,
+development and virtual plugins and clutch.rex itself are excluded.
+The preview shows the host, configured source, full current and proposed
+commits, and the kind of build. It compares committed files only. Local
+edits are excluded. Clutch reads your config as usual and treats the
+candidate's Lua as text. It leaves the checkout, lockfile, build records
+and shell approvals alone. **A preview grants no approval.** A later
+Update or Sync resolves the target again and can choose another commit.
+
+**The saved run summary and background log include file excerpts.** Check
+them for secrets before sharing. Clutch strips the username, password,
+query and fragment from HTTPS URLs, but paths and file contents can contain
+private data. To see the configured build command and arguments too, run
+the script on that machine in a private terminal. With the default macOS
+and Linux paths, use
+
+```fish
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=check plugin=NAME preview=true show_build=true
+```
+
+Only foreground text includes the extra command line. JSON output, job
+summaries and background logs omit it. Lua build functions are opaque.
+If Rex would read the name as a number, boolean or `null`, use the picker
+or pass the script a JSON object to preserve the spelling, for example
+`--args '{"cmd":"check","plugin":"1e3","preview":true,"show_build":true}'`
+in place of all the `key=value` arguments.
+
+The preview lists up to 64 changed paths from the first 64 KiB of Git's
+change list. It looks for metadata first, then common build files such as
+`Makefile`, `build.sh` and `package.json`, then shell scripts. It tries up
+to six files, each at most 16 KiB per revision. For each, it shows the
+block between the unchanged beginning and end, with removed lines marked
+`-` and added lines marked `+`. It spells out hidden characters and tabs
+and shows each literal backslash as two. The same escaping applies to
+the command shown by `show_build=true`. Across all files the limit is
+256 lines and 32 KiB of displayed changes.
+
+Look for **incomplete** and the notes next to each path. Clutch marks
+skipped content, including binary files, links and submodules. A partial
+clone can show `blob unavailable` after Update fetched a commit but
+stopped before checkout. Check the file at the proposed commit in the
+source repository. A build can read other files or run other programs.
+Inspect those separately.
 
 ### Restoring from the lockfile
 

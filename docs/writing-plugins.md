@@ -347,6 +347,8 @@ return still triggers a warning. clutch.rex preserves the approved bytes exactly
 
 If your plugin needs a build, document the command and its prerequisites.
 Users add `build` to their own specs. A plugin's `clutch.lua` cannot set it.
+List the scripts and other inputs that command uses. [Preview Update](operations.md#previewing-one-update)
+shows changes to common build files, but it can't infer every input.
 
 | Form | Example | How it runs |
 | --- | --- | --- |

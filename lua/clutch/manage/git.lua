@@ -96,7 +96,7 @@ function M.is_full_sha(sha)
 end
 
 ---@param args string[]
----@param opts? {cwd?: string, timeout?: number, env?: table}
+---@param opts? {cwd?: string, timeout?: number, env?: table, max_stdout?: integer} max_stdout limits raw stdout and drops stderr
 ---@return table? result
 ---@return string? err
 function M.exec(args, opts)
@@ -113,6 +113,27 @@ function M.exec(args, opts)
     cwd = opts.cwd,
     timeout = opts.timeout or Config.options.git.timeout or 120,
     env = env,
+    max_stdout = opts.max_stdout,
+  })
+end
+
+--- Read exactly the local objects named by a lock or preview. A partial clone may
+--- lack a blob. Don't ask a remote (possibly the old origin) or substitute another blob.
+---@param dir string
+---@param args string[]
+---@param literal? boolean
+---@param max_stdout? integer
+function M.read_objects(dir, args, literal, max_stdout)
+  return M.exec(args, {
+    cwd = dir,
+    timeout = 5,
+    max_stdout = max_stdout,
+    env = {
+      GIT_NO_LAZY_FETCH = "1",
+      GIT_ALLOW_PROTOCOL = "",
+      GIT_NO_REPLACE_OBJECTS = "1",
+      GIT_LITERAL_PATHSPECS = literal and "1" or nil,
+    },
   })
 end
 

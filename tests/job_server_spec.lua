@@ -246,6 +246,29 @@ T.test("each background action passes its context to Job.start", function()
   end)
 end)
 
+T.test("clutch_check opts into a preview only with the boolean flag and keeps build arguments private", function()
+  with_actions("preview", {}, function(actions, calls)
+    local ctx = { origin = "api", server = "windows" }
+    local action = actions.clutch_check
+    assert_eq(action.args.preview, "boolean?")
+    assert_eq(action.args.show_build, nil)
+    action.run(ctx, { plugin = "one", preview = true, show_build = true })
+    assert_eq(#calls, 1)
+    assert_eq(calls[1].cmd, "check")
+    assert_eq(calls[1].args.plugin, "one")
+    assert_eq(calls[1].args.preview, true)
+    assert_eq(calls[1].args.show_build, nil)
+    assert_eq(calls[1].opts.ctx, ctx)
+    local ok = pcall(actions.clutch_update.run, ctx, { plugin = "one", preview = true })
+    assert_true(not ok)
+    assert_eq(#calls, 1, "a misplaced preview must not start an update")
+    for _, flag in ipairs({ false, "true" }) do
+      action.run(ctx, { plugin = "one", preview = flag })
+      assert_eq(calls[#calls].args.preview, nil)
+    end
+  end)
+end)
+
 T.test("the pickers pass the context of the action that opened them", function()
   local ctx = { origin = "palette", server = "windows" }
   -- Plugins: Manage… > Sync.
