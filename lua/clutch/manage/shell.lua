@@ -1,5 +1,6 @@
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
+local Native = require("clutch.core.native")
 local Oplock = require("clutch.manage.oplock")
 local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
@@ -92,11 +93,29 @@ function M.loader_path(shell_name)
   return Util.join(M.loader_dir(), "init." .. extension(shell_name))
 end
 
---- SHA-256 of the file at `path`, in hex, with whichever tool the system has (`shasum`,
---- `sha256sum`; on Windows `certutil`).
+--- SHA-256 of `content`, in hex, from the native helper; nil without one or when it fails
+--- (hashing the same bytes with a tool instead changes nothing).
+---@param content string
+---@return string?
+local function native_sha256(content)
+  local answer = Native.call("hash.sha256", content)
+  local hash = answer and answer[1]
+  return hash and #hash == 64 and hash:match("^%x+$") and hash:lower() or nil
+end
+
+--- SHA-256 of the file at `path`, in hex, from the native helper or whichever tool the system
+--- has (`shasum`, `sha256sum`; on Windows `certutil`).
 ---@param path string
 ---@return string?
 function M.sha256(path)
+  if Native.has("hash.sha256") then
+    -- One too long to send, or that can't be read in one piece, is left to the tool.
+    local content = Fs.read_at_most(path, Native.MAX_REQUEST)
+    local hash = content and native_sha256(content)
+    if hash then
+      return hash
+    end
+  end
   if Platform.windows then
     return Win.sha256(path)
   end
@@ -495,9 +514,21 @@ local function save_reviewed(plugin_name, hooks)
   return ok, unrecorded[plugin_name]
 end
 
+--- Remove the private directories in `dir` that a review that died left behind: a name carries
+--- the time it was made, so one that another review is using right now stays.
+---@param dir string
+local function sweep_scratch(dir)
+  local now = os.time()
+  for _, entry in ipairs(Fs.list_dir(dir)) do
+    local at = entry.type == "directory" and tonumber(entry.name:match("^%.tmp%-(%d+)%-%d+$"))
+    if at and now - at > 3600 then
+      Fs.rm_rf(entry.path)
+    end
+  end
+end
+
 --- A private directory for the copies a review hashes, made with `mkdir` (which fails if
---- anything is there). Directories a review that died left behind are removed first: a name
---- carries the time it was made.
+--- anything is there), after the old ones are swept.
 ---@return string? dir
 ---@return string? err
 local function reserve_scratch()
@@ -506,16 +537,10 @@ local function reserve_scratch()
   if not made then
     return nil, tostring(merr)
   end
-  local now = os.time()
-  for _, entry in ipairs(Fs.list_dir(dir)) do
-    local at = entry.type == "directory" and tonumber(entry.name:match("^%.tmp%-(%d+)%-%d+$"))
-    if at and now - at > 3600 then
-      Fs.rm_rf(entry.path)
-    end
-  end
+  sweep_scratch(dir)
   local err
   for _ = 1, 5 do
-    local candidate = Util.join(dir, (".tmp-%d-%d"):format(now, math.random(100000, 999999)))
+    local candidate = Util.join(dir, (".tmp-%d-%d"):format(os.time(), math.random(100000, 999999)))
     local ok
     ok, err = Fs.mkdir(candidate)
     if ok then
@@ -525,13 +550,22 @@ local function reserve_scratch()
   return nil, ("could not reserve a directory in %s: %s"):format(dir, tostring(err))
 end
 
---- The SHA-256 of `content` itself: of a private copy (`copy`) that holds exactly these bytes.
---- Hashing the file they were read from would give the digest of whatever is there by then.
+--- The SHA-256 of `content` itself: the native helper's, or that of a private copy that holds
+--- exactly these bytes. Hashing the file they were read from would give the digest of whatever
+--- is there by then.
 ---@param content string
----@param copy string
+---@param place fun(): string?, string? the path for the copy, or why there is none
 ---@return string? digest
 ---@return string? err
-local function digest_of(content, copy)
+local function digest_of(content, place)
+  local hash = native_sha256(content)
+  if hash then
+    return hash, nil
+  end
+  local copy, why = place()
+  if not copy then
+    return nil, why
+  end
   local f, oerr = io.open(copy, "wb")
   if not f then
     return nil, tostring(oerr)
@@ -564,12 +598,15 @@ local function approval_digest(sh, path)
   if reason then
     return nil, reason
   end
-  local dir, why = reserve_scratch()
-  if not dir then
-    return nil, why
+  local dir
+  local digest, derr = digest_of(text, function()
+    local why
+    dir, why = reserve_scratch()
+    return dir and Util.join(dir, "hook"), why
+  end)
+  if dir then
+    Fs.rm_rf(dir)
   end
-  local digest, derr = digest_of(text, Util.join(dir, "hook"))
-  Fs.rm_rf(dir)
   return digest, derr
 end
 
@@ -609,13 +646,13 @@ function M.review(plugin_name)
       if not text then
         hook.unreadable = tostring(err or "could not read it")
       else
-        if not scratch and not scratch_err then
-          scratch, scratch_err = reserve_scratch()
-        end
-        local derr = scratch_err
-        if scratch then
-          hook.sha256, derr = digest_of(text, Util.join(scratch, tostring(#review.hooks + 1)))
-        end
+        local derr
+        hook.sha256, derr = digest_of(text, function()
+          if not scratch and not scratch_err then
+            scratch, scratch_err = reserve_scratch()
+          end
+          return scratch and Util.join(scratch, tostring(#review.hooks + 1)), scratch_err
+        end)
         if not hook.sha256 then
           hook.error = ("could not compute the SHA-256 of this text (%s), so an approval can't be held to it"):format(
             tostring(derr)
@@ -666,6 +703,9 @@ function M.review(plugin_name)
   end
   if scratch then
     Fs.rm_rf(scratch)
+  elseif #review.hooks > 0 then
+    -- The native helper hashes without a copy, but what an earlier review left still goes.
+    sweep_scratch(M.reviewed_dir())
   end
   -- Also when there are no hooks: a hook that turns up later is then new since this review.
   local ok, err = save_reviewed(plugin_name, shown)

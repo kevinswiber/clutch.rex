@@ -4,6 +4,7 @@ local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
 local Lock = require("clutch.manage.lock")
 local Me = require("clutch.manage.me")
+local Native = require("clutch.core.native")
 local Oplock = require("clutch.manage.oplock")
 local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
@@ -364,14 +365,22 @@ end
 
 --- Move a finished staging checkout to the plugin's directory. Never replaces or deletes anything
 --- already at `to` (see `Fs.rename_noreplace`); on failure the staging checkout is removed.
+---
+--- With `unknown` it isn't known whether the checkout moved, so both paths are left as they are,
+--- and the operation ends without recording what is at `to` (`unsettled`). The next one finds it
+--- installed, or sweeps the staging directory and installs it again.
 ---@param from string
 ---@param to string
 ---@return boolean ok
 ---@return string? err
+---@return boolean? unknown
 local function promote(from, to, name)
   Oplock.ensure()
   attempt(name or Util.basename(to), to, "move into place")
-  local ok, err = Fs.rename_noreplace(from, to, Oplock.ensure)
+  local ok, err, unknown = Fs.rename_noreplace(from, to, Oplock.ensure)
+  if unknown then
+    return false, tostring(err) .. ". Run Plugins: Sync to finish the install", true
+  end
   if not ok then
     Fs.rm_rf(from)
     return false, err
@@ -382,6 +391,20 @@ local function promote(from, to, name)
   Oplock.ensure()
   os.remove(to .. ".cloning")
   return true, nil
+end
+
+--- Whether an install left a plugin whose checkout may have moved or not (see `promote`). What is
+--- at the plugin's directory may not be what was checked out and verified, so nothing that
+--- follows may act on it or record it.
+---@param summary table
+---@return boolean
+local function unsettled(summary)
+  for _, item in ipairs(summary.failed) do
+    if item.unknown then
+      return true
+    end
+  end
+  return false
 end
 
 --- Install missing remote plugins (in parallel), checkout locked/configured refs, run build hooks, update lockfile.
@@ -513,9 +536,10 @@ local function install_unlocked(opts)
         ok_ref, ref_err = Builds.pending(plugin, Git.rev_parse(staged.dir, "HEAD"))
         pending = ok_ref
       end
+      local unknown
       if ok_ref then
-        ok_ref, ref_err = promote(staged.dir, plugin.dir, plugin.name)
-        if not ok_ref and pending then
+        ok_ref, ref_err, unknown = promote(staged.dir, plugin.dir, plugin.name)
+        if not ok_ref and pending and not unknown then
           Builds.forget({ plugin.name })
         end
       else
@@ -526,6 +550,7 @@ local function install_unlocked(opts)
         summary.failed[#summary.failed + 1] = {
           name = plugin.name,
           error = ref_err or "Checkout failed",
+          unknown = unknown,
         }
       else
         local info = Git.info(plugin.dir) or {}
@@ -554,6 +579,9 @@ local function install_unlocked(opts)
   end
 
   Spec.update_state()
+  if unsettled(summary) then
+    return summary
+  end
   if opts.lockfile ~= false then
     summary.lock_error = update_lockfile()
   end
@@ -1343,6 +1371,9 @@ local function restore_unlocked(opts)
     end
   end
 
+  if unsettled(inst) then
+    return summary
+  end
   Spec.refresh_shell()
   local shell_st = Shell.sync_loaders()
   summary.shell_pending = shell_st.pending
@@ -1454,6 +1485,22 @@ function M.check(opts)
   return summary
 end
 
+local INSTALL_FIELDS = { "installed", "skipped", "failed", "built" }
+local UPDATE_FIELDS = { "updated", "up_to_date", "pinned", "skipped", "failed", "built" }
+local CLEAN_FIELDS = { "removed", "failed" }
+local BUILD_FIELDS = { "built", "up_to_date", "skipped", "failed" }
+
+--- The summary of an operation that did nothing.
+---@param fields string[]
+---@return table
+local function empty(fields)
+  local summary = {}
+  for _, f in ipairs(fields) do
+    summary[f] = {}
+  end
+  return summary
+end
+
 --- Run `install`, `clean`, and `update` in sequence (mirrors `:Lazy sync`), then build the
 --- plugins that still need a build (a failed or changed build the other steps didn't retry).
 ---@param opts? {plugins?: string[]|string, force?: boolean}
@@ -1462,6 +1509,14 @@ local function sync_unlocked(opts)
   opts = opts or {}
   Builds.begin()
   local inst = M.install({ plugins = opts.plugins, lockfile = false })
+  if unsettled(inst) then
+    return {
+      install = inst,
+      clean = empty(CLEAN_FIELDS),
+      update = empty(UPDATE_FIELDS),
+      build = empty(BUILD_FIELDS),
+    }
+  end
   local cln = M.clean({ lockfile = false })
   -- A Sync of everything names no plugin, so a rejected lockfile entry stops that plugin. A Sync
   -- that names plugins names them for the update step too, like an update that names them.
@@ -1535,20 +1590,11 @@ end
 --- Summaries returned when another process holds the operation lock.
 local function busy(fields)
   return function(err)
-    local summary = { busy = err, failed = { { name = "clutch.rex", error = err } } }
-    for _, f in ipairs(fields) do
-      if summary[f] == nil then
-        summary[f] = {}
-      end
-    end
+    local summary = empty(fields)
+    summary.busy, summary.failed = err, { { name = "clutch.rex", error = err } }
     return summary
   end
 end
-
-local INSTALL_FIELDS = { "installed", "skipped", "failed", "built" }
-local UPDATE_FIELDS = { "updated", "up_to_date", "pinned", "skipped", "failed", "built" }
-local CLEAN_FIELDS = { "removed", "failed" }
-local BUILD_FIELDS = { "built", "up_to_date", "skipped", "failed" }
 
 ---@param fn function
 ---@param fields string[]|fun(err: string): table
@@ -1903,6 +1949,13 @@ function M.health()
     record("warn", "rex CLI", "rex CLI not found (in-app config reload unavailable)")
   end
 
+  local native = Native.status()
+  if native and native.problem then
+    record("warn", "native helper", "not in use, Lua does its work: " .. native.problem)
+  elseif native then
+    record("ok", "native helper", ("%s (%s)"):format(native.path, native.version or "?"))
+  end
+
   if Fs.is_dir(Config.options.root) then
     record("ok", "plugin root", Config.options.root)
   else
@@ -2102,7 +2155,24 @@ function M.reload_config(opts)
 
   local delay = opts.delay or 0.15
   local handle, err
-  if Platform.windows then
+  local later = Platform.windows
+    and Native.command(
+      "run",
+      "--delay-ms",
+      ("%d"):format(math.ceil(delay * 1000)),
+      "--",
+      cli,
+      "--autostart=false",
+      "config",
+      "reload"
+    )
+  if later then
+    -- `run` writes to the files these name: a background run's own, when one asked for this.
+    local values = { CLUTCH_JOB_LOG = false, CLUTCH_JOB_PID = false, CLUTCH_JOB_EXIT = false }
+    ---@cast values table<string, string|false>
+    values.REX_SERVER = opts.server
+    handle, err = Process.start(later, { detach = true, stdout = false, stderr = false, env = values })
+  elseif Platform.windows then
     -- Whole seconds there: `ping` is the clock (`Win.later`).
     local argv, values = Win.later({ cli, "--autostart=false", "config", "reload" }, math.max(1, math.ceil(delay)))
     if argv then

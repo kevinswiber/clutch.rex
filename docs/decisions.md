@@ -838,7 +838,7 @@ files and replaced the index anyway, the real checkout then failed, and the hold
 removed. A failure at the index rename left the target's new files untracked, and the next
 forced run refused to overwrite them, so "the next forced run finishes the job" was false. The
 recovery ref also lost what was staged when it differed from the working tree. Now:
-- The real `.git/index.lock` is created first, exclusively, as git does (a hard link with `ln`,
+- The real `.git/index.lock` is created first, exclusively, as git does (a hard link with `link`,
   which refuses an existing name; plain Lua can't open a file exclusively), and held until the
   new index is renamed into place through it. A running git command, or a lock one left
   behind, fails the plugin before anything changes, and the index can't change under us.
@@ -1049,7 +1049,7 @@ untracked), and a merge in progress.
      again); shell approvals, snapshots, and loaders (read by shells and the Shell Hooks
      picker).
 
-5. **The index lock is ours alone.** `.git/index.lock` is created exclusively (`ln` of a file
+5. **The index lock is ours alone.** `.git/index.lock` is created exclusively (`link` to a file
    holding a per-run token) before the index is copied, and holds that token until cleanup
    removes it. The new index is not published through the lock as git does (renaming the
    lock onto `index`): it is renamed straight from the private directory onto `index`, only
@@ -1222,7 +1222,7 @@ with `core.ignorecase` both on and off. The oldest git the forced discard is tes
 2.34.1 (Ubuntu 22.04, the `force*` suites under LuaJIT); the whole suite runs on 2.43.0
 (Ubuntu 24.04) and on Apple's 2.54.
 
-**Trade-offs:** A forced discard runs about a dozen git commands (plus `ln` and a `find` to
+**Trade-offs:** A forced discard runs about a dozen git commands (plus `link` and a `find` to
 sweep) per plugin with local changes; a failed checkout runs three more to see whether
 anything changed, and a recovery up to four more. Submodule working trees aren't checked;
 `submodule update` protects their untracked files but not their ignored ones. A plugin whose
@@ -2417,6 +2417,10 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   that failed, was cut short, or couldn't be started is an error (`Win.list` and `Win.stat`
   return nil and why), never an empty directory: removal fails on it instead of reporting that
   nothing was there.
+- A name that ends in a dot or a space is left out of listings, and `Fs.rm_rf` and `Fs.rmdir`
+  refuse a path with one. Windows drops those characters: `rmdir /s /q` of `x.`, when both were
+  there, emptied and removed `x` beside it and left `x.` (measured, 2026-12-15), so Clean
+  removed a configured plugin's checkout for such a stray.
 - `Fs.rename_noreplace` is `ren` (source and destination are always in one directory).
   `Fs.mkdir` is the exclusive `mkdir`. `os.rename` is tried again for up to half a second
   (`Fs.rename`). Each further try of either first runs the caller's lock check
@@ -3251,7 +3255,99 @@ user under LuaJIT and Lua 5.4. Rex remains untested on Alpine.
 **Trade-offs.** On a system with no `test` in either place, every check probes
 both places again before answering no. A system that keeps its tools somewhere
 else (NixOS, say) is no better off than before. A compiled helper or a `rex.fs`
-abstraction would remove the process per check altogether, which this does not.
+abstraction would remove the process per check altogether, which this does not
+(decision 41 adds an optional one).
 
 **Revisit if** Rex gains a filesystem API, or a supported system keeps `test` or
 `mkdir` outside `/bin` and `/usr/bin`.
+
+## 41. An optional native helper answers over a pipe
+
+**Status:** Active (2026-12-15)
+
+**Goal:** Do with one system call what now takes one or more programs, on every
+system, without making pure Lua any less complete. Rex has no filesystem API for
+Lua ([requested](https://discord.com/channels/1546797889009881158/1582282990434652160)).
+
+**What we measured** (Rex 1.0.2-snapshot.3313 on an M-series Mac):
+
+| One question | Time |
+| --- | --- |
+| `/bin/test` through `rex.exec` | 1.5 ms |
+| A compiled program started for it (Rust, Go) | 3.0 ms, 3.9 ms |
+| The same program kept running and asked over its stdin | 0.05 ms |
+
+So a program per question would have been slower than what it replaces. The time
+goes into starting it, and the language hardly matters.
+
+**Decision.** The helper is one program that stays up for the length of a config
+load, action or background run and answers requests over a pipe
+([protocol](native-helper.md)). `Native.call` is the only way to it, and the Lua
+way follows every use.
+
+- **An option, not a plugin's `setup`.** The job launcher (decision 36) is
+  registered by an eager plugin. Too late here: the scan of the plugin root,
+  which starts most of a config load's processes, comes before any plugin loads,
+  and a background run stops before it loads one, though it does most of the
+  cloning, moving and removing. `native` is read in `Config.setup`, before both.
+- **The extension point is a program and a protocol**, so a helper can be written
+  in anything. `hello` names what it can do, and Lua does the rest. Operations
+  and error codes follow the `rex.fs` proposal, so Rex's own API could take the
+  helper's place behind `Native.call`.
+- **One helper per coroutine.** Rex runs actions interleaved in one Lua state and
+  stops a command when the action that started it returns. A shared helper would
+  mix up answers, or die under an action still waiting on it.
+- **Nil or false.** Without a helper, or when it says `unsupported` (which
+  promises nothing changed), the answer is nil and Lua does the work. A failure
+  is false. For a change that is final; a question may still be asked in Lua.
+- **What a helper did before it died is unknown.** It may have made the directory
+  or not, so nobody may count on having made it. Looking afterwards doesn't
+  settle it, because something else may have the name by then. An install whose
+  move got no answer leaves both paths, the pending build record, the lockfile and
+  the shell loaders as they are, and a Sync stops there. The next one finishes it
+  or starts over.
+- **A helper that fails once is dropped** until the next config load, with one
+  warning and a row in Health.
+- **The lock is the same lock.** A run with a helper and a run without one must
+  exclude each other, so it takes `flock(2)`, or on Windows the same exclusive
+  open as `cmd` (decisions 25, 28). If it doesn't start, the system's tools are
+  tried: the kernel still allows one holder. Its errors are final, since the
+  others would open what it refused (a link, say).
+- **Windows gains most.** The helper is a GUI program, so nothing it does opens
+  a console. It starts background runs in place of `cmd` and records their PID,
+  which saves the PowerShell probes (decision 33). It also covers automatic
+  installs, which start before a launcher can be registered.
+
+**What it saves** (milliseconds each through the library, without and with the
+Go helper; macOS and Windows 11 on the same Mac, Windows and Ubuntu 26.04 in
+virtual machines):
+
+| | macOS | Linux | Windows |
+| --- | --- | --- | --- |
+| `Fs.is_dir` | 2.0 → 0.02 | 1.2 → 0.2 | no process either way |
+| `Fs.mkdir` | 1.3 → 0.05 | 0.4 → 0.08 | 10 → 0.2 |
+| `Fs.list_dir` | 7.4 → 0.2 | 3.7 → 0.5 | 13 → 0.7 |
+| `Fs.rename_noreplace` | 3.7 → 0.1 | 1.3 → 0.07 | 10 → 0.3 |
+| `Fs.rm_rf`, a small tree | 2.4 → 0.3 | 0.3 → 0.1 | 25 → 0.3 |
+| `Shell.sha256` | 10 → 0.05 | 7.6 → 0.1 | 18 → 0.1 |
+| `Job.alive` | 9.1 → 0.02 | 0.3 → 0.04 | 142 → 0.1 |
+| Take and release the lock | 15 → 13 | 13 → 11 | 23 → 16 |
+
+A config load with 10 plugins went from 60 to 22 ms on macOS (37 processes to
+one). On Windows it only went from 55 to 46 ms: that load already took a single
+`cmd` (decision 28), and the helper has to start too. The lock stays slow because
+it is a process of its own, which is what makes the kernel release it.
+
+**Considered.** A one-shot program per question or per batch: slower, or a
+rewrite of every caller around batches. A Lua table of functions as the extension
+point: more flexible, but each plugin would bring its own client and its own
+mistakes about coroutines. Finding the helper by itself when it is installed:
+a program nobody asked for would start running.
+
+**Trade-offs.** Each of these operations now has another way to go wrong, and
+`tests/native_helper_spec.lua` has to keep them the same. The helper runs with the
+user's rights and `strict_lockfile` doesn't cover it. Under a standalone Lua there
+is none, because only Rex can write to a running command.
+
+**Revisit if** Rex gains a filesystem API or lets a command outlive an action
+while staying connected, or if keeping both ways costs more than it saves.

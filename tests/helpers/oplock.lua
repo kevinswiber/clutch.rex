@@ -8,15 +8,17 @@ local Util = require("clutch.core.util")
 local M = {}
 local windows = require("clutch.core.platform").windows
 
--- cmd records pid 0. Keep the actual hold by identity so we can close its
--- stdin without notifying the lock module or targeting an unrelated process.
+-- cmd records pid 0. Keep the actual hold by identity (the native helper's too, which gets it
+-- as an argument) so we can close its stdin without notifying the lock module or targeting an
+-- unrelated process.
 local holders = setmetatable({}, { __mode = "v" })
 if windows then
   local hold = Process.hold
   Process.hold = function(argv, timeout, opts)
     local line, h, err = hold(argv, timeout, opts)
-    if h and line == "ok 0" and opts and opts.env and opts.env.CLUTCH_ID then
-      holders[opts.env.CLUTCH_ID] = h
+    local id = opts and opts.env and opts.env.CLUTCH_ID or argv[2] == "lock" and argv[4]
+    if h and line and line:match("^ok %d+$") and id then
+      holders[id] = h
     end
     return line, h, err
   end
@@ -47,7 +49,6 @@ function M.kill_holder(lock)
   local probe = other_process()
   assert(probe.path() == lock, "not the operation lock: " .. tostring(lock))
   if windows then
-    assert(pid == "0")
     local h = assert(holders[id], "missing test holder for " .. id)
     h.close()
     assert(not probe.held(), "holder did not release the Windows lock")

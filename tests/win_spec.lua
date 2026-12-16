@@ -24,6 +24,8 @@ local Spec = require("clutch.core.spec")
 local Util = require("clutch.core.util")
 local Win = require("clutch.core.win")
 local T = require("helpers.build").new("win")
+-- What is tested here are the `cmd` lines, which the native helper replaces.
+require("helpers.native").off()
 
 io.stderr:write("Running clutch.rex Windows runtime tests in " .. _VERSION .. "...\n")
 
@@ -374,6 +376,55 @@ T.test("rm_rf refuses a drive, a share, and the home directory in any letter cas
       end
     end)
   end)
+end)
+
+T.test("nothing is removed by a name Windows reads as another", function()
+  on(true, { USERPROFILE = "C:\\Users\\Me" }, function()
+    with_commands(function()
+      error("nothing may run")
+    end, function()
+      for _, path in ipairs({ "C:/p/demo.rex.", "C:/p/demo.rex ", "C:/p/demo.rex...", "C:/p/demo. /x", "C:/p/..." }) do
+        for _, remove in ipairs({ Fs.rm_rf, Fs.rmdir }) do
+          local ok, err = remove(path)
+          T.assert_eq(ok, false, path)
+          T.assert_true(err and err:find("reads a name that ends in a dot or a space as another", 1, true), path)
+        end
+      end
+    end)
+  end)
+  on(false, { HOME = "/home/me" }, function()
+    local ran = 0
+    with_commands(function()
+      ran = ran + 1
+      return ok_result("")
+    end, function()
+      T.assert_true(Fs.rm_rf("/p/demo.rex."), "a name like any other elsewhere")
+    end)
+    T.assert_eq(ran, 1)
+  end)
+end)
+
+T.test("a listing leaves out a name Windows reads as another", function()
+  local kind = Platform.kind
+  Platform.kind = function(path)
+    return path == "C:/root" and "directory" or nil
+  end
+  local ok, err = pcall(on, true, {}, function()
+    local listing = "*l\r\n*d\r\ndemo.rex\r\ndemo.rex.\r\ndemo.rex \r\n*f\r\na.lua\r\na.lua.\r\na.lua \r\n*e ok\r\n"
+    with_commands(function()
+      return ok_result(utf16(listing))
+    end, function()
+      T.assert_eq(#assert(Win.list("C:/root")), 6, "`dir` shows them all")
+      local listed = {}
+      for _, entry in ipairs(Fs.list_dir("C:/root")) do
+        listed[#listed + 1] = entry.path
+      end
+      T.assert_eq(table.concat(listed, " | "), "C:/root/a.lua | C:/root/demo.rex")
+      T.assert_eq(table.concat(Fs.list_files("C:/root"), " | "), "C:/root/a.lua")
+    end)
+  end)
+  Platform.kind = kind
+  T.assert_true(ok, err)
 end)
 
 T.test("rm_rf refuses the home directory and a root reached through . and ..", function()

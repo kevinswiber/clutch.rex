@@ -287,6 +287,29 @@ T.test("pruning never removes a run that is still going, however many newer runs
   assert_true(not Fs.is_dir(Job.run_dir(finished[1])), "the oldest finished run is removed")
 end)
 
+T.test("a start from the config load leaves old runs for a later one", function()
+  setup("prune_at_load")
+  for i = 1, Job.KEEP_RUNS + 2 do
+    fake_run(500 - i, "finished")
+  end
+  local function runs()
+    return #Fs.list_dir(Job.runs_dir())
+  end
+  with_start(
+    function()
+      return {}
+    end,
+    "/nowhere/rex",
+    function()
+      assert_true(Job.start("install", nil, { at_load = true }).started)
+      assert_eq(runs(), Job.KEEP_RUNS + 3)
+      -- On Windows the run itself does it, whoever started it.
+      assert_true(Job.start("install").started)
+      assert_eq(runs(), windows and Job.KEEP_RUNS + 4 or Job.KEEP_RUNS + 2)
+    end
+  )
+end)
+
 T.test("abandoned reservations and runs are pruned separately (review 4)", function()
   setup("prune_abandoned")
   local fresh_reservation = fake_run(5, nil)
@@ -411,7 +434,8 @@ local function with_fake_ps(name, body, fn)
   -- Without procfs (as on macOS), so `ps` is what decides, on Linux too.
   local proc = Job.PROC
   Job.PROC = Util.join(T.tmp, "no-proc")
-  local ok, err = pcall(fn)
+  -- The native helper asks the system itself, not `ps`.
+  local ok, err = pcall(require("helpers.native").without, fn)
   Job.PROC = proc
   unpatch()
   if not ok then
@@ -527,7 +551,10 @@ else
     setup("launcher_exit")
     local res
     with_start(run_launcher, assert(require("helpers.host").tool("true")), function()
-      res = Job.start("sync")
+      -- The native helper starts the run itself and does know its pid.
+      res = require("helpers.native").without(function()
+        return Job.start("sync")
+      end)
     end)
     assert_true(res.started, Util.inspect(res))
     assert_eq(Fs.read_file(Job.pid_path(res.id)), nil)

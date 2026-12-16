@@ -19,6 +19,7 @@ local Process = require("clutch.core.process")
 local Shell = require("clutch.manage.shell")
 local Util = require("clutch.core.util")
 local Win = require("clutch.core.win")
+local clutch = require("clutch")
 
 io.stderr:write("Running clutch.rex Windows file tests in " .. _VERSION .. "...\n")
 
@@ -292,6 +293,43 @@ T.test("removing a tree leaves what its links point to", function()
   end
 end)
 
+T.test("a stray whose name ends in a dot never costs the plugin beside it anything", function()
+  local root = Util.join(base, "dots")
+  local plugin = Util.join(root, "demo.rex")
+  Fs.mkdir_p(plugin)
+  write(Util.join(plugin, "kept.txt"), "kept")
+  -- Only a path Windows takes as it is (`\\?\`) makes such a name.
+  local dotted = { values = { D = '"\\\\?\\' .. Platform.native(root) .. '\\demo.rex."' } }
+  local argv, env = command("mkdir !D!", nil, dotted)
+  local made = Process.exec(argv, { env = env, timeout = 10 })
+  T.assert_true(made and made.ok, made and made.stderr)
+  T.assert_eq(#assert(Win.list(root)), 2, "both are there")
+
+  clutch.setup({ { "owner/demo.rex" } }, {
+    root = root,
+    config_dir = Util.join(base, "dots config"),
+    lockfile = Util.join(base, "dots config", "clutch-lock.json"),
+    state_dir = Util.join(base, "dots state"),
+    git = { filter = false },
+    actions = { enabled = false },
+    install = { missing = false },
+  })
+  local cleaned = clutch.clean()
+  T.assert_eq(read(Util.join(plugin, "kept.txt")), "kept", "Clean leaves the configured plugin whole")
+  T.assert_eq(#cleaned.removed, 0)
+  T.assert_eq(#cleaned.failed, 0)
+
+  for _, remove in ipairs({ Fs.rm_rf, Fs.rmdir }) do
+    local ok, err = remove(Util.join(root, "demo.rex."))
+    T.assert_eq(ok, false)
+    T.assert_true(err and err:find("as another one", 1, true), tostring(err))
+  end
+  T.assert_eq(read(Util.join(plugin, "kept.txt")), "kept")
+  -- Removing it by its exact name, as whoever made it would.
+  argv, env = command("rmdir !D!", nil, dotted)
+  Process.exec(argv, { env = env, timeout = 10 })
+end)
+
 T.test("what takes a file's place after the look loses nothing inside it", function()
   local outside = Util.join(base, "swap outside")
   Fs.mkdir_p(outside)
@@ -308,7 +346,10 @@ T.test("what takes a file's place after the look loses nothing inside it", funct
       end
       return stat(p)
     end
-    local ok, err = Fs.rm_rf(path)
+    -- The native helper looks for itself, at what it has open.
+    local ok, err = require("helpers.native").without(function()
+      return Fs.rm_rf(path)
+    end)
     Win.stat = stat
     return ok, err
   end
@@ -479,7 +520,7 @@ end)
 T.test("the operation lock is held by one process at a time and freed when its holder ends", function()
   local root = Util.join(base, "lock root")
   Config.setup({ root = root })
-  Oplock.set_helpers(nil)
+  Oplock.set_helpers({}) -- no native one: `cmd` is always there
   T.assert_eq(assert(Oplock.helper()).name, "cmd")
   T.assert_eq((Oplock.held()), false, "no lock file yet")
 

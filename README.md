@@ -285,6 +285,7 @@ require("clutch").setup({ { import = "plugins" } }, {
 | `defaults.cond` | none | Default loading condition for plugins that omit `cond` |
 | `defaults.version` | none | Default `version` for every plugin, e.g. `"*"` for the latest release tag |
 | `concurrency` | `8` | Parallel Git and build processes |
+| `native` | `false` | Use an optional [native helper](docs/native-helper.md) for filesystem and process work in place of `find`, `mkdir`, `cmd` and the like. `true` for the one native.rex installs, or the absolute path of another |
 | `git.url_format` | `"https://github.com/%s.git"` | How `"owner/repo"` becomes a URL |
 | `git.filter` | `true` | Use partial clones (`--filter=blob:none`) |
 | `git.timeout` | `120` | Timeout in seconds for each Git or build command |

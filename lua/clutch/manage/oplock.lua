@@ -21,6 +21,11 @@
 -- lets one program at a time do that, and still lets others read the file (`Win.HOLD`). The
 -- rest is the same: the lock lasts exactly as long as the helper, which ends when its input does.
 --
+-- The native helper, when there is one, takes the same lock on each system with no shell around
+-- it (docs/native-helper.md), so a process that has one and a process that hasn't exclude each
+-- other. The helpers above are tried as usual when it doesn't start; an error it reports is
+-- final.
+--
 -- The holder writes a line identifying itself into `.oplock` once it has the lock. `ensure()`
 -- compares that line with ours: if it changed, someone else acquired the lock (our helper was
 -- killed, or the file was replaced behind our back), and `ensure()` raises an error so the
@@ -28,6 +33,7 @@
 -- See docs/decisions.md (4, 14, 22 and 25).
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
+local Native = require("clutch.core.native")
 local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
@@ -149,11 +155,11 @@ end
 --- (`locked`) or a virus scanner has it open for an instant; the helpers elsewhere retry inside.
 M.WINDOWS_TRIES = 3
 
---- The helper this process uses: the first of `M.HELPER_ORDER` that is installed (on Windows,
---- always `cmd.exe`). Found once and cached; `M.set_helpers` (tests) changes the order and
---- clears the cache.
+--- The helper this process uses when there is no native one: the first of `M.HELPER_ORDER` that
+--- is installed (on Windows, always `cmd.exe`). Found once and cached; `M.set_helpers` (tests)
+--- changes the order and clears the cache.
 ---@return {name: string, busy: integer, bin: string}?
-function M.helper()
+local function system_helper()
   if chosen == nil and Platform.windows then
     chosen = { name = "cmd", busy = 75, bin = Win.comspec() }
   end
@@ -170,10 +176,25 @@ function M.helper()
   return chosen or nil
 end
 
+--- Whether the native helper is tried first; `M.set_helpers` with an order turns it off.
+local try_native = true
+
+--- The helper this process uses: the native one, or the system's.
+---@return {name: string, busy: integer, bin: string}?
+function M.helper()
+  -- With `lock.held`, or whether another process holds it couldn't be told.
+  local native = try_native and Native.has("lock.held") and Native.command("lock")
+  if native then
+    return { name = "native", busy = 75, bin = native[1] }
+  end
+  return system_helper()
+end
+
 --- Tests: try only `order` (helper names), or the default order when nil.
 ---@param order? string[]
 function M.set_helpers(order)
   M.HELPER_ORDER = order or { "flock", "lockf", "perl" }
+  try_native = order == nil
   chosen = nil
 end
 
@@ -299,6 +320,13 @@ end
 ---@return boolean
 local function locked()
   local h = M.helper()
+  if h and h.name == "native" then
+    local held = Native.call("lock.held", M.path())
+    if held then
+      return held[1] == "yes"
+    end
+    h = system_helper()
+  end
   if not h or not Fs.fast_file_exists(M.path()) then
     return false
   end
@@ -339,6 +367,44 @@ function M.held()
     return true, held_for(), recorded()
   end
   return false, nil, nil
+end
+
+--- Have `helper` take the lock, recording `id` as its holder.
+---@param helper {name: string, busy: integer, bin: string}
+---@param id string
+---@return string? line what the helper said: `ok <pid>`, `busy`, or an error
+---@return ClutchProcessHolder? holder
+---@return string? err
+local function take(helper, id)
+  local argv, env
+  local tries = 1
+  if helper.name == "native" then
+    argv = { helper.bin, "lock", M.path(), id }
+  elseif helper.name == "cmd" then
+    argv, env = Win.command(Win.HOLD, { A = M.path() }, { values = { ID = id } })
+    if not argv then
+      return nil, nil, tostring(env)
+    end
+    tries = M.WINDOWS_TRIES
+  elseif helper.name == "perl" then
+    argv = { helper.bin, "-e", HOLD_SCRIPT, M.path(), id }
+  else
+    argv =
+      { "/bin/sh", "-c", WRAP_SCRIPT, "sh", M.path(), id, helper.name, helper.bin, tostring(helper.busy), HOLD_CMD }
+  end
+  ---@cast env table<string, string>?
+  local line, h, err
+  for try = 1, tries do
+    line, h, err = Process.hold(argv, 10, env and { env = env } or nil)
+    if line ~= "busy" or try == tries then
+      break
+    end
+    -- That helper has said `busy` and is ending; the next try starts another.
+    if h then
+      h.close()
+    end
+  end
+  return line, h, err
 end
 
 ---@param age? integer
@@ -396,32 +462,23 @@ local function acquire_hold(frame)
     return nil, "clutch.rex needs `flock`, `lockf`, or `perl` for its operation lock, and found none of them"
   end
   Fs.mkdir_p(Config.options.root)
-  local id = new_id()
-  local argv, env
-  local tries = 1
-  if helper.name == "cmd" then
-    argv, env = Win.command(Win.HOLD, { A = M.path() }, { values = { ID = id } })
-    if not argv then
-      return nil, ("Could not take the operation lock %s: %s"):format(M.path(), tostring(env))
-    end
-    tries = M.WINDOWS_TRIES
-  elseif helper.name == "perl" then
-    argv = { helper.bin, "-e", HOLD_SCRIPT, M.path(), id }
-  else
-    argv =
-      { "/bin/sh", "-c", WRAP_SCRIPT, "sh", M.path(), id, helper.name, helper.bin, tostring(helper.busy), HOLD_CMD }
+  if Fs.is_symlink(M.path()) then
+    -- Every helper opens the file for writing and empties it, and would do that to the target.
+    return nil, ("%s is a link, and the operation lock has to be a file of its own. Remove the link"):format(M.path())
   end
-  ---@cast env table<string, string>?
-  local line, h, err
-  for try = 1, tries do
-    line, h, err = Process.hold(argv, 10, env and { env = env } or nil)
-    if line ~= "busy" or try == tries then
-      break
-    end
-    -- That helper has said `busy` and is ending; the next try starts another.
+  local id = new_id()
+  local line, h, err = take(helper, id)
+  local fallback = helper.name == "native" and system_helper() or nil
+  local answered = line and (line == "busy" or line:match("^ok %d+$") or line:match("^error "))
+  if fallback and not answered then
+    -- It didn't start, or said nothing it should. The kernel keeps one holder whichever helper
+    -- asks, so asking again another way is safe. An error is an answer: it looked at the file
+    -- and won't have it (a link, say), and the others would open it all the same.
+    Util.log("warn", "The native helper could not take the operation lock: " .. tostring(err or line))
     if h then
       h.close()
     end
+    line, h, err = take(fallback, id)
   end
   if line and h and line:match("^ok %d+$") then
     local pid = line:match("^ok (%d+)$")
@@ -437,7 +494,8 @@ local function acquire_hold(frame)
   if line == "busy" then
     return nil, busy_message(held_for())
   end
-  return nil, ("Could not take the operation lock %s: %s"):format(M.path(), tostring(err or line))
+  local why = tostring(err or line):gsub("^error ", "")
+  return nil, ("Could not take the operation lock %s: %s"):format(M.path(), why)
 end
 
 --- Acquire the lock, or explain who holds it. A bare `acquire()` isn't tied to a call: until
