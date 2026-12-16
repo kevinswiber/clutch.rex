@@ -437,7 +437,7 @@ test_interrupted("a with_lock call that never returned doesn't poison the next o
   -- Even with the lock free, a resumed retired operation can't re-enter or start a nested one.
   local co2 = coroutine.create(function()
     return Oplock.with_lock(function()
-      coroutine.yield()
+      coroutine.yield("holding")
       return Oplock.with_lock(function()
         return "nested"
       end, function(err)
@@ -447,7 +447,8 @@ test_interrupted("a with_lock call that never returned doesn't poison the next o
       return "busy: " .. err
     end)
   end)
-  assert_true(coroutine.resume(co2))
+  ok, state = coroutine.resume(co2)
+  assert_true(ok and state == "holding", tostring(state))
   kill_holder(lock)
   assert_eq(
     Oplock.with_lock(function()
