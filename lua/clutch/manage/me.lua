@@ -34,6 +34,7 @@ M.MODULES = {
   "clutch.ui",
   "clutch.watch",
   "clutch.core.config",
+  "clutch.core.explicit",
   "clutch.core.fs",
   "clutch.core.handlers",
   "clutch.core.loader",

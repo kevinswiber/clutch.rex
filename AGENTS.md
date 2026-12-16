@@ -18,6 +18,7 @@ Notes for anyone, human or agent, changing clutch.rex itself. To use clutch.rex,
 | --- | --- |
 | `lua/clutch/init.lua` | `setup()`, the public API |
 | `lua/clutch/core/spec.lua` | Parsing, merging, and checking plugin specs; scanning the plugin root |
+| `lua/clutch/core/explicit.lua` | Opt-in dependency matching, pending requests and holds on dependents |
 | `lua/clutch/core/strict.lua` | Shared offline checks for the pinned checkout, metadata and module bytes |
 | `lua/clutch/core/loader.lua` | `package.loaders` hook, startup loading, lazy loading |
 | `lua/clutch/core/handlers.lua` | Registering plugin actions, keys, settings, and modes with Rex |

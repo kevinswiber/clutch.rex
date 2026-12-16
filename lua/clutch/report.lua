@@ -336,6 +336,8 @@ local function plugin_state(p)
       reason = reason .. " (" .. one_line(p.build.error) .. ")"
     end
     return p.held_back and "held back" or "unbuilt", 5, "yellow", held(p, reason)
+  elseif p.dependency_hold then
+    return "held back", 5, "yellow", nil
   elseif p.held_back then
     -- `held_back` is the running config's state; the checkout and the build were just read
     -- from disk and are fine. The plugin is no healthier for that until the config reloads.
@@ -396,6 +398,7 @@ local function status_table(res)
   end)
 
   local items, counts, order = {}, {}, {}
+  local dependency_notes = false
   for _, e in ipairs(plugins) do
     local p = e.p
     if not counts[e.label] then
@@ -413,6 +416,15 @@ local function status_table(res)
     items[#items + 1] = { text = (row(e.label, text):gsub(" +$", "")), label = e.color, indent = indent }
     if e.reason then
       items[#items + 1] = { text = string.rep(" ", 13) .. e.reason, indent = 13 }
+    end
+    -- A checkout or build problem may take precedence in plugin_state.
+    -- Still show every actionable dependency request in this report.
+    if p.dependency_hold then
+      items[#items + 1] = { text = string.rep(" ", 13) .. held(p, one_line(p.dependency_hold)), indent = 13 }
+    end
+    for _, message in ipairs(list(p.dependency_notes)) do
+      dependency_notes = true
+      items[#items + 1] = { text = string.rep(" ", 13) .. one_line(message), indent = 13 }
     end
   end
   if #plugins > 0 and (#disabled > 0 or #unused > 0) then
@@ -454,7 +466,7 @@ local function status_table(res)
     view.headline = view.headline .. " · " .. #unused .. " unused"
   end
   local worst = plugins[1].rank
-  view.mark = (worst <= 2 and "fail") or (worst <= 5 and "warn") or "ok"
+  view.mark = (worst <= 2 and "fail") or ((worst <= 5 or dependency_notes) and "warn") or "ok"
   return view
 end
 
@@ -554,11 +566,19 @@ local function status_plugin(res, name)
       view.mark, view.headline = "warn", blocked and (blocked .. ": needs a build") or "Needs a build"
     end
   end
-  if p.held_back and not p.incomplete and not p.needs_build then
+  if p.dependency_hold then
+    fact("dependencies", one_line(p.dependency_hold), "yellow")
+  elseif p.held_back and not p.incomplete and not p.needs_build then
     fact("held back", held_over(p), "yellow")
     if not view.mark then
       view.mark, view.headline = "warn", blocked .. " until the Rex config reloads"
     end
+  end
+  for _, message in ipairs(list(p.dependency_notes)) do
+    fact("dependencies", one_line(message), "yellow")
+  end
+  if (p.dependency_hold or #list(p.dependency_notes) > 0) and not view.mark then
+    view.mark, view.headline = "warn", "Check plugin dependencies"
   end
   if p.build and p.build.error then
     fact("build", "last run failed: " .. one_line(p.build.error), "red")

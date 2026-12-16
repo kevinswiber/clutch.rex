@@ -239,6 +239,16 @@ need the exact committed bytes, even for a lazy plugin or a custom filename.
 Only plugins declared in the user's spec supply metadata. Document any
 helper that needs metadata of its own so users know to declare it too.
 
+Users can [require explicit dependencies](operations.md#requiring-explicit-dependencies).
+In that mode, a dependency in your metadata requests a loading order. Users
+choose the source and options in their own spec. Document the helper's name,
+why you need it and any options its setup requires. Your own defaults still
+apply under a user-chosen alias. List additional dependencies that users
+will discover when they declare and install a helper. A shared helper
+needs only one user declaration, even if multiple plugins request it.
+In this mode, an unnamed metadata record belongs to its own plugin even
+inside a list. Clutch ignores list entries that target other plugins.
+
 ## Shell hooks
 
 Keep hooks short enough to [review before approval](operations.md#shell-hooks).

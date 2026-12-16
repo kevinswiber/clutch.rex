@@ -81,7 +81,7 @@ the Lua shim. The container has no Rex binary.
 | Config loads and actions | [Runner notes](AGENTS.md#tests) explain which files run as a config load and which use `rex do` against a scratch server. |
 | Script reloads | [script_spec.lua](tests/script_spec.lua) and [script_reload_spec.lua](tests/script_reload_spec.lua) cover the CLI and a failed reload. |
 | Self-updates | [self_update_spec.lua](tests/self_update_spec.lua) and the other `self_update_*` tests use a disposable checkout. |
-| Plugin trust | [trust_spec.lua](tests/trust_spec.lua) covers metadata, shell loaders and locking. The `strict_metadata*`, `strict_load*` and `strict_read*` tests cover metadata, loading and later module reads. `metadata_preservation_spec.lua` covers Clean and pins in management runs. |
+| Plugin trust | [trust_spec.lua](tests/trust_spec.lua) covers metadata, shell loaders and locking. The `strict_metadata*`, `strict_load*` and `strict_read*` tests cover metadata, loading and later module reads. `metadata_preservation_spec.lua` covers Clean and pins in management runs. `explicit_*` covers the opt-in policy and migration. |
 
 ## Formatting, linting, and types
 

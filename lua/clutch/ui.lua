@@ -80,6 +80,8 @@ local function plugin_subtitle(p)
     parts[#parts + 1] = "checkout incomplete" .. held_note(p)
   elseif p.needs_build then
     parts[#parts + 1] = "needs build" .. held_note(p)
+  elseif p.dependency_hold or p.dependency_notes then
+    parts[#parts + 1] = "check dependencies" .. held_note(p)
   elseif p.held_back then
     -- Still held back by the running config, though its checkout and build are fine now.
     parts[#parts + 1] = "held back until the config reloads" .. held_note(p)
@@ -209,6 +211,12 @@ function M.show_plugin_info(name, ctx)
   end
   if #(p.dependencies or {}) > 0 then
     items[#items + 1] = { title = "Dependencies", subtitle = table.concat(p.dependencies, ", "), icon = "package" }
+  end
+  if p.dependency_hold then
+    items[#items + 1] = { title = "Held back", subtitle = p.dependency_hold, icon = "package" }
+  end
+  for _, message in ipairs(p.dependency_notes or {}) do
+    items[#items + 1] = { title = "Dependency", subtitle = message, icon = "package" }
   end
   if p.broken then
     items[#items + 1] = { title = "Broken", subtitle = p.broken, icon = "link" }

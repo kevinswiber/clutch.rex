@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | **Plugins: Manage…** | `rex do clutch --json` | Open the menu, including **Manage a Plugin…** for a single plugin. The CLI returns status |
 | **Plugins: Status** ² | `rex do clutch_status --json` | Show each plugin's state, commit and load time, plus disabled plugins and unused directories |
-| **Plugins: Sync** ¹ | `rex do clutch_sync --json` | Install missing plugins, remove unused directories, update installed plugins, then run pending builds |
+| **Plugins: Sync** ¹ | `rex do clutch_sync --json` | Install missing plugins, remove unused directories when permitted, update installed plugins, then run pending builds |
 | **Plugins: Install** ¹ | `rex do clutch_install --json` | Clone missing plugins and run their builds |
 | **Plugins: Update** ¹ | `rex do clutch_update --json` | Fetch and update non-pinned plugins, then clutch.rex itself |
 | **Plugins: Update clutch.rex** ¹ | `rex do clutch_self_update --json` | Update only clutch.rex (see [Updating clutch.rex](#updating-clutchrex)) |
@@ -210,7 +210,7 @@ rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=report report=she
 | Argument | What it does |
 | --- | --- |
 | `cmd=` | Choose `sync`, `install`, `update`, `self-update`, `clean`, `restore`, `build`, `check`, `status`, `verify`, or `health`. Use `watch` or `report` for the [pane viewers](#the-floating-pane) |
-| `plugin=NAME` | Select one plugin or a comma-separated list for install, update, sync, restore, check, verify, or build. A named build runs even if current. **Clean and the cleanup step of Sync always cover the whole plugin root** |
+| `plugin=NAME` | Select one plugin or a comma-separated list for install, update, sync, restore, check, verify, or build. A named build runs even if current. **Clean covers the whole plugin root**. Sync skips cleanup with [explicit dependencies](#requiring-explicit-dependencies) |
 | `force=true` | With `update`, `restore`, or `sync`, [discard tracked edits](#forced-updates-and-restores). With `build`, rebuild even if the last build succeeded |
 | `dry_run=true` | With `clean`, list what would be removed |
 | `json=true` | Print the result as JSON |
@@ -431,7 +431,7 @@ rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=build
 
 Add `plugin=NAME` to rebuild one plugin, even if it is current. Add
 `force=true` without a name to rebuild all plugins with a build step.
-**Plugins: Sync** finishes pending builds after installing, cleaning and
+**Plugins: Sync** finishes pending builds after installing, cleaning when permitted and
 updating. With `install.missing = true`, config load can start a background
 build once all plugins are installed.
 
@@ -539,6 +539,57 @@ reserved names are rejected. A user spec for `clutch.rex` configures
 
 Shell hook paths may not contain control characters. The loader percent-encodes
 labels in its comments. See [what approval covers](#what-approval-covers).
+
+### Requiring explicit dependencies
+
+By default, plugin metadata can add a helper to the install list. To choose
+every helper yourself, try the experimental `security.explicit_dependencies`
+option. For example, if a plugin asks for `shared-helper.rex`, you can choose
+your own fork and keep it lazy.
+
+```lua
+require("clutch").setup({
+  { "owner/my-plugin.rex" },
+  { "my-fork/shared-helper.rex", lazy = true, opts = {} },
+}, {
+  security = { explicit_dependencies = true },
+})
+```
+
+Your imports and nested dependency specs count. A disabled or unmatched
+optional declaration, a checkout or a lockfile pin alone grants no permission.
+Clutch uses your source, including a local override. A unique matching source
+can identify a renamed helper. If the name and source point to different
+plugins, resolve the conflict in your spec.
+
+Each plugin can supply only its own defaults. Copy the settings you want
+from a parent's dependency entry into your helper spec. A bare declaration
+can load the helper without calling `setup()`. Include `opts = {}` to call
+it with no options. Set `lazy = true` to load the helper when needed. A
+plugin that starts immediately can still load its lazy helpers at startup.
+
+1. Open **Plugins: Status**. Each supplier lists its outstanding requests,
+   including nested ones. For a simple `owner/repo` request you'll see
+   that name. For a URL or a local directory, inspect the supplier's
+   metadata to check the source. **Plugins: Health** also shows which
+   options and source overrides Clutch used.
+2. Declare each helper you trust once, even if several plugins request it.
+   Clutch skips the requester and its dependents, including initialization
+   and triggers, while a request is unresolved. The same declarations
+   govern background installs.
+3. Install missing checkouts and reload. Check Status again. Declaring a
+   helper makes Clutch read its own metadata, which can reveal another
+   dependency. Repeat for any additional helpers.
+
+While discovery is incomplete, Clean keeps unclaimed pins and directories.
+Sync always skips cleanup in this mode, even if `pkg.enabled = false` or
+`pkg.files = {}` disables discovery. Preview **Clean Unused** separately
+after reloading.
+
+You can combine this setting with [strict checks](#lockfile-integrity).
+`pkg.enabled = false` switches off metadata discovery altogether. The policy
+controls what Clutch installs and loads through metadata. You still trust
+plugin code, configured builds and any shell hooks you enable.
 
 ### Git and staged installs
 

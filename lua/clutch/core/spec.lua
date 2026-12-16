@@ -1,4 +1,5 @@
 local Config = require("clutch.core.config")
+local Explicit = require("clutch.core.explicit")
 local Fs = require("clutch.core.fs")
 local Platform = require("clutch.core.platform")
 local Source = require("clutch.core.source")
@@ -441,6 +442,16 @@ local function declared_by_user(plugin)
   return false
 end
 
+--- A reference to Clutch itself, as opposed to a different plugin named by an alias.
+---@param raw table
+---@return boolean
+function Spec.is_self(raw)
+  if raw.name and raw.name ~= M.ME_NAME then
+    return false
+  end
+  return extract_identity({ raw[1], url = raw.url, dir = raw.dir }) == M.ME_NAME
+end
+
 ---@param raw table
 ---@param opts? {is_pkg?: boolean}
 ---@return table? plugin
@@ -450,12 +461,9 @@ function Spec:add_fragment(raw, opts)
   end
 
   local name, url, dir = extract_identity(raw)
-  if (raw.name == nil or raw.name == M.ME_NAME) and name == M.ME_NAME then
-    local derived = extract_identity({ raw[1], url = raw.url, dir = raw.dir })
-    if derived == M.ME_NAME then
-      self:add_me_fragment(raw, url, dir, opts)
-      return nil
-    end
+  if name == M.ME_NAME and Spec.is_self(raw) then
+    self:add_me_fragment(raw, url, dir, opts)
+    return nil
   end
   if not name or name == "" then
     self:error("Invalid plugin spec (missing name, url, or dir): " .. Util.inspect(raw))
@@ -541,7 +549,8 @@ function Spec:add_fragment(raw, opts)
     spec = raw,
     url = url,
     dir = dir,
-    is_dep = self._dep_depth > 0,
+    -- Defaults on a user-declared helper do not promote it to a top-level plugin.
+    is_dep = self._dep_depth > 0 or (is_pkg and self.explicit_plugins ~= nil and plugin._.dep),
     is_pkg = is_pkg,
     -- A plugin's own metadata only adds to a plugin the user declared, but the dependencies
     -- it declares are installed (as documented for plugin authors).
@@ -1015,6 +1024,9 @@ local function sanitize_pkg_spec(raw, pkg_path, spec_loader, depth)
     elseif not PKG_ALLOWED_FIELDS[k] then
       spec_loader:warn("Ignoring disallowed field `" .. tostring(k) .. "` in " .. pkg_path)
     elseif k == "shell" then
+      if spec_loader.explicit_plugins then
+        out.shell = true -- report only the field name for ignored defaults
+      end
       if type(v) == "table" then
         local clean_shell = {}
         for sh, rel in pairs(v) do
@@ -1159,12 +1171,18 @@ function Spec:load_package(plugin, files, probe_only)
     if not probe_only and Strict.enabled() and not plugin._.is_local then
       plugin._.pkg_unavailable = true
     end
-    if guarded then
+    if self.explicit_plugins then
+      Explicit.hold(self, plugin, message)
+    elseif guarded then
       self.incomplete_metadata = self.incomplete_metadata or message
     end
   end
   if guarded and Platform.kind(plugin.dir) ~= "directory" then
-    unavailable(("Install or repair plugin `%s` and reload to read its dependencies."):format(plugin.name))
+    local reason = ("Install or repair plugin `%s` and reload to read its dependencies."):format(plugin.name)
+    if self.explicit_plugins then
+      reason = reason .. " Its metadata may request more dependencies."
+    end
+    unavailable(reason)
     return
   end
   local path, bytes, err, head = read_package(plugin, files, guarded)
@@ -1194,7 +1212,15 @@ function Spec:load_package(plugin, files, probe_only)
   end
   ---@cast path string
   local items = {}
-  if guarded or spec[1] or spec.name or spec.opts or spec.dependencies or spec.main or spec.shell then
+  local list = self.explicit_plugins ~= nil and type(spec[1]) == "table"
+  if list and Util.is_list(spec) then
+    items = spec
+  elseif list then
+    local message = "Invalid list of plugin declarations in " .. path
+    unavailable(message)
+    self:warn(message)
+    return
+  elseif guarded or spec[1] or spec.name or spec.opts or spec.dependencies or spec.main or spec.shell then
     items[1] = spec
   elseif Util.is_list(spec) then
     items = spec
@@ -1208,14 +1234,28 @@ function Spec:load_package(plugin, files, probe_only)
         unavailable(message)
         return
       end
-      if not clean[1] and not clean.name then
-        clean.name = plugin.name
+      if self.explicit_plugins then
+        clean = Explicit.apply(self, plugin, clean, extract_identity, list)
       end
-      local target = self:add_fragment(clean, { is_pkg = true })
-      if target and pkg_shell then
-        target._.pkg_shell = pkg_shell
+      if clean then
+        if not clean[1] and not clean.name then
+          clean.name = plugin.name
+        end
+        local target = self:add_fragment(clean, { is_pkg = true })
+        if target and pkg_shell then
+          target._.pkg_shell = pkg_shell
+        end
+        if self.explicit_plugins then
+          -- The only scalar permitted here is a default main module. opts are
+          -- resolved from fragments. Keep user eligibility and lazy decisions intact.
+          plugin.main = plugin.main or clean.main
+        end
+        self._added_pkg = true
       end
-      self._added_pkg = true
+    elseif self.explicit_plugins then
+      local message = "Invalid declaration in " .. path
+      unavailable(message)
+      self:warn(message)
     end
   end
 end
@@ -1230,7 +1270,16 @@ function M.refresh_shell()
       local fresh = Spec.new()
       fresh.guard_metadata = true
       local supplier = assert(fresh:add_fragment({ name = plugin.name, url = plugin.url }))
-      supplier.dir = plugin.dir
+      -- This scratch pass never calls rebuild(), which normally sets the source.
+      supplier.dir, supplier.url = plugin.dir, plugin.url
+      if Config.spec.explicit_plugins then
+        Explicit.begin(fresh, fold_name)
+        for name, other in pairs(Config.spec.explicit_plugins) do
+          if name ~= supplier.name then
+            fresh.explicit_plugins[name] = other
+          end
+        end
+      end
       fresh:load_package(supplier, Config.options.pkg.files)
       plugin._.pkg_unavailable = supplier._.pkg_unavailable
       -- Sync may install before it writes a new pin. The later sync can retry.
@@ -1248,14 +1297,20 @@ function Spec:load_pkg_specs()
   if #files == 0 then
     return
   end
-  self.guard_metadata = Strict.enabled()
+  local explicit = Config.options.security.explicit_dependencies == true
+  self.guard_metadata = Strict.enabled() or explicit
+  if explicit then
+    Explicit.begin(self, fold_name)
+  end
   for _, plugin in ipairs(Util.tbl_values(self.plugins)) do
-    if plugin.dir and not plugin.virtual and not self._pkg_loaded[plugin.dir] then
+    if plugin.dir and not plugin.virtual and (explicit or not self._pkg_loaded[plugin.dir]) then
       self._pkg_loaded[plugin.dir] = true
       self:load_package(plugin, files)
     end
   end
-  if self._added_pkg then
+  if explicit then
+    Explicit.finish(self)
+  elseif self._added_pkg then
     self:rebuild()
     -- Only user declarations supply metadata. An implicit helper might
     -- itself have dependencies. Check for that uncertainty without giving

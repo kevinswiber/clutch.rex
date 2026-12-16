@@ -623,6 +623,9 @@ function M.hold_back_unbuilt()
   for _, plugin in ipairs(held) do
     local fix = plugin._.needs_build and ("Run Plugins: Sync or Plugins: Build, or `%s`"):format(Builds.build_command())
       or "Run Plugins: Update or Plugins: Restore to finish setting them up"
+    if plugin._.explicit_dependency_hold then
+      fix = fix .. ". Its dependency policy also needs attention: " .. plugin._.explicit_dependency_hold
+    end
     Util.log("warn", ("Not loading `%s`: %s. %s."):format(plugin.name, plugin._.held_back, fix))
   end
   return held
@@ -742,6 +745,10 @@ function M.reload(plugin)
   end
   if not plugin then
     error("Plugin not found", 0)
+  end
+  if plugin._.explicit_dependency_hold then
+    Util.log("warn", "Not reloading `" .. plugin.name .. "`: " .. plugin._.explicit_dependency_hold)
+    return
   end
   local was_loaded = plugin._.loaded ~= nil
   M.deactivate(plugin)

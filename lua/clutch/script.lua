@@ -457,6 +457,9 @@ function formatters.status(lines, res)
     elseif p.needs_build then
       state = state .. (p.held_back and ", not loaded" or "") .. ", needs build: " .. p.needs_build
     end
+    if p.dependency_hold then
+      state = state .. ", held back. " .. p.dependency_hold
+    end
     if p.build and p.build.error then
       state = state .. " (last build failed: " .. p.build.error:gsub("\n", " ") .. ")"
     end
@@ -465,6 +468,9 @@ function formatters.status(lines, res)
       note = p.managed and " (updates itself)" or (" (does not update itself: " .. tostring(p.skip_reason) .. ")")
     end
     add(lines, p.name, state .. (p.commit and (" @" .. p.commit) or "") .. note)
+    for _, message in ipairs(p.dependency_notes or {}) do
+      add(lines, "dependency", message)
+    end
   end
   add_names(lines, "disabled", res.disabled)
   for _, c in ipairs(res.to_clean or {}) do

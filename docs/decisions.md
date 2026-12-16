@@ -699,8 +699,41 @@ metadata declares keep the old merge rules.
 `dependencies`, including local directories (`"~/x"`, `"/abs/x"`), which then load as `dir`
 plugins. That was already the case; restricting it is a separate decision.
 
-**Revisit if:** Users want metadata dependencies to need confirmation before they are installed,
-or to be limited to remote URLs.
+**Opt-in experiment (2026-12-15, #46).** Keep the default above. With
+`security.explicit_dependencies = true`, the user's enabled declarations
+determine the complete set before metadata is read. This gives the user a
+single place to review sources, including local paths and forks. A separate
+approval store would need its own identity, expiration and recovery rules.
+
+A single metadata record supplies defaults only to its own checkout. Ignore
+list entries aimed at other plugins. A helper's name selects the user's
+declared source. A unique source can identify an alias. Conflicts, ambiguous
+matches and missing declarations hold the requester and its dependents, even
+in cycles. Attach nested requests to the supplier in child-first order.
+Ignore and report defaults for other plugins. Keep the first resolution of
+user callbacks, lazy loading and eligibility. Builds the user configured and
+plugin code outside Clutch's loading paths retain their existing privileges.
+
+Use decision 24's cleanup and pin protection while discovery is incomplete.
+Sync normally cleans before Update, so the new revision's dependencies are
+unknown at that point. In this mode always leave removal for a separate
+Clean after reloading. The option controls this rule even when discovery
+is disabled or the filename list is empty. This costs an extra step and
+can keep unrelated files longer.
+
+**Migration.** A shared dependency needs one declaration. In trials a
+helper's own metadata revealed a second request after the user declared
+the first helper. Each newly available checkout can require another pass.
+Show all known requests under their supplier. Show simple repository names
+and the kind of other sources so diagnostics need no raw URLs or local
+paths. Report explicit choices as information once the user supplies the
+fields. Keep warnings for unresolved requests and ignored defaults that
+may still require user action.
+
+**Revisit before changing the default.** The sample configurations needed
+no extra declarations because their installed plugins requested no helpers.
+Try independent installations that depend on metadata for setup and loading
+order. Check how often a pending request prevents useful cleanup.
 
 ## 17. A symlink in the plugin root is a local plugin
 

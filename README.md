@@ -160,13 +160,20 @@ For example, `rex -S ubuntu do clutch_status --json` selects Ubuntu directly.
 | **Plugins: Check for Updates** | `rex do clutch_check --json` | Preview available updates without changing checkouts. |
 | **Plugins: Update** | `rex do clutch_update --json` | Update unpinned plugins and clutch.rex. |
 | **Plugins: Restore from Lockfile** | `rex do clutch_restore --json` | Return to the commits in `clutch-lock.json`. |
-| **Plugins: Sync** | `rex do clutch_sync --json` | Install missing plugins, remove unused directories, update plugins, and finish pending builds. |
+| **Plugins: Sync** | `rex do clutch_sync --json` | Install missing plugins, remove unused directories when permitted, update plugins, and finish pending builds. |
 
 **Before cleaning**, run `rex do clutch_clean dry_run=true --json` to see which
-directories **Clean Unused** or **Sync** would remove. **Sync** cleans the whole
-plugin directory even when you name one plugin. Use **Install** if you only
+directories **Clean Unused** or **Sync** would remove. **Sync** normally cleans the whole
+plugin directory even when you name one plugin. With explicit dependencies
+enabled, run **Clean Unused** separately after reloading. Use **Install** if you only
 want to add missing plugins. With [strict lockfile checks](docs/operations.md#lockfile-integrity),
 Clutch defers cleanup if it cannot tell which dependencies you still need.
+
+By default, plugins can request additional helpers through their metadata.
+To choose each helper yourself, enable [explicit dependencies](docs/operations.md#requiring-explicit-dependencies).
+**Plugins: Status** lists requests that need a decision. The requesting
+plugin and its dependents wait until you declare the helper, install it
+and reload.
 
 ### From a terminal
 
@@ -297,6 +304,7 @@ require("clutch").setup({ { import = "plugins" } }, {
 | `pkg.enabled` | `true` | Read [plugin metadata](docs/writing-plugins.md#plugin-metadata-clutchlua) from installed plugins |
 | `pkg.files` | `{ "clutch.lua", "rex-plugin.lua" }` | Metadata filenames to look for |
 | `security.lockfile_install` | `true` | Install the exact commits in the lockfile (Restore from Lockfile always does) |
+| `security.explicit_dependencies` | `false` | [Experimental](docs/operations.md#requiring-explicit-dependencies). Require a user spec for every helper and leave cleanup to a separate Clean |
 | `security.strict_lockfile` | `false` | Check managed plugins against the lockfile before reading metadata and loading code |
 | `security.verify_signature` | `false` | Require signed commits or tags for every plugin |
 | `security.allow_insecure_urls` | `false` | Allow `http://` and `git://` URLs |
