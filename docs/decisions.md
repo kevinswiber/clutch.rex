@@ -2378,6 +2378,10 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   that failed, was cut short, or couldn't be started is an error (`Win.list` and `Win.stat`
   return nil and why), never an empty directory: removal fails on it instead of reporting that
   nothing was there.
+- A name that ends in a dot or a space is left out of listings, and `Fs.rm_rf` and `Fs.rmdir`
+  refuse a path with one. Windows drops those characters: `rmdir /s /q` of `x.`, when both were
+  there, emptied and removed `x` beside it and left `x.` (measured, 2026-12-15), so Clean
+  removed a configured plugin's checkout for such a stray.
 - `Fs.rename_noreplace` is `ren` (source and destination are always in one directory).
   `Fs.mkdir` is the exclusive `mkdir`. `os.rename` is tried again for up to half a second
   (`Fs.rename`). Each further try of either first runs the caller's lock check

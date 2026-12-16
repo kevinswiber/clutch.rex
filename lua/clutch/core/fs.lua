@@ -10,6 +10,29 @@ local Win = require("clutch.core.win")
 ---@class ClutchCoreFs
 local M = {}
 
+--- Whether Windows reads `path` as another one: it drops the dots and spaces a name ends in.
+--- `x.` and `x` can both be there (made by WSL, say), and a command given the first one works on
+--- the second.
+---@param path string
+---@return boolean
+local function misread(path)
+  if Platform.windows then
+    for part in path:gmatch("[^/\\]+") do
+      if part ~= "." and part ~= ".." and part:find("[. ]$") then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+--- Why a path that is `misread` isn't removed.
+---@param path string
+---@return string
+local function misread_error(path)
+  return ("Refusing to delete %s: Windows reads a name that ends in a dot or a space as another one"):format(path)
+end
+
 --- Whether `test -<flag> <path>` holds, run with the `test` this system has
 --- (`Process.which("test")`: `/bin/test`, or `/usr/bin/test` on Alpine). With no
 --- `test` at all the answer is no, as it was when `/bin/test` could not be started.
@@ -504,6 +527,9 @@ end
 ---@return boolean
 ---@return string?
 function M.rmdir(path)
+  if misread(path) then
+    return false, misread_error(path)
+  end
   if Platform.windows then
     return Win.rmdir(path)
   end
@@ -639,6 +665,9 @@ function M.rm_rf(path)
   if unsafe_to_remove(path) or unsafe_to_remove(without_dots(path)) then
     return false, "Refusing to delete unsafe path: " .. tostring(path)
   end
+  if misread(path) then
+    return false, misread_error(path)
+  end
   if Platform.windows then
     return Win.remove(path)
   end
@@ -697,6 +726,8 @@ end
 
 --- List direct children of a directory with their entry type.
 --- Uses /usr/bin/find so it works identically on macOS and Linux with any filename.
+--- On Windows a name that a path can't lead to (`misread`) is left out, here and in
+--- `M.list_files`, so nobody acts on the wrong thing.
 ---@param dir string
 ---@return {name: string, path: string, type: "directory"|"file"|"link", broken?: boolean}[] `broken`: a link whose target is missing
 function M.list_dir(dir)
@@ -707,11 +738,13 @@ function M.list_dir(dir)
   local entries = {}
   if Platform.windows then
     for _, found in ipairs(Win.list(dir) or {}) do
-      local entry = { name = found.name, path = Util.join(dir, found.name), type = found.type }
-      if found.type == "link" and Platform.kind(entry.path) == nil then
-        entry.broken = true
+      if not misread(found.name) then
+        local entry = { name = found.name, path = Util.join(dir, found.name), type = found.type }
+        if found.type == "link" and Platform.kind(entry.path) == nil then
+          entry.broken = true
+        end
+        entries[#entries + 1] = entry
       end
-      entries[#entries + 1] = entry
     end
     table.sort(entries, function(a, b)
       return a.name < b.name
@@ -778,7 +811,7 @@ function M.list_files(dir, pattern)
       and ("^" .. pattern:lower():gsub("[%^%$%(%)%%%.%[%]%+%-]", "%%%0"):gsub("%*", ".*"):gsub("%?", ".") .. "$")
     local files = {}
     for _, entry in ipairs(Win.list(dir) or {}) do
-      if entry.type == "file" and (not match or entry.name:lower():match(match)) then
+      if entry.type == "file" and not misread(entry.name) and (not match or entry.name:lower():match(match)) then
         files[#files + 1] = Util.join(dir, entry.name)
       end
     end
