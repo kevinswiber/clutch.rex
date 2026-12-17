@@ -188,9 +188,9 @@ T.test("an approval whose hooks end up paused is reported as failed", function()
   assert_eq(#sourced(), 0, "nothing is sourced")
   -- A hook that changes between the approval and its snapshot is paused the same way.
   unpatch = patch(Shell, "save_trust", function(orig, trust)
-    local saved, serr = orig(trust)
+    local wrote, werr = orig(trust)
     Fs.write_file(hooks.zsh, "echo v2-zsh\n")
-    return saved, serr
+    return wrote, werr
   end)
   ok, err = Shell.approve("shplug")
   unpatch()
