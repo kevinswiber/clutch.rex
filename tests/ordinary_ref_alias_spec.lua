@@ -26,14 +26,25 @@ local function cleaned(dir)
   end
 end
 
-local function ordinary_tags(name, local_tag, incoming, alternate, force)
+local function ordinary_tags(name, local_tag, incoming, alternate, force, mapping)
   local repo, dir, file = F.installed(name)
   local p = Config.plugins[name]
   local first = repo.head()
   TestGit.run(dir, { "tag", local_tag })
   local alias = resolves(dir, "refs/tags/" .. alternate)
   local latest = repo.commit("build.sh", "echo changed\n")
-  TestGit.run(repo.work, { "tag", incoming })
+  if mapping == "tag" then
+    -- "tag" is a valid branch in config, but on the fetch command line it
+    -- would turn the next source-only argument into a public tag import.
+    TestGit.run(repo.work, { "branch", "tag" })
+    TestGit.run(repo.work, { "tag", incoming })
+    TestGit.run(dir, { "config", "--add", "remote.origin.fetch", "tag" })
+    TestGit.run(dir, { "config", "--add", "remote.origin.fetch", incoming })
+  elseif mapping then
+    TestGit.run(dir, { "config", "--add", "remote.origin.fetch", mapping .. "refs/tags/" .. incoming })
+  else
+    TestGit.run(repo.work, { "tag", incoming })
+  end
   local built = false
   p.build = function()
     eq(TestGit.run(dir, { "rev-parse", "HEAD" }), latest)
@@ -86,6 +97,18 @@ end)
 
 T.test("ordinary Update keeps distinct tags in a shared Unicode directory", function()
   ordinary_tags("ordinary_siblings", "Δοκιμή/v1", "Δοκιμή/v2", "Δοκιμή/v2", false)
+end)
+
+T.test("a fetch mapping with an empty source stages the remote HEAD before writing a tag", function()
+  ordinary_tags("empty_source", "τέλος", "ΤΈΛΟΣ", "ΤΈΛΟΣ", true, ":")
+end)
+
+T.test("a forced mapping with an empty source protects aliased parent tags too", function()
+  ordinary_tags("empty_force", "τέλος", "ΤΈΛΟΣ/v2", "ΤΈΛΟΣ", true, "+:")
+end)
+
+T.test("a source named tag cannot turn the next fetch mapping into a public tag import", function()
+  ordinary_tags("literal_tag", "τέλος", "ΤΈΛΟΣ", "ΤΈΛΟΣ", true, "tag")
 end)
 
 T.finish()

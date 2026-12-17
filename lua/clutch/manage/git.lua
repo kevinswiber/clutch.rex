@@ -807,11 +807,17 @@ function M.ordinary_refspecs(dir, ns)
       plan.exclusions[#plan.exclusions + 1] = spec:sub(2)
       plan.fetch[#plan.fetch + 1] = spec
     else
-      local force, from, to = spec:match("^(%+?)([^:]+):(.+)$")
+      local force, from, to = spec:match("^(%+?)([^:]*):(.+)$")
       if not from then
-        -- A source-only mapping fetches objects without publishing a ref.
-        plan.fetch[#plan.fetch + 1] = spec
+        -- Spell out the empty destination. A bare "tag" on the command
+        -- line makes Git import the next argument directly into refs/tags.
+        plan.fetch[#plan.fetch + 1] = spec:sub(-1) == ":" and spec or (spec .. ":")
       else
+        -- Git fetch treats both :dst and +:dst as mappings from the
+        -- remote HEAD. Stage them like every other public destination.
+        if from == "" then
+          from = "HEAD"
+        end
         if not to:match("^refs/") then
           if to:find("*", 1, true) then
             return nil, "Use a fully qualified wildcard destination in remote.origin.fetch before updating"
@@ -1441,7 +1447,7 @@ function M.publish_ordinary(plugin, plan)
     refs[ref], symbolic[ref] = oid, sym ~= ""
   end
   local function source_name(from)
-    if not from:match("^refs/") then
+    if from ~= "HEAD" and not from:match("^refs/") then
       for _, prefix in ipairs({ "refs/tags/", "refs/heads/", "refs/remotes/" }) do
         local full = prefix .. from
         if refs[ns .. full:sub(6)] then
