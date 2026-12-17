@@ -169,6 +169,37 @@ T.test("an approval that is gone when the snapshot is made pauses the hook", fun
   end
 end)
 
+T.test("an approval whose hooks end up paused is reported as failed", function()
+  local hooks = fixture("approve_paused")
+  -- The approval is saved, and the read of it for the snapshots finds nothing.
+  local reads = 0
+  local unpatch = patch(Shell, "load_trust", function(orig)
+    reads = reads + 1
+    return reads < 3 and orig() or {}
+  end)
+  local ok, err = Shell.approve("shplug")
+  unpatch()
+  assert_eq(reads, 3, "the approvals are read three times")
+  assert_eq(ok, false, "an approval that sources nothing succeeded")
+  assert_true(tostring(err):find("the loaders don't source", 1, true) ~= nil, tostring(err))
+  assert_true(tostring(err):find("shell/zsh/hook.zsh", 1, true) ~= nil, "the hook is named: " .. tostring(err))
+  assert_eq(#sourced(), 0, "nothing is sourced")
+  -- A hook that changes between the approval and its snapshot is paused the same way.
+  unpatch = patch(Shell, "save_trust", function(orig, trust)
+    local saved, serr = orig(trust)
+    Fs.write_file(hooks.zsh, "echo v2-zsh\n")
+    return saved, serr
+  end)
+  ok, err = Shell.approve("shplug")
+  unpatch()
+  assert_eq(ok, false, "an approval of a hook that changed since succeeded")
+  assert_true(tostring(err):find("shell/zsh/hook.zsh", 1, true) ~= nil, tostring(err))
+  assert_true(tostring(err):find("shell/bash", 1, true) == nil, "only the changed hook is named: " .. tostring(err))
+  assert_eq(#sourced(), 2, "the other two are sourced")
+  assert_true(Shell.approve("shplug"), "approving what is there now works")
+  assert_eq(#sourced(), 3, "all three are sourced")
+end)
+
 T.test("one writer can't prune the snapshot another writer just published", function()
   local hooks = fixture("prune_race")
   assert_true(Shell.approve("shplug"))

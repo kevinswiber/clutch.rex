@@ -1048,16 +1048,51 @@ local function busy(err)
 end
 
 --- After a trust change: regenerate the loaders, and fail if that didn't fully work, since the
---- change hasn't taken effect until the loaders are written.
+--- change hasn't taken effect until the loaders are written. `check` looks at the status the
+--- regeneration ended with and says what else kept the change from taking effect.
 ---@param what string
+---@param check? fun(st: table): string?
 ---@return boolean ok
 ---@return string? err
-local function apply(what)
+local function apply(what, check)
   local st = sync_unlocked()
   if st.error then
     return false, what .. ", but the shell loaders could not be regenerated: " .. st.error
   end
+  local problem = check and check(st)
+  if problem then
+    return false, what .. ", but " .. problem
+  end
   return true, nil
+end
+
+--- The hooks of `plugin_name` in `shells` that the loaders don't source after an approval: one that
+--- changed after it was approved, or whose approval couldn't be read back. A hook the spec turns
+--- off (`shell = false`) is not one of them.
+---@param st table
+---@param plugin_name string
+---@param shells string[]
+---@return string? problem
+local function not_active(st, plugin_name, shells)
+  local paused = {}
+  for _, p in ipairs(st.plugins) do
+    if p.name == plugin_name then
+      for _, sh in ipairs(shells) do
+        for _, h in ipairs(p.shells[sh] or {}) do
+          if h.state == "changed" or h.state == "pending" then
+            paused[#paused + 1] = h.rel
+          end
+        end
+      end
+    end
+  end
+  if #paused == 0 then
+    return nil
+  end
+  return (
+    "the loaders don't source %s: it changed after the approval, or the approval couldn't be read back. "
+    .. "Read the hooks again in Review Hooks, then approve them"
+  ):format(table.concat(paused, ", "))
 end
 
 ---@param plugin_name string
@@ -1125,7 +1160,9 @@ local function approve_unlocked(plugin_name, shell_name)
   if not ok then
     return false, err
   end
-  return apply("Approved")
+  return apply("Approved", function(st)
+    return not_active(st, plugin_name, shells)
+  end)
 end
 
 --- Approve and SHA-256-pin shell hooks for a plugin (all shells or one specific shell), and
