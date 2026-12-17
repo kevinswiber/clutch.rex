@@ -855,7 +855,10 @@ Otherwise an old `origin/topic` blocks a new `origin/topic/next`.
 
 An ordinary fetch also imports tags into `refs/tags`. Given the short ID
 of one commit and a tag of that name pointing elsewhere, `rev-parse` can
-choose the tag. For a hexadecimal `commit`, enumerate [matching object
+choose the tag. A symbolic selector such as `origin/main` can resolve
+against yesterday's tracking branch in Preview and today's in Update.
+Both commits may be reachable. Require hexadecimal IDs for `commit`,
+leaving names to `branch` and `tag`. Enumerate [matching object
 IDs](https://git-scm.com/docs/git-rev-parse) with `--disambiguate` and
 require exactly one matching object, which must be a commit, before
 checking reachability. A matching tree, blob or tag object also makes
@@ -899,12 +902,19 @@ branches and set `origin`. This keeps a tag conflict from changing the
 tracking branches.
 
 The checkout and source switch are separate Git operations. If a run
-stops between them, HEAD may have moved while the old URL remains. The
-checkout marker holds the plugin back in a normal clone. Every lockfile
-writer keeps the previous pin until the configured or expanded fetch URL
-matches the spec. This also covers a missing remote and a detached HEAD,
-where filling in the URL or branch from the spec would mix the two sources.
+stops between them, HEAD may have moved while the old URL remains.
+Reverting the spec then makes the URLs agree even though the files still
+come from the new source. Every lockfile writer keeps the previous pin
+until the checkout is complete and the configured or expanded fetch URL
+matches the spec. This covers checkout and submodule markers, unfinished
+forced discards, and an unreadable Git directory. Otherwise a later Clean
+could pin the new commit under the old URL and Restore could build it.
 Retry Update to finish the switch. Restore uses the lockfile.
+
+Changing both the source and HEAD requires a checkout that can store the
+recovery marker. A linked worktree or separate Git directory uses a
+`gitdir:` file and cannot store it (decisions 19 and 21). Refuse this
+combination before moving HEAD. Ordinary same-source updates still work.
 
 **Trade-offs:** Fetched objects are no longer kept alive by refs, so each check downloads new
 commits again until an update fetches them, and gc can drop them in between. Fetching a different

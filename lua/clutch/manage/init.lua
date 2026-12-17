@@ -1107,7 +1107,7 @@ local function update_unlocked(opts)
       if not valid then
         summary.failed[#summary.failed + 1] = { name = plugin.name, error = oerr }
       else
-        local switching = Git.get_origin(plugin.dir) ~= plugin.url
+        local switching = not Git.origin_matches(plugin)
         local ns = switching and Git.check_ns() or update_ns(plugin)
         candidates[#candidates + 1] = { plugin = plugin, ns = ns, switching = switching }
         jobs[#jobs + 1] = switching and check_job(plugin, ns)

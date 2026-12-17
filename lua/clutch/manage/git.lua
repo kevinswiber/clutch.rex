@@ -247,6 +247,14 @@ function M.get_origin(dir, configured)
   return nil
 end
 
+--- A user's url.*.insteadOf may expand a configured URL in `remote get-url`.
+---@param plugin table
+---@return boolean
+function M.origin_matches(plugin)
+  local origin = M.get_origin(plugin.dir)
+  return origin ~= nil and (origin == plugin.url or M.get_origin(plugin.dir, true) == plugin.url)
+end
+
 --- Ensure `origin` matches `plugin.url` (e.g. when switching from a local `file://` URL to GitHub).
 ---@param plugin table
 ---@return boolean changed
@@ -538,6 +546,9 @@ end
 -- Enumerate objects only, before checking reachability. Even two SHA-1
 -- lines exceed the limit, while one SHA-256 line fits.
 local function commit_by_id(dir, prefix, allow_fetch)
+  if not prefix:match("^%x+$") then
+    return nil, "Expected a hexadecimal commit ID. Use branch or tag for a named ref"
+  end
   if #prefix < 4 or #prefix > 64 then
     return nil, "A commit ID needs at least four hexadecimal digits and cannot exceed a full SHA"
   end
@@ -563,14 +574,7 @@ end
 -- A commit may already be cached. Require a fetched branch or tag whose
 -- history contains that commit, including when the spec uses a short SHA.
 local function source_commit(dir, ref, ns)
-  local sha, err
-  if ref:match("^%x+$") then
-    sha, err = commit_by_id(dir, ref, not ns)
-  elseif not ns then
-    return M.rev_parse(dir, ref)
-  else
-    sha = local_commit(dir, ref)
-  end
+  local sha, err = commit_by_id(dir, ref, not ns)
   if not sha or not ns then
     return sha, err
   end
@@ -603,7 +607,7 @@ function M.resolve_target(plugin, opts)
   local heads = ns and (ns .. "heads/") or "refs/remotes/origin/"
   local tag_prefix = ns and (ns .. "tags/") or "refs/tags/"
   local commit = opts.commit or plugin.commit
-  if type(commit) == "string" and commit ~= "" then
+  if type(commit) == "string" then
     local sha, err = source_commit(dir, commit, ns)
     if not sha then
       if err then
@@ -2404,6 +2408,11 @@ function M.checkout(plugin, target, opts)
   -- The mark holds the plugin back while the checkout is unfinished, whether or not the plugin
   -- sets `submodules = false` (`update_submodules` removes it at the end either way).
   local mark = submodule_mark(dir)
+  -- If changing origin fails after HEAD moves, the lockfile writer and
+  -- the loader must still be able to recognize an unfinished checkout.
+  if target.source_ns and not mark then
+    return false, "Changing sources while moving HEAD requires a checkout with a .git directory"
+  end
   local new_mark = mark ~= nil and not Fs.present(mark)
   if new_mark then
     ---@cast mark -?

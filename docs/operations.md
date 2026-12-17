@@ -296,8 +296,16 @@ in use by another worktree stops the switch before Clutch discards edits.
 When a checkout is needed, Clutch waits for it to succeed before changing
 `origin`. If Git refuses the checkout, the old source and pin stay in place.
 Clutch keeps the existing pin while `origin` is missing or differs from the
-spec, even when another operation rewrites the lockfile. Retry Update to
-finish the switch.
+spec, and while the checkout is incomplete. If a switch stops after HEAD
+moves, retry Update to finish it. To go back, change the spec to the old
+source and run Restore. Clean keeps the previous pin even after you change
+the spec back. A forced discard that stopped partway requires a forced
+retry. [Save your edits first](#forced-updates-and-restores).
+
+A checkout with a `.git` file, such as a linked worktree, can still update
+from its current source. To move to a different commit on a different
+source, use a clone with its own `.git` directory so Clutch can record an
+interrupted checkout.
 
 If a build fails after the checkout moved, the result shows both the update
 and the failure. The script exits with status 1 and reloads the config so
@@ -331,10 +339,11 @@ It refuses a commit it can't verify, even if a previous source left it
 in the checkout's Git database. [Restore](#restoring-from-the-lockfile)
 still uses the locked commit.
 
-Clutch treats a hexadecimal `commit` as a Git object ID. Use the full ID or
-an unambiguous prefix of at least four digits. Even a tree or blob with
-the same prefix makes it ambiguous. A tag with the same name cannot
-override the commit. To select that tag, use `tag` instead.
+`commit` accepts only hexadecimal Git object IDs. Use the full ID or an
+unambiguous prefix of at least four digits. Even a tree or blob with the
+same prefix makes it ambiguous. A tag with the same name cannot override
+the commit. To track a branch, replace `commit = "origin/main"` with
+`branch = "main"`. Use `tag` for a tag name.
 
 **The saved run summary and background log include file excerpts.** Check
 them for secrets before sharing. Clutch strips the username, password,
@@ -435,8 +444,10 @@ config reload. If the operation lost its lock or couldn't save its results,
 the error also lists plugins already installed, updated, restored, removed or
 built, including changes from earlier Sync steps.
 
-- **Missing submodules.** Retry Update or Restore to set them up. The build
-  waits for this to finish.
+- **Missing submodules.** Retry Update to set them up at the current update
+  target. Restore returns to the pinned commit. If Update stopped during
+  submodule setup, that pin still points to the previous version. The build
+  waits for submodule setup to finish.
 - **Ordinary checkout.** Fix the reported cause, then retry normally. If the
   files or index no longer match the target, save your work before using
   [a forced retry](#forced-updates-and-restores).

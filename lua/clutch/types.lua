@@ -53,7 +53,7 @@
 ---@field specs? ClutchSpec Additional top-level specs declared alongside this plugin
 ---@field branch? string
 ---@field tag? string
----@field commit? string
+---@field commit? string Full hexadecimal commit ID or unambiguous prefix of at least four digits
 ---@field version? string|false Semver range, e.g. "^1.0" or "*"
 ---@field pin? boolean Never update
 ---@field submodules? boolean

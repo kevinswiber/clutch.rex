@@ -85,6 +85,39 @@ local function refused(p, reason)
   no_refs(p)
 end
 
+T.test("a symbolic commit cannot select a stale tracking branch in Preview", function()
+  local repo = T.make_repo("symbolic", "symbolic")
+  local p = install("symbolic", repo.url)
+  local chosen = repo.commit("build.sh", "echo new\n")
+  p.commit = "origin/main"
+  refused(p, "hexadecimal")
+  -- A Git revision expression must not go through rev-parse either.
+  for _, selector in ipairs({ "HEAD", "HEAD~1", "refs/remotes/origin/main", "main", "" }) do
+    local target, why = Git.resolve_target({ dir = p.dir, commit = selector })
+    eq(target, nil)
+    check(why and why:find("hexadecimal", 1, true), why)
+  end
+  p.commit, p.branch = nil, "main"
+  local built
+  p.build = function()
+    built = Fs.read_file(Util.join(p.dir, "build.sh"))
+  end
+  eq(preview(p).preview.target, chosen)
+  eq(#clutch.update({ plugins = p.name }).failed, 0)
+  eq(Git.head_commit(p.dir), chosen)
+  eq(built, "echo new\n")
+end)
+
+T.test("a fresh Install refuses symbolic commit selectors", function()
+  local repo = T.make_repo("symbolicinstall", "symbolicinstall")
+  local opts = T.options(Util.join(T.tmp, "symbolicinstall"))
+  T.load({ { name = "symbolicinstall", url = repo.url, commit = "HEAD" } }, opts, {})
+  local result = clutch.install()
+  eq(#result.failed, 1)
+  check(result.failed[1].error:find("hexadecimal", 1, true), result.failed[1].error)
+  eq(Fs.present(Config.plugins.symbolicinstall.dir), false)
+end)
+
 T.test("a matching local tag does not supply a nonexistent commit", function()
   local repo = T.make_repo("missing", "missing")
   local prefix = "bad0bad0bad0bad0"
