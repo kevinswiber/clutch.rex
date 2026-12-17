@@ -142,6 +142,33 @@ T.test("a revoke can't be overwritten by a regeneration that was already running
   assert_eq(#sourced(), 0, "revoked")
 end)
 
+T.test("an approval that is gone when the snapshot is made pauses the hook", function()
+  fixture("approval_gone")
+  assert_true(Shell.approve("shplug"))
+  assert_eq(#sourced(), 3, "approved")
+  -- The status still sees the approvals. The read after it finds none, as when the file can't be
+  -- read. Rex 1.0.1 then kept the hook's own digest, which approved it.
+  for what, trust in pairs({
+    ["no plugin"] = {},
+    ["no shell"] = { shplug = {} },
+    ["no hook"] = { shplug = { zsh = {} } },
+  }) do
+    local reads = 0
+    local unpatch = patch(Shell, "load_trust", function(orig)
+      reads = reads + 1
+      return reads == 1 and orig() or trust
+    end)
+    local pok, st = pcall(Shell.sync_loaders)
+    unpatch()
+    assert_true(pok, tostring(st))
+    assert_eq(reads, 2, what .. ": the approvals are read twice")
+    assert_eq(#sourced(), 0, what .. ": a hook without an approval is sourced")
+    assert_eq(#st.changed, 1, what .. ": the plugin is reported as changed")
+    Shell.sync_loaders()
+    assert_eq(#sourced(), 3, what .. ": the approvals are still there")
+  end
+end)
+
 T.test("one writer can't prune the snapshot another writer just published", function()
   local hooks = fixture("prune_race")
   assert_true(Shell.approve("shplug"))

@@ -908,7 +908,10 @@ local function sync_unlocked()
         elseif h.state == "approved" or h.state == "enabled" then
           local digest = h.sha256
           if h.state == "approved" then
-            digest = trust[p.name] and trust[p.name][sh] and trust[p.name][sh][h.rel]
+            -- In two steps: Rex 1.0.1 leaves a local as it is when it is assigned `a.b and c` and
+            -- `a.b` is nil, so a missing approval would leave the hook's own digest here.
+            local approved = trust[p.name] and trust[p.name][sh] or {}
+            digest = approved[h.rel]
           end
           local why, serr
           if type(digest) == "string" then
