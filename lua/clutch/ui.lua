@@ -693,7 +693,10 @@ function M.show_shell(ctx)
         local res = Host.call(ctx, "approve", { plugin = name })
         local ok, err = res.ok, res.error
         if not ok then
-          M.show_report("Shell Hooks: " .. name, { { title = "Not approved", subtitle = err, icon = "document" } }, ctx)
+          -- Saved, but the loaders don't match it: "Not approved" would be wrong, and so would
+          -- "not active", since they may source some of the hooks. The subtitle says what happened.
+          local title = res.saved and "Approved, with problems" or "Not approved"
+          M.show_report("Shell Hooks: " .. name, { { title = title, subtitle = err, icon = "document" } }, ctx)
           return
         end
         local setup = {

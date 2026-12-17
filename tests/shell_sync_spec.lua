@@ -142,6 +142,66 @@ T.test("a revoke can't be overwritten by a regeneration that was already running
   assert_eq(#sourced(), 0, "revoked")
 end)
 
+T.test("an approval that is gone when the snapshot is made pauses the hook", function()
+  fixture("approval_gone")
+  assert_true(Shell.approve("shplug"))
+  assert_eq(#sourced(), 3, "approved")
+  -- The status still sees the approvals. The read after it finds none, as when the file can't be
+  -- read. Rex 1.0.1 then kept the hook's own digest, which approved it.
+  for what, trust in pairs({
+    ["no plugin"] = {},
+    ["no shell"] = { shplug = {} },
+    ["no hook"] = { shplug = { zsh = {} } },
+  }) do
+    local reads = 0
+    local unpatch = patch(Shell, "load_trust", function(orig)
+      reads = reads + 1
+      return reads == 1 and orig() or trust
+    end)
+    local pok, st = pcall(Shell.sync_loaders)
+    unpatch()
+    assert_true(pok, tostring(st))
+    assert_eq(reads, 2, what .. ": the approvals are read twice")
+    assert_eq(#sourced(), 0, what .. ": a hook without an approval is sourced")
+    assert_eq(#st.changed, 1, what .. ": the plugin is reported as changed")
+    Shell.sync_loaders()
+    assert_eq(#sourced(), 3, what .. ": the approvals are still there")
+  end
+end)
+
+T.test("an approval whose hooks end up paused is reported as failed", function()
+  local hooks = fixture("approve_paused")
+  -- The approval is saved, and the read of it for the snapshots finds nothing.
+  local reads = 0
+  local unpatch = patch(Shell, "load_trust", function(orig)
+    reads = reads + 1
+    return reads < 3 and orig() or {}
+  end)
+  local ok, err, saved = Shell.approve("shplug")
+  unpatch()
+  assert_eq(reads, 3, "the approvals are read three times")
+  assert_eq(ok, false, "an approval that sources nothing succeeded")
+  assert_eq(saved, true, "the approval is saved all the same")
+  assert_eq(select("#", Shell.approve("no-such-plugin")), 2, "a refused approval saves nothing")
+  assert_true(tostring(err):find("the loaders don't source", 1, true) ~= nil, tostring(err))
+  assert_true(tostring(err):find("shell/zsh/hook.zsh", 1, true) ~= nil, "the hook is named: " .. tostring(err))
+  assert_eq(#sourced(), 0, "nothing is sourced")
+  -- A hook that changes between the approval and its snapshot is paused the same way.
+  unpatch = patch(Shell, "save_trust", function(orig, trust)
+    local wrote, werr = orig(trust)
+    Fs.write_file(hooks.zsh, "echo v2-zsh\n")
+    return wrote, werr
+  end)
+  ok, err = Shell.approve("shplug")
+  unpatch()
+  assert_eq(ok, false, "an approval of a hook that changed since succeeded")
+  assert_true(tostring(err):find("shell/zsh/hook.zsh", 1, true) ~= nil, tostring(err))
+  assert_true(tostring(err):find("shell/bash", 1, true) == nil, "only the changed hook is named: " .. tostring(err))
+  assert_eq(#sourced(), 2, "the other two are sourced")
+  assert_true(Shell.approve("shplug"), "approving what is there now works")
+  assert_eq(#sourced(), 3, "all three are sourced")
+end)
+
 T.test("one writer can't prune the snapshot another writer just published", function()
   local hooks = fixture("prune_race")
   assert_true(Shell.approve("shplug"))

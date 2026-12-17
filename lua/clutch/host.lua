@@ -147,8 +147,8 @@ local function perform(ctx, op, a)
     return Manage.shell_sync()
   elseif op == "approve" or op == "revoke" then
     local change = op == "approve" and Manage.shell_approve or Manage.shell_revoke
-    local ok, err = change(a.plugin, a.shell)
-    return { ok = ok == true, error = err }
+    local ok, err, saved = change(a.plugin, a.shell)
+    return { ok = ok == true, error = err, saved = saved == true or nil }
   elseif op == "start" and Job.COMMANDS[a.cmd] then
     return Job.start(a.cmd, { plugin = a.plugin, force = a.force, reload = a.reload }, { ctx = ctx })
   elseif op == "watch" and Job.valid_id(a.job) and (not a.blocked or Job.COMMANDS[a.blocked]) then
