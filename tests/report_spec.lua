@@ -1905,7 +1905,7 @@ T.test("ui: the hub and a plugin's picker choose; what there is to read opens in
 
       -- A refused approval, and one that was saved while the loaders don't source the hooks.
       local approve = Manage.shell_approve
-      for title, saved_too in pairs({ ["Not approved"] = false, ["Approved, not active"] = true }) do
+      for title, saved_too in pairs({ ["Not approved"] = false, ["Approved, with problems"] = true }) do
         Manage.shell_approve = function()
           return false, "why", saved_too or nil
         end

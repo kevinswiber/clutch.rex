@@ -1171,7 +1171,8 @@ end
 --- Approve and SHA-256-pin shell hooks for a plugin (all shells or one specific shell), and
 --- regenerate the loaders. Holds the operation lock; fails if another operation is running.
 --- `saved` is true for a failure after the approval was saved: the hooks are approved, and the
---- loaders don't source them yet.
+--- loaders weren't brought in line with that. They may source some of the hooks, or still be the
+--- ones from before; `err` says which.
 ---@param plugin_name string
 ---@param shell_name? ClutchShellName
 ---@return boolean ok
