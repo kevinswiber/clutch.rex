@@ -286,10 +286,18 @@ active. Checks preserve `origin`, its remote-tracking branches, tags and, on Git
 2.29 or later, `FETCH_HEAD`. A missing remote branch is an error.
 
 **Plugins: Update** fetches new commits for unpinned plugins, then updates
-clutch.rex itself and rewrites the lockfile. It checks out the exact commit
-it resolved even if a later fetch moves the remote branch. If a stopped run
-left branch tracking unset, a later update can repair it. An otherwise
-up-to-date branch keeps tracking you set yourself.
+clutch.rex itself and rewrites the lockfile. Like Preview, it chooses the
+branch name before refreshing local tracking refs and looks up its commit
+in the branches fetched directly from the source. A custom Git fetch mapping
+can point `origin/release` elsewhere without changing which commit Clutch
+selects for `branch = "release"`.
+
+Update checks out the exact commit it resolved even if a later fetch moves
+the remote branch. If a stopped run left branch tracking unset, a later
+update can repair it when the mapping points to the selected branch.
+Clutch leaves custom mappings in place and keeps the upstream you chose
+on an up-to-date branch. Some configurations, including fetch exclusions,
+need a second fetch so the exclusions affect only Git's tracking refs.
 
 If a spec's URL changed, Update fetches from the new source first. A branch
 in use by another worktree stops the switch before Clutch discards edits.

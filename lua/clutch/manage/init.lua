@@ -624,23 +624,39 @@ local function check_job(plugin, ns)
   }
 end
 
--- A retained tag or cached commit can outlive its source. Use the same
--- branches and tags as Check, captured during Update's ordinary fetch.
-local function update_ns(plugin)
-  if plugin.commit or plugin.tag or plugin.version then
-    return Git.check_ns()
+-- Infer the branch from the same checkout as Check, before fetching can
+-- change its tracking refs. Its tip must come from this fetch's private
+-- refs even when a custom mapping puts another branch at origin/<branch>.
+local function update_refs(plugin, origin_dir)
+  local refs = { ns = Git.check_ns() }
+  if not plugin.commit and (not plugin.tag or plugin.tag == "") then
+    refs.branch = Git.get_branch(plugin)
   end
+  -- A source switch already fetches by URL into private refs. Otherwise
+  -- use the mappings of the checkout that will run the fetch.
+  if origin_dir then
+    refs.refspecs = Git.update_refspecs(origin_dir, refs.ns)
+    refs.separate = not refs.refspecs
+  end
+  return refs
 end
 
 -- Keep the fetched refs through signature verification and any change of
 -- source. The staged self-update only needs the resolved target back.
-local function with_update_target(plugin, ns, apply, fetched, err)
+local function with_update_target(plugin, refs, apply, fetched, err)
   local function resolve()
     if not fetched then
       return nil, err or "Fetch failed"
     end
-    local target, reason = Git.resolve_target(plugin, { ns = ns })
-    if target and ns and target.kind == "branch" then
+    if refs.separate then
+      local results = Runner.run_parallel({ check_job(plugin, refs.ns) }, { verb = "fetching" })
+      local result = results[plugin.name]
+      if not result or not result.ok then
+        return nil, result and result.error or "Could not fetch the source's branches and tags"
+      end
+    end
+    local target, reason = Git.resolve_target(plugin, refs)
+    if target and target.kind == "branch" then
       target.ref = "origin/" .. target.branch
     end
     if target and apply then
@@ -648,13 +664,10 @@ local function with_update_target(plugin, ns, apply, fetched, err)
     end
     return target, reason
   end
-  if not ns then
-    return resolve()
-  end
   -- Even a failed fetch can leave refs. Preserve an interrupted checkout's
   -- original error if cleanup is also refused because we lost the lock.
   local ok, target, reason = pcall(resolve)
-  local done, removed, problem = pcall(Git.check_cleanup, plugin.dir, ns)
+  local done, removed, problem = pcall(Git.check_cleanup, plugin.dir, refs.ns)
   if not ok then
     error(target, 0)
   end
@@ -1025,8 +1038,8 @@ local function update_me(me, summary, named)
   local before = Git.info(me.dir) or {}
   Progress.emit("fetching", me.name)
   local staged, _, err = stage_me(me, function(st)
-    local ns = update_ns(st)
-    return with_update_target(st, ns, nil, Git.fetch(st, ns))
+    local refs = update_refs(me, st.dir)
+    return with_update_target(st, refs, nil, Git.fetch(st, refs.refspecs))
   end, before.commit)
   if err then
     summary.failed[#summary.failed + 1] = { name = me.name, error = err }
@@ -1108,12 +1121,12 @@ local function update_unlocked(opts)
         summary.failed[#summary.failed + 1] = { name = plugin.name, error = oerr }
       else
         local switching = not Git.origin_matches(plugin)
-        local ns = switching and Git.check_ns() or update_ns(plugin)
-        candidates[#candidates + 1] = { plugin = plugin, ns = ns, switching = switching }
-        jobs[#jobs + 1] = switching and check_job(plugin, ns)
+        local refs = update_refs(plugin, not switching and plugin.dir or nil)
+        candidates[#candidates + 1] = { plugin = plugin, refs = refs, switching = switching }
+        jobs[#jobs + 1] = switching and check_job(plugin, refs.ns)
           or {
             name = plugin.name,
-            argv = Git.fetch_argv(plugin, ns),
+            argv = Git.fetch_argv(plugin, refs.refspecs),
             cwd = plugin.dir,
             env = GIT_ENV,
             timeout = Config.options.git.timeout or 120,
@@ -1127,8 +1140,8 @@ local function update_unlocked(opts)
   for _, candidate in ipairs(candidates) do
     local plugin = candidate.plugin
     local r = results[plugin.name]
-    local target, err = with_update_target(plugin, candidate.ns, function(proposed)
-      proposed.source_ns = candidate.switching and candidate.ns or nil
+    local target, err = with_update_target(plugin, candidate.refs, function(proposed)
+      proposed.source_ns = candidate.switching and candidate.refs.ns or nil
       apply_update(plugin, proposed, summary, opts.force)
     end, r and r.ok, r and r.error)
     if not target then

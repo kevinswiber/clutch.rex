@@ -848,10 +848,29 @@ Revisited for Preview Update (decision 42). A deleted release tag can
 survive an ordinary fetch, and a partial clone can fetch a missing commit
 from its old origin during `rev-parse`. Check resolves targets offline
 after its fetch. For a commit it also checks whether a fetched branch or
-tag contains it. For commit, tag and version specs, Update captures the
-same private refs during its normal fetch. Include the tracking branches
-in the fetch refspecs so Git still [prunes deleted branches](https://git-scm.com/docs/git-fetch#_pruning).
-Otherwise an old `origin/topic` blocks a new `origin/topic/next`.
+tag contains it. Update captures the same private refs during its normal
+fetch for every selector. A custom [fetch mapping](https://git-scm.com/docs/git-fetch#CRTB)
+can put the tip of a different branch at `origin/release`. Only the fetched
+`refs/heads/release` can supply the commit for `branch = "release"`.
+
+Choose the branch name before fetching. Without `origin/HEAD` or a local
+branch, fetching a new `origin/main` can change the fallback from `master`
+to `main`. Read symbolic refs by full name because importing a tag named
+`origin/main` can change how Git abbreviates the branch. Self-update uses
+the live checkout's default and carries `origin/HEAD` into the staging clone.
+
+Include the configured remote-tracking mappings alongside the private
+refspecs so Git still [prunes deleted branches](https://git-scm.com/docs/git-fetch#_pruning).
+Otherwise an old `origin/topic` blocks a new `origin/topic/next`. Omitting
+an extra mapping for pull requests could also prune `origin/pr/1` while
+the pull request still exists. Negative refspecs would filter the private
+refs too. For exclusions, other destinations, or a mapping list too large
+to pass safely on the command line, let Git fetch as configured and then
+fetch the private refs by URL in a separate command.
+
+Only set an upstream when the mappings to that destination all name the
+selected branch. Otherwise asking Git to track `origin/release` could
+make a local `release` follow a different branch.
 
 An ordinary fetch also imports tags into `refs/tags`. Given the short ID
 of one commit and a tag of that name pointing elsewhere, `rev-parse` can
@@ -1237,7 +1256,9 @@ untracked), and a merge in progress.
   the tracking is set up too, so a run that stops in between leaves the plugin held back
   and the forced retry sets it up: that retry is a checkout clutch.rex runs, so like any
   update that moves the branch it sets the branch to track `origin/<branch>`, also over an
-  upstream that differs (the run itself would have set it). An update that finds HEAD on
+  upstream that differs (the run itself would have set it). With a custom fetch mapping
+  that could point to a different branch, leave the upstream alone (decision 18).
+  An update that finds HEAD on
   the target branch at the target commit, with nothing to discard (a non-forced checkout
   stopped there, which has no record), changes nothing else, so it sets the upstream only
   when the branch has none (`branch.<name>.merge` unset); an upstream the user chose, such

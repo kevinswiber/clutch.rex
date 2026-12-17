@@ -388,26 +388,29 @@ function M.head_commit(dir)
   return nil
 end
 
+-- With a tag named origin/main, symbolic-ref --short can return
+-- remotes/origin/main, which could itself be a different branch.
+local function origin_branch(dir)
+  local sym = M.read_objects(dir, { "symbolic-ref", "refs/remotes/origin/HEAD" })
+  if sym and sym.ok then
+    return Util.trim(sym.stdout):match("^refs/remotes/origin/(.+)$")
+  end
+end
+
 ---@param dir string
 ---@return string?
 function M.default_branch(dir)
-  local sym = M.read_objects(dir, { "symbolic-ref", "--short", "refs/remotes/origin/HEAD" })
-  if sym and sym.ok then
-    local ref = Util.trim(sym.stdout)
-    local branch = ref:gsub("^origin/", "")
-    if branch ~= "" then
-      return branch
-    end
+  local branch = origin_branch(dir)
+  if branch then
+    return branch
   end
-  local head = M.read_objects(dir, { "symbolic-ref", "--short", "HEAD" })
-  if head and head.ok then
-    local b = Util.trim(head.stdout)
-    if b ~= "" then
-      return b
-    end
+  local head = M.read_objects(dir, { "symbolic-ref", "HEAD" })
+  local local_branch = head and head.ok and Util.trim(head.stdout):match("^refs/heads/(.+)$")
+  if local_branch then
+    return local_branch
   end
   for _, candidate in ipairs({ "main", "master" }) do
-    local chk = M.read_objects(dir, { "rev-parse", "--verify", "refs/remotes/origin/" .. candidate })
+    local chk = M.read_objects(dir, { "show-ref", "--verify", "--hash", "refs/remotes/origin/" .. candidate })
     if chk and chk.ok then
       return candidate
     end
@@ -458,8 +461,8 @@ function M.rev_parse(dir, ref)
   return nil
 end
 
---- Check and updates that select a release or commit need refs belonging
---- to this fetch. The checkout may retain tags and objects from other sources.
+--- Check and Update resolve from this fetch's own refs. Local tracking
+--- branches can be remapped and tags can outlive their source.
 M.CHECK_ROOT = "refs/clutch/check/"
 
 --- A name no other run uses: `<time>-<token>`, with the token from `os.tmpname`, which is unique
@@ -478,7 +481,7 @@ local function unique_token()
   return ("%d-%s"):format(os.time(), token)
 end
 
---- A new namespace for one check run: `refs/clutch/check/<time>-<token>/` (see `unique_token`).
+--- A private namespace for Check or Update: `refs/clutch/check/<time>-<token>/` (see `unique_token`).
 ---@return string
 function M.check_ns()
   return M.CHECK_ROOT .. unique_token() .. "/"
@@ -595,9 +598,10 @@ end
 ---
 --- A `branch` set in the spec must exist on the remote: when it doesn't, this returns an error
 --- rather than falling back to the checkout's HEAD (which reported a misspelled or deleted
---- branch as up to date). Only the inferred default branch falls back to local refs.
+--- branch as up to date). Only Install can fall back to local refs for an inferred branch.
+--- Update passes the branch name it inferred before refreshing the tracking refs.
 ---@param plugin table
----@param opts? {commit?: string, ns?: string} `ns`: resolve only against this fetch's private refs
+---@param opts? {commit?: string, ns?: string, branch?: string} `ns`: resolve only against this fetch's private refs
 ---@return ClutchGitTarget?
 ---@return string? err
 function M.resolve_target(plugin, opts)
@@ -661,7 +665,7 @@ function M.resolve_target(plugin, opts)
   end
 
   local explicit = type(plugin.branch) == "string" and plugin.branch ~= ""
-  local branch = M.get_branch(plugin)
+  local branch = opts.branch or M.get_branch(plugin)
   local remote_sha = ref_commit(dir, heads .. branch, ns)
   if remote_sha then
     return { kind = "branch", ref = ns and branch or ("origin/" .. branch), branch = branch, commit = remote_sha }, nil
@@ -710,6 +714,15 @@ function M.clone_local(src, dst)
   if not res or not res.ok then
     return false, err or (res and Util.trim(res.stderr)) or ("git clone of " .. src .. " failed")
   end
+  -- The staging clone's origin is the live checkout. Its HEAD might be
+  -- on a different branch from the one Check inferred from origin/HEAD.
+  local branch = origin_branch(src)
+  if branch then
+    res, err = M.exec({ "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/" .. branch }, { cwd = dst })
+    if not res or not res.ok then
+      return false, err or (res and Util.trim(res.stderr)) or "Could not preserve origin/HEAD"
+    end
+  end
   return true, nil
 end
 
@@ -717,12 +730,45 @@ local function fetch_refs(argv, ns)
   Util.list_extend(argv, { "+refs/heads/*:" .. ns .. "heads/*", "+refs/tags/*:" .. ns .. "tags/*" })
 end
 
---- Build git fetch argv for a plugin. A release or commit update also
---- records the source's refs, without pruning tags the user kept locally.
+local function fetch_mappings(dir)
+  local res, err = M.exec({ "config", "--null", "--get-all", "remote.origin.fetch" }, { cwd = dir, timeout = 5 })
+  if not res or res.truncated or (not res.ok and res.code ~= 1) then
+    return nil, err or "Could not read remote.origin.fetch"
+  end
+  return res.ok and res.stdout or ""
+end
+
+--- Explicit refspecs determine what --prune covers. Keep the complete
+--- mapping so origin/topic can become origin/topic/next without dropping
+--- e.g. origin/pr/1 fetched from refs/pull/1/head. An exclusion would
+--- filter the private refs too. Only copy fully qualified remote-tracking
+--- mappings into argv, with room left for quoting on Windows. Otherwise
+--- let Git do its normal fetch and fetch the private refs separately.
+---@param dir string
+---@param ns string
+---@return string[]? refspecs
+function M.update_refspecs(dir, ns)
+  local mappings = fetch_mappings(dir)
+  if not mappings or #mappings > 8192 then
+    return nil
+  end
+  local specs = {}
+  for spec in mappings:gmatch("[^%z]+") do
+    if not spec:match("^%+?refs/[^:]+:refs/remotes/") then
+      return nil
+    end
+    specs[#specs + 1] = spec
+  end
+  fetch_refs(specs, ns)
+  return specs
+end
+
+--- Build git fetch argv for a plugin. Update also records the source's
+--- refs, without pruning tags the user kept locally.
 ---@param plugin table
----@param ns? string
+---@param refspecs? string[]
 ---@return string[]
-function M.fetch_argv(plugin, ns)
+function M.fetch_argv(plugin, refspecs)
   local argv = { M.bin() }
   Util.list_extend(argv, M.safe_flags())
   argv[#argv + 1] = "fetch"
@@ -731,12 +777,9 @@ function M.fetch_argv(plugin, ns)
   if plugin.submodules ~= false then
     argv[#argv + 1] = "--recurse-submodules=on-demand"
   end
-  argv[#argv + 1] = "origin"
-  if ns then
-    -- Command-line refspecs also determine what --prune covers. A stale
-    -- origin/topic would otherwise prevent creating origin/topic/new.
-    argv[#argv + 1] = "+refs/heads/*:refs/remotes/origin/*"
-    fetch_refs(argv, ns)
+  Util.list_extend(argv, { "--", "origin" })
+  if refspecs then
+    Util.list_extend(argv, refspecs)
   end
   return argv
 end
@@ -2097,6 +2140,51 @@ local function write_mark(mark)
   return true, nil
 end
 
+-- A refspec has at most one '*'. Return the text it matched, or the
+-- empty string for an exact match. Ref names can contain Lua metacharacters.
+local function ref_capture(pattern, ref)
+  local star = pattern:find("*", 1, true)
+  if not star then
+    return pattern == ref and "" or nil
+  end
+  local last = #ref - (#pattern - star)
+  if
+    last >= star - 1
+    and ref:sub(1, star - 1) == pattern:sub(1, star - 1)
+    and ref:sub(last + 1) == pattern:sub(star + 1)
+  then
+    return ref:sub(star, last)
+  end
+end
+
+-- Only set origin/<branch> as the upstream if every mapping to that
+-- destination names the selected branch. Unrelated mappings don't matter.
+local function tracks_branch(dir, branch, upstream)
+  local mappings, err = fetch_mappings(dir)
+  if not mappings then
+    return nil, err
+  end
+  local wanted = "refs/heads/" .. branch
+  local found = false
+  for spec in mappings:gmatch("[^%z]+") do
+    if spec:sub(1, 1) == "^" and ref_capture(spec:sub(2), wanted) then
+      return false
+    end
+    local src, dst = spec:match("^%+?([^:]+):(.+)$")
+    local capture = dst and ref_capture(dst, upstream)
+    if capture then
+      local source = src:gsub("%*", function()
+        return capture
+      end)
+      if source ~= wanted then
+        return false
+      end
+      found = true
+    end
+  end
+  return found
+end
+
 --- Make local `branch` track `ref` (`origin/<branch>`) when it doesn't already, as
 --- `checkout -B <branch> origin/<branch>` does. A `ref` that is the branch itself (a local
 --- branch with no remote one) needs nothing. With `missing_only`, a branch that already tracks
@@ -2122,12 +2210,21 @@ function M.ensure_upstream(dir, branch, ref, missing_only)
       return false, exec_error(cfg, cerr, "git config --get branch." .. branch .. ".merge")
     end
   end
-  local res = M.exec({ "rev-parse", "--abbrev-ref", "--symbolic-full-name", branch .. "@{upstream}" }, { cwd = dir })
-  if res and res.ok and Util.trim(res.stdout) == ref then
+  local upstream = "refs/remotes/" .. ref
+  local res = M.exec({ "rev-parse", "--symbolic-full-name", branch .. "@{upstream}" }, { cwd = dir })
+  if res and res.ok and Util.trim(res.stdout) == upstream then
     return true, nil
   end
-  local err
-  res, err = M.exec({ "branch", "--quiet", "--set-upstream-to=" .. ref, branch }, { cwd = dir })
+  -- With a custom mapping, --set-upstream-to=origin/release could set
+  -- branch.release.merge to refs/heads/other or fail after HEAD moved.
+  local tracks, err = tracks_branch(dir, branch, upstream)
+  if tracks == nil then
+    return false, err
+  end
+  if not tracks then
+    return true, nil
+  end
+  res, err = M.exec({ "branch", "--quiet", "--set-upstream-to=" .. upstream, branch }, { cwd = dir })
   if not res or not res.ok then
     return false, exec_error(res, err, "git branch --set-upstream-to")
   end
@@ -2646,11 +2743,11 @@ end
 
 --- Fetch a single plugin synchronously.
 ---@param plugin table
----@param ns? string
+---@param refspecs? string[]
 ---@return boolean ok
 ---@return string? err
-function M.fetch(plugin, ns)
-  local res, err = Process.exec(M.fetch_argv(plugin, ns), {
+function M.fetch(plugin, refspecs)
+  local res, err = Process.exec(M.fetch_argv(plugin, refspecs), {
     cwd = plugin.dir,
     timeout = Config.options.git.timeout or 120,
     env = GIT_ENV,
