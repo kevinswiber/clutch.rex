@@ -314,6 +314,12 @@ before it discards edits, checks out files or publishes tags. A ref that
 Git will prune can give way to the other. If both must stay, give the
 pull requests a separate destination in `remote.origin.fetch` and retry.
 
+On some volumes, a local tag named `τέλος` and an incoming tag named
+`ΤΈΛΟΣ` use the same file. The local tag also blocks `ΤΈΛΟΣ/v2`, which
+needs a directory there. Update checks how the checkout stores those
+names and stops before changing either tag if their paths conflict.
+Choose distinct names or back up and rename the local tag before retrying.
+
 After a default branch rename, `origin/HEAD` may still point to a branch
 that Git pruned. It can block a new `origin/HEAD/topic` even when
 `git for-each-ref` leaves it out. Update reports the conflict and leaves

@@ -923,6 +923,16 @@ stale parent to give way to a new child or vice versa. Report a conflict
 only if the import would write one of the refs. Git can already store
 both `V1` and `v1` in `packed-refs` on a case-insensitive volume.
 
+Lowercasing a ref name can miss aliases such as `τέλος` and `ΤΈΛΟΣ`.
+Compare each path component so a tag also protects its path from an
+incoming child. For non-ASCII names, or competing ASCII spellings when
+`core.ignorecase` is false, ask Git where it stores refs. With the files
+backend, create a private directory under the shared `refs` directory.
+Write a marker for each distinct spelling that needs a check and read it
+back by all spellings. This uses the volume's own rules even when both
+paths are new. Remove the markers and directory before checkout. Stop if
+the check or cleanup fails. Reftable has no loose ref paths to probe.
+
 `git for-each-ref` skips dangling symbolic refs even on success. A
 pruned branch can leave `origin/HEAD` pointing nowhere and still block
 `origin/HEAD/topic`. To include those names with both files and reftable,

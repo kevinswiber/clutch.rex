@@ -1109,11 +1109,112 @@ local function raw_ref_names(dir, ns)
   return found and names or nil
 end
 
+-- Lua's lowercasing doesn't describe filesystem aliases (e.g. Greek final
+-- sigma). On the refs volume, give ambiguous components a marker, then
+-- look up all spellings, including ASCII ones that can alias those names.
+-- Compare components so the same check covers a ref and its ancestors.
+local function ref_components(dir, writes, ignore_case)
+  local keys, probes, ascii = {}, {}, {}
+  for name in pairs(writes) do
+    for part in name:gmatch("[^/]+") do
+      if not keys[part] then
+        if part:find("[\\:%z]") then
+          return nil, "Invalid Git ref component"
+        end
+        if part:find("[\128-\255]") then
+          probes[part] = true
+          keys[part] = part
+        else
+          local folded = part:lower()
+          -- A checkout can move to a different volume without a change
+          -- to core.ignorecase. Check competing ASCII spellings there too.
+          if not ignore_case and ascii[folded] then
+            probes[part] = true
+          end
+          ascii[folded] = true
+          keys[part] = ignore_case and folded or part
+        end
+      end
+    end
+  end
+  if not next(probes) then
+    return keys
+  end
+
+  -- Reftable names don't occupy individual paths. Older Git has only
+  -- the files backend. Ask Git for the shared refs path of a worktree.
+  local args = { "rev-parse", "--git-path", "refs" }
+  if git_at_least("2.44.0") then
+    args[#args + 1] = "--show-ref-format"
+  end
+  local res = M.read_objects(dir, args)
+  local root, backend
+  if res and res.ok and not res.truncated then
+    root, backend = res.stdout:match("^([^\r\n]+)\r?\n([^\r\n]*)[\r\n]*$")
+  end
+  if backend == "reftable" then
+    return keys
+  end
+  if not root or (backend ~= "" and backend ~= "files") then
+    return nil, "Could not locate the Git ref store"
+  end
+  root = Platform.is_abs(root) and root or Util.join(dir, root)
+  local scratch = Util.join(root, ".clutch-paths-" .. unique_token())
+  Oplock.ensure()
+  local made, reason = Fs.mkdir(scratch)
+  if not made then
+    return nil, "Could not check Git ref spellings: " .. tostring(reason)
+  end
+  local files = {}
+  local pending = Util.join(scratch, "pending")
+  local function measure()
+    for part in pairs(probes) do
+      local path = Util.join(scratch, "p-" .. part)
+      if not Fs.present(path) then
+        -- Write under a short name. Appending a temporary suffix to the
+        -- component itself can exceed the filesystem's name limit.
+        local saved, err = Fs.write_in_dir(pending, part, Oplock.ensure)
+        if not saved then
+          return false, err
+        end
+        Oplock.ensure()
+        local moved, why = Fs.rename(pending, path, Oplock.ensure)
+        if not moved then
+          return false, why
+        end
+        files[#files + 1] = path
+      end
+    end
+    for part in pairs(keys) do
+      local spelling, err, missing = Fs.read_all(Util.join(scratch, "p-" .. part), 4096)
+      if spelling and probes[spelling] then
+        keys[part] = spelling
+      elseif probes[part] or not missing then
+        return false, err or "Unexpected ref spelling"
+      end
+    end
+    return true
+  end
+  local ran, ok, err = pcall(measure)
+  os.remove(pending)
+  for _, path in ipairs(files) do
+    os.remove(path)
+  end
+  local removed, why = Fs.rmdir(scratch)
+  if not ran then
+    error(ok, 0)
+  end
+  if not ok or not removed then
+    return nil, "Could not check Git ref spellings: " .. tostring(err or why)
+  end
+  return keys
+end
+
 -- A dry-run fetch detects a moved tag and two sources for one destination,
 -- but never tries to create a ref under another ref. Each surviving name
 -- maps to whether the import will write it. A pair of case variants can
 -- already coexist in packed-refs without either needing a loose file.
-local function check_ref_paths(writes, kind, ignore_case, unresolved)
+local function check_ref_paths(dir, writes, kind, ignore_case, unresolved)
   -- These names survived only in the raw listing. They still occupy
   -- their paths, and Git won't prune a dangling symbolic ref.
   for name in pairs(unresolved) do
@@ -1125,9 +1226,13 @@ local function check_ref_paths(writes, kind, ignore_case, unresolved)
   local function conflict(a, b)
     return false, ("Conflicting %s names %s and %s. Resolve the conflict before updating"):format(kind, a, b)
   end
+  local keys, err = ref_components(dir, writes, ignore_case)
+  if not keys then
+    return false, err
+  end
   local paths = {}
   for name, changed in pairs(writes) do
-    local path = ignore_case and name:lower() or name
+    local path = name:gsub("[^/]+", keys)
     local other = paths[path]
     if other and (changed or writes[other]) then
       return conflict(other, name)
@@ -1169,7 +1274,7 @@ local function check_tag_paths(dir, ns, ignore_case, unresolved)
     writes[tag] = false
     unresolved[tag] = nil
   end
-  return check_ref_paths(writes, "tag", ignore_case, unresolved)
+  return check_ref_paths(dir, writes, "tag", ignore_case, unresolved)
 end
 
 -- Project the local fetch into refs/remotes/ without publishing anything.
@@ -1246,7 +1351,7 @@ local function check_tracking_paths(dir, source, ignore_case, unresolved)
   for dest, oid in pairs(incoming) do
     writes[dest] = existing[dest] ~= oid
   end
-  return check_ref_paths(writes, "tracking ref", ignore_case, unresolved)
+  return check_ref_paths(dir, writes, "tracking ref", ignore_case, unresolved)
 end
 
 --- Check for conflicting refs before checkout. Publish only after success.
