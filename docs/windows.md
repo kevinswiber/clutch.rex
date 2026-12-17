@@ -178,6 +178,12 @@ Run** reopens the log.
 
 ## Console windows
 
+Snapshots 3365 and 3383 of Rex start console programs without a window, so none of the
+windows below open there, with or without a native helper. Preview.3 and the snapshots we
+checked up to 3317 still open them. We haven't checked newer previews or any stable release.
+The rest of this section is for builds that open windows. `rex server status` shows the
+version of the server your terminal uses. Rex for Windows can run another.
+
 **Plugins: Install**, **Plugins: Sync**, and other background operations can open
 two console windows. The first may flash briefly while Clutch reserves a run
 directory. The second belongs to `cmd.exe`, which waits for `rex do` to finish
@@ -229,8 +235,8 @@ even with an extension. Plugin names cannot end in a dot.
 
 If Git checks out symlinks as plain files (`core.symlinks=false`), a forced update interrupted after adding a symlink can leave a plain file where recovery expects a link. Move the named file out of the checkout and retry the forced update.
 
-Some console programs may briefly open a window when Rex launches them. The floating
-pane controls only the viewer.
+On Rex builds without [the fix](#console-windows), console programs may briefly open a window
+when Rex launches them. The floating pane controls only the viewer.
 
 The **Plugins: Last Background Run** pane checks the worker's process ID every five
 seconds while following an unfinished run. If the process disappears during a reload,
