@@ -12,7 +12,6 @@ package.path = root_dir
 
 local Approval = require("clutch.manage.approval")
 local Config = require("clutch.core.config")
-local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
 local Loader = require("clutch.core.loader")
 local Oplock = require("clutch.manage.oplock")
@@ -23,26 +22,35 @@ local eq, check = T.assert_eq, T.assert_true
 
 T.test("loading more modules does not repeat Git work for a plugin or its dependencies", function()
   local opts = T.options(T.tmp, { security = { require_revision_approval = true } })
-  local main = T.make_repo("many", "many")
-  local dep = T.make_repo("other", "other")
-  for i = 1, 4 do
-    assert(Fs.write_file(Util.join(main.work, "lua/many/part" .. i .. ".lua"), "return " .. i))
+  -- Creating fixtures counts towards Rex's config deadline. Import all
+  -- modules in one commit per plugin before cloning the two checkouts.
+  local commits = {}
+  local function checkout(name, files)
+    local dir = Util.join(T.tmp, name .. ".git")
+    commits[name] = TestGit.import(dir, { { message = "initial", files = files } })[1]
+    local url = "file://" .. dir
+    TestGit.run(T.tmp, { "clone", "-q", url, Util.join(opts.root, name) })
+    return url
   end
-  local tip = main.commit("lua/many/last.lua", "return true")
-  local spec = {
-    { name = "many", url = main.url, opts = {}, dependencies = { "other" } },
-    { name = "other", url = dep.url, opts = {} },
+  local modules = {
+    ["lua/many/init.lua"] = "return { setup = function() _G.__many = true end }",
+    ["lua/many/last.lua"] = "return true",
   }
-  for _, plugin in ipairs(spec) do
-    TestGit.run(T.tmp, { "clone", "-q", plugin.url, Util.join(opts.root, plugin.name) })
+  for i = 1, 4 do
+    modules["lua/many/part" .. i .. ".lua"] = "return " .. i
   end
-  local function load()
-    T.load(spec, opts, { "many", "other" })
-  end
-  load()
+  local main_url = checkout("many", modules)
+  local other_url =
+    checkout("other", { ["lua/other/init.lua"] = "return { setup = function() _G.__other = true end }" })
+  local spec = {
+    { name = "many", url = main_url, opts = {}, dependencies = { "other" } },
+    { name = "other", url = other_url, opts = {} },
+  }
+  -- Prepare the grants before the one config load we measure.
+  Config.setup(opts)
   Oplock.with_lock(function()
-    for name, commit in pairs({ many = tip, other = dep.head() }) do
-      local p = Config.plugins[name]
+    for _, p in ipairs(spec) do
+      local commit = commits[p.name]
       local token = assert(Approval.review(p, "current", { current = commit, target = commit, host = "test" }))
       assert(Approval.approve(p, assert(Approval.pending(p, token)), commit, commit))
     end
@@ -59,9 +67,10 @@ T.test("loading more modules does not repeat Git work for a plugin or its depend
     end
     return exec(args, options)
   end
-  load()
+  T.load(spec, opts, { "many", "other" })
   check(Loader.in_config_load())
   eq(rawget(_G, "__many"), true)
+  eq(rawget(_G, "__other"), true)
   local initial = calls
   for i = 1, 4 do
     eq(require("many.part" .. i), i)
@@ -69,7 +78,7 @@ T.test("loading more modules does not repeat Git work for a plugin or its depend
   Git.exec = exec
   eq(calls, initial, "additional module reads started Git")
   eq(origins, 2, "one origin check per plugin")
-  TestGit.run(Config.plugins.other.dir, { "remote", "set-url", "origin", main.url })
+  TestGit.run(Config.plugins.other.dir, { "remote", "set-url", "origin", main_url })
   local ok = coroutine.resume(coroutine.create(function()
     require("many.last")
   end))
