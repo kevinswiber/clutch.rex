@@ -79,4 +79,86 @@ T.test("an active plugin cannot read another module after revocation or an edit"
   check(status.plugins[1].revision_hold)
 end)
 
+T.test("a dependency rejected after setup stops the lazy parent and its callbacks", function()
+  local repo, _, _, opts, spec = T.fixture("revparent")
+  local child = T.make_repo("revchild", "revchild")
+  repo.commit("lua/revparent/entry.lua", "_G.__rev_entry = true\nreturn true\n")
+  local runs, calls, inits = 0, 0, 0
+  spec[1].lazy = true
+  spec[1].init = function()
+    inits = inits + 1
+  end
+  spec[1].dependencies = { "revchild" }
+  spec[1].config = function()
+    runs = runs + 1
+  end
+  spec[1].actions = { {
+    name = "parent_trigger",
+    run = function()
+      calls = calls + 1
+    end,
+  } }
+  spec[2] = { name = "revchild", url = child.url, opts = {}, lazy = true }
+  local function load()
+    T.load(spec, opts, { "revparent", "revchild", "revparent.entry" })
+    return Config.plugins.revparent, Config.plugins.revchild
+  end
+  local parent, dep = load()
+  T.install(dep)
+  T.install(parent)
+  local extra = Util.join(dep.dir, "unreviewed.lua")
+  for _, how in ipairs({ "action", "require", "load", "reload", "active" }) do
+    -- A require of a grandparent must stop before the module body runs.
+    if how == "require" then
+      spec[3] = { name = "middle", virtual = true, lazy = true, dependencies = { "revchild" } }
+      spec[1].dependencies = { "middle" }
+    else
+      spec[3] = nil
+      spec[1].dependencies = { "revchild" }
+    end
+    parent, dep = load()
+    check(not parent._.held_back and not dep._.held_back)
+    check(not parent._.loaded and not dep._.loaded)
+    if how == "active" then
+      Loader.load(dep)
+      check(dep._.loaded)
+    end
+    local before = inits
+    assert(Fs.write_file(extra, "return true\n"))
+    local ok = coroutine.resume(coroutine.create(function()
+      if how == "action" then
+        parent._.registered.actions.parent_trigger.run({}, {})
+      elseif how == "require" then
+        require("revparent.entry")
+      elseif how == "reload" then
+        Loader.reload(parent)
+      else
+        Loader.load(parent)
+      end
+    end))
+    check(dep._.lock_rejected, how)
+    eq(inits, before)
+    if how ~= "active" then
+      eq(rawget(_G, "__revchild"), nil)
+    end
+    eq(rawget(_G, "__rev_entry"), nil)
+    eq(runs, 0, how)
+    eq(calls, 0, how)
+    eq(ok, how ~= "action" and how ~= "require", how)
+    check(parent._.held_back and not parent._.loaded, how)
+    eq(Loader._loading[parent.name], nil)
+    eq(Loader._loading[dep.name], nil)
+    if how == "require" then
+      check(Config.plugins.middle._.held_back)
+      eq(Loader._loading.middle, nil)
+    end
+    assert(os.remove(extra))
+  end
+  parent, dep = load()
+  parent._.registered.actions.parent_trigger.run({}, {})
+  eq(runs, 1)
+  eq(calls, 1)
+  check(dep._.loaded and parent._.loaded)
+end)
+
 T.finish()

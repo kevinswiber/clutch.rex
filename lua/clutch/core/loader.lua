@@ -268,7 +268,7 @@ function M.package_loader(modname)
       and not M._loading[plugin.name]
     then
       local file = M.find_mod_file(plugin.dir, modname)
-      if file and M.held_back_now(plugin) then
+      if file and M.held_back_now(plugin, nil, "load") then
         return "\n\t[clutch] not loading `" .. plugin.name .. "`: " .. plugin._.held_back
       end
       if file then
@@ -289,7 +289,9 @@ function M.package_loader(modname)
           end
           local start_ms = Util.now_ms()
           M._loading[plugin.name] = true
-          M._load_deps(plugin)
+          if not M._load_deps(plugin) then
+            error("Plugin `" .. plugin.name .. "` is held back: " .. plugin._.held_back, 0)
+          end
           local ok_mod, mod = pcall(chunk, modname)
           if not ok_mod then
             M._loading[plugin.name] = nil
@@ -518,7 +520,7 @@ function M.load(plugins, reason, opts)
         Util.log("warn", "Plugin `" .. plugin.name .. "` is not installed (run `clutch_install` or `clutch_sync`).")
       elseif plugin._.cond == false and not (opts and opts.force) then
         -- skipped by cond
-      elseif M.held_back_now(plugin) then
+      elseif M.held_back_now(plugin, nil, "load") then
         -- its build hasn't run for this checkout, or its submodules aren't set up; `M.startup`
         -- warned about it
       else
@@ -536,8 +538,18 @@ function M.load(plugins, reason, opts)
   end
 end
 
+-- Strict checks can refuse a dependency after its earlier grant check,
+-- including inside a nested require. Keep that rejection for later loads.
+local function rejected(plugin)
+  if Approval.enabled() and plugin._.lock_rejected then
+    plugin._.held_back = plugin._.lock_rejected
+  end
+  return plugin._.held_back
+end
+
 ---@param plugin table
 ---@param opts? ClutchLoadOpts
+---@return boolean
 function M._load_deps(plugin, opts)
   for _, dep_name in ipairs(plugin.dependencies or {}) do
     local dep = Config.plugins[dep_name]
@@ -548,7 +560,13 @@ function M._load_deps(plugin, opts)
         M.load(dep, { dep = plugin.name }, opts)
       end
     end
+    if dep and Approval.enabled() and rejected(dep) then
+      plugin._.held_back = "Dependency `" .. dep_name .. "` is held back"
+      M._loading[plugin.name] = nil
+      return false
+    end
   end
+  return true
 end
 
 ---@param plugin table
@@ -561,6 +579,10 @@ function M._finish_load(plugin, reason, start_ms)
 
   -- Source `<dir>/plugin/*.lua`
   source_plugin_dir(plugin)
+  if Approval.enabled() and rejected(plugin) then
+    M._loading[plugin.name] = nil
+    return
+  end
 
   -- Apply declarative Rex modes, settings, actions, and keys
   Handlers.apply_config_fields(plugin)
@@ -572,6 +594,9 @@ function M._finish_load(plugin, reason, start_ms)
 
   local elapsed = math.max(0, Util.now_ms() - start_ms)
   M._loading[plugin.name] = nil
+  if Approval.enabled() and rejected(plugin) then
+    return
+  end
   plugin._.loaded = {
     time = elapsed,
     reason = reason,
@@ -585,8 +610,9 @@ end
 function M._load_one(plugin, reason, opts)
   M._loading[plugin.name] = true
   local start_ms = Util.now_ms()
-  M._load_deps(plugin, opts)
-  M._finish_load(plugin, reason, start_ms)
+  if M._load_deps(plugin, opts) then
+    M._finish_load(plugin, reason, start_ms)
+  end
 end
 
 ---@return table[]
@@ -674,9 +700,10 @@ end
 --- loading, so a plugin already running reads nothing new from it either.
 ---@param plugin table
 ---@param seen? table
+---@param activation? "load"|"reload" include dependencies whose normal load checks will be skipped
 ---@return boolean
-function M.held_back_now(plugin, seen)
-  if plugin._.held_back then
+function M.held_back_now(plugin, seen, activation)
+  if rejected(plugin) then
     return true
   end
   if Approval.enabled() and plugin.dependencies then
@@ -689,7 +716,7 @@ function M.held_back_now(plugin, seen)
     seen[plugin] = true
     for _, name in ipairs(plugin.dependencies) do
       local dep = Config.plugins[name]
-      if dep and M.held_back_now(dep, seen) then
+      if dep and M.held_back_now(dep, seen, activation) then
         plugin._.held_back = "Dependency `" .. name .. "` is held back"
         return true
       end
@@ -699,6 +726,16 @@ function M.held_back_now(plugin, seen)
     return false
   end
   if Approval.required(plugin) then
+    -- Reload calls init before trying to load dependencies. A new parent
+    -- can also reuse an already active dependency without ever loading it.
+    -- Recheck those trees here, not on each module read during startup.
+    if activation == "reload" or (activation == "load" and plugin._.loaded and not M.in_config_load()) then
+      local ok, reason = Strict.check(plugin)
+      if not ok then
+        plugin._.held_back = reason
+      end
+      return not ok
+    end
     local approved, why = Approval.active(plugin)
     if not approved or (plugin._.revision_verified and plugin._.revision_verified ~= approved) then
       plugin._.held_back = why or "The approved checkout moved. Reload before using it"
@@ -809,7 +846,7 @@ function M.reload(plugin)
     Util.log("warn", "Not reloading `" .. plugin.name .. "`: " .. plugin._.explicit_dependency_hold)
     return
   end
-  if Approval.enabled() and (M.held_back_now(plugin) or not Strict.check(plugin)) then
+  if Approval.enabled() and M.held_back_now(plugin, nil, "reload") then
     return
   end
   local was_loaded = plugin._.loaded ~= nil
