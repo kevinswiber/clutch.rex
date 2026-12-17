@@ -1,6 +1,7 @@
 ---@meta
 -- LuaLS type stubs for Rex's Lua API.
 -- Source: https://www.superlogical.com/rex/docs/reference/lua
+-- tools/update-rex-meta.sh lists what a Rex has that isn't here, and the reverse.
 
 ---@class RexContext
 ---@field session_id? string
@@ -31,6 +32,14 @@
 ---@field name string
 ---@field exclusive boolean
 ---@field source string
+
+---@class RexModeOptions
+---@field exclusive? boolean
+
+---@class RexBindingFilter
+---@field key? string
+---@field mode? string
+---@field action? string
 
 ---@alias RexUIReason "cancelled"|"timeout"|"no_client"|"unsupported"|"busy"|"failed"
 
@@ -264,6 +273,24 @@ function RexMatch.under(dir) end
 ---@field id? string
 ---@field icon? string
 
+-- Not in the Lua reference (rex 1.0.2-snapshot.3383).
+---@class RexPluginSpec
+---@field name string
+---@field command string[] The program, as an absolute path, then its arguments.
+---@field env? table<string, string>
+---@field settings? table
+---@field enabled? boolean
+---@field auto_update? boolean
+
+---@class RexPlugin
+---@overload fun(spec: RexPluginSpec)
+local RexPlugin = {}
+
+---@param name string
+---@return table? result
+---@return string? error
+function RexPlugin.restart(name) end
+
 ---@class RexServer
 ---@field session RexSession
 ---@field block RexBlock
@@ -278,6 +305,7 @@ function RexMatch.under(dir) end
 ---@field ui RexUI
 ---@field json RexJSON
 ---@field match RexMatch
+---@field plugin RexPlugin
 ---@field args? table Script only.
 ---@field session_id? string Script only.
 ---@field block_id? string Script only.
@@ -297,10 +325,10 @@ function rex.bind(key, action, args) end
 function rex.unbind(key, target) end
 
 ---@param name string
----@param options? {exclusive: boolean?}
+---@param options? RexModeOptions
 function rex.mode(name, options) end
 
----@param filter? {key: string?, mode: string?, action: string?}
+---@param filter? RexBindingFilter
 ---@return RexBinding[]
 function rex.bindings(filter) end
 
