@@ -113,14 +113,14 @@ T.test("shows changed scripts and metadata from fixed commits, leaves local chan
   contains(text, "Excludes local edits")
   T.assert_true(not text:find("PRIVATE_DIRTY_CONTENT", 1, true))
   T.assert_eq(Config.plugins.candidate, nil)
-  T.assert_eq(Git.head_commit(dir), old)
+  T.assert_eq(TestGit.run(dir, { "rev-parse", "HEAD" }), old)
   T.assert_eq(Fs.read_file(script), "echo PRIVATE_DIRTY_CONTENT\n")
   T.assert_eq(Fs.read_file(builds), history)
   T.assert_eq(Fs.read_file(opts.lockfile), pin)
   T.assert_eq(TestGit.run(dir, { "for-each-ref", "--format=%(refname)", "refs/clutch/check/" }), other)
   T.assert_eq(built, 1)
   T.assert_true(not pcall(clutch.update, { plugins = "sample", preview = true }))
-  T.assert_eq(Git.head_commit(dir), old)
+  T.assert_eq(TestGit.run(dir, { "rev-parse", "HEAD" }), old)
 end)
 
 T.test("an invalid preview cannot fetch every plugin or fall back to a regular check", function()
@@ -213,7 +213,7 @@ T.test("marks binary, large and non-regular files, preserves line endings and es
     contains(text, part)
   end
   T.assert_true(not text:find("\27", 1, true) and not text:find("not listed as text", 1, true))
-  T.assert_eq(Git.head_commit(dir), old)
+  T.assert_eq(TestGit.run(dir, { "rev-parse", "HEAD" }), old)
 end)
 
 T.test("an unavailable blob is flagged, and a comparison error still drops this check's refs", function()

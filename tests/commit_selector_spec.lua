@@ -47,7 +47,7 @@ T.test("a tag named after a short commit cannot redirect Update, Build or the pi
   eq(built, nil)
   local update = clutch.update({ plugins = p.name })
   eq(#update.failed, 0, Util.inspect(update.failed))
-  eq(Git.head_commit(p.dir), chosen)
+  eq(TestGit.run(p.dir, { "rev-parse", "HEAD" }), chosen)
   eq(built, "echo chosen\n")
   local lock = assert(Fs.read_file(Config.options.lockfile))
   eq(assert(Util.json_decode(lock))[p.name].commit, chosen)
@@ -62,11 +62,11 @@ T.test("a tag named after a short commit cannot redirect Update, Build or the pi
   eq(preview(p).preview.target, other)
   no_refs(p)
   local fresh = install("fresh", repo.url, prefix)
-  eq(Git.head_commit(fresh.dir), chosen)
+  eq(TestGit.run(fresh.dir, { "rev-parse", "HEAD" }), chosen)
 end)
 
 local function refused(p, reason)
-  local head = Git.head_commit(p.dir)
+  local head = TestGit.run(p.dir, { "rev-parse", "HEAD" })
   local pin = assert(Fs.read_file(Config.options.lockfile))
   local built = false
   p.build = function()
@@ -80,7 +80,7 @@ local function refused(p, reason)
     eq(result.preview, nil)
   end
   eq(built, false)
-  eq(Git.head_commit(p.dir), head)
+  eq(TestGit.run(p.dir, { "rev-parse", "HEAD" }), head)
   eq(Fs.read_file(Config.options.lockfile), pin)
   no_refs(p)
 end
@@ -104,7 +104,7 @@ T.test("a symbolic commit cannot select a stale tracking branch in Preview", fun
   end
   eq(preview(p).preview.target, chosen)
   eq(#clutch.update({ plugins = p.name }).failed, 0)
-  eq(Git.head_commit(p.dir), chosen)
+  eq(TestGit.run(p.dir, { "rev-parse", "HEAD" }), chosen)
   eq(built, "echo new\n")
 end)
 
@@ -142,7 +142,7 @@ T.test("a fresh partial clone can install a full commit ID outside the fetched b
   local result = clutch.install()
   eq(#result.failed, 0, Util.inspect(result.failed))
   local p = Config.plugins.unlisted
-  eq(Git.head_commit(p.dir), chosen)
+  eq(TestGit.run(p.dir, { "rev-parse", "HEAD" }), chosen)
   eq(Fs.read_file(Util.join(p.dir, "build.sh")), "echo chosen\n")
   eq(TestGit.run(p.dir, { "rev-parse", "refs/tags/" .. chosen }), first)
 end)

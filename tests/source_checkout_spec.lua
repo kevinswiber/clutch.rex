@@ -38,7 +38,7 @@ local function setup(name)
 end
 
 local function unchanged(p, old, locked, sibling)
-  eq(Git.head_commit(p.dir), old.head())
+  eq(TestGit.run(p.dir, { "rev-parse", "HEAD" }), old.head())
   eq(Git.get_origin(p.dir), old.url)
   eq(TestGit.run(p.dir, { "rev-parse", "refs/remotes/origin/main" }), old.head())
   eq(TestGit.run(sibling, { "rev-parse", "HEAD" }), old.head())
@@ -50,7 +50,7 @@ local function retry(p, fork, force)
   local result = clutch.update({ plugins = p.name, force = force })
   eq(#result.failed, 0, Util.inspect(result.failed))
   eq(Git.get_origin(p.dir), fork.url)
-  eq(Git.head_commit(p.dir), fork.head())
+  eq(TestGit.run(p.dir, { "rev-parse", "HEAD" }), fork.head())
   eq(TestGit.run(p.dir, { "rev-parse", "@{upstream}" }), fork.head())
   local pin = assert(Util.json_decode(assert(Fs.read_file(Config.options.lockfile))))[p.name]
   eq(pin.url, fork.url)
@@ -88,7 +88,7 @@ T.test("a refused switch never fills a missing branch or origin from the new spe
   TestGit.run(p.dir, { "remote", "remove", "origin" })
   occupy()
   eq(#clutch.update({ plugins = p.name }).failed, 1)
-  eq(Git.head_commit(p.dir), old.head())
+  eq(TestGit.run(p.dir, { "rev-parse", "HEAD" }), old.head())
   eq(Git.get_origin(p.dir), nil)
   keeps_pin(locked)
 end)
@@ -139,7 +139,7 @@ T.test("a failed source write after checkout leaves the old pin and a recoverabl
     eq(update.updated[1].checkout_retry, "plain")
     eq(update.updated[1].submodules_failed, nil)
   end)
-  eq(Git.head_commit(p.dir), fork.head())
+  eq(TestGit.run(p.dir, { "rev-parse", "HEAD" }), fork.head())
   eq(Git.get_origin(p.dir), old.url)
   keeps_pin(locked)
   eq(Git.incomplete_reason(p), Git.CHECKOUT_INCOMPLETE)
@@ -153,7 +153,7 @@ T.test("a tracking conflict at the current commit leaves the new source's tags p
   local p = Config.plugins.conflict
   local locked = assert(Fs.read_file(Config.options.lockfile))
   -- Keep main at the installed commit, so Update needs no checkout.
-  local first = Git.head_commit(dir)
+  local first = TestGit.run(dir, { "rev-parse", "HEAD" })
   TestGit.run(old.work, { "checkout", "-q", "-b", "other" })
   old.commit("build.sh", "echo other\n")
   TestGit.run(old.work, { "tag", "new-tag" })
@@ -163,7 +163,7 @@ T.test("a tracking conflict at the current commit leaves the new source's tags p
   p.url = "file://" .. moved
   local result = clutch.update({ plugins = p.name })
   eq(#result.failed, 1, Util.inspect(result))
-  eq(Git.head_commit(dir), first)
+  eq(TestGit.run(dir, { "rev-parse", "HEAD" }), first)
   eq(Git.get_origin(dir), old.url)
   eq(Fs.read_file(Config.options.lockfile), locked)
   eq(TestGit.run(dir, { "for-each-ref", "refs/tags/new-tag" }), "")

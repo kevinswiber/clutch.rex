@@ -19,7 +19,6 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 
 local Fs = require("clutch.core.fs")
 local Job = require("clutch.manage.job")
-local Git = require("clutch.manage.git")
 local TestGit = require("helpers.git")
 local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
@@ -354,7 +353,7 @@ else
       end
       local function check_heads()
         for _, name in ipairs(names) do
-          assert_eq(Git.head_commit(Util.join(opts.root, name)), expected[name], name)
+          assert_eq(TestGit.run(Util.join(opts.root, name), { "rev-parse", "HEAD" }), expected[name], name)
         end
       end
       for _, choice in ipairs({ "1e3", "null" }) do
