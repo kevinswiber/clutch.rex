@@ -286,11 +286,18 @@ active. Checks preserve `origin`, its remote-tracking branches, tags and, on Git
 2.29 or later, `FETCH_HEAD`. A missing remote branch is an error.
 
 **Plugins: Update** fetches new commits for unpinned plugins, then updates
-clutch.rex itself and rewrites the lockfile. If a spec's URL changed, Update
-first points `origin` at the new URL. It checks out the exact commit it resolved
-even if a later fetch moves the remote branch. If a stopped run left branch
-tracking unset, a later update can repair it. An otherwise up-to-date branch
-keeps tracking you set yourself.
+clutch.rex itself and rewrites the lockfile. It checks out the exact commit
+it resolved even if a later fetch moves the remote branch. If a stopped run
+left branch tracking unset, a later update can repair it. An otherwise
+up-to-date branch keeps tracking you set yourself.
+
+If a spec's URL changed, Update fetches from the new source first. A branch
+in use by another worktree stops the switch before Clutch discards edits.
+When a checkout is needed, Clutch waits for it to succeed before changing
+`origin`. If Git refuses the checkout, the old source and pin stay in place.
+Clutch keeps the existing pin while `origin` is missing or differs from the
+spec, even when another operation rewrites the lockfile. Retry Update to
+finish the switch.
 
 If a build fails after the checkout moved, the result shows both the update
 and the failure. The script exits with status 1 and reloads the config so
@@ -323,6 +330,11 @@ must be able to trace the commit to a branch or tag it just fetched.
 It refuses a commit it can't verify, even if a previous source left it
 in the checkout's Git database. [Restore](#restoring-from-the-lockfile)
 still uses the locked commit.
+
+Clutch treats a hexadecimal `commit` as a Git object ID. Use the full ID or
+an unambiguous prefix of at least four digits. Even a tree or blob with
+the same prefix makes it ambiguous. A tag with the same name cannot
+override the commit. To select that tag, use `tag` instead.
 
 **The saved run summary and background log include file excerpts.** Check
 them for secrets before sharing. Clutch strips the username, password,

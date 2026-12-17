@@ -101,26 +101,37 @@ T.test("forced checkout gets missing files from the new source even for a cached
   transfer(true)
 end)
 
-T.test("a forced checkout gives a smudge filter the new URL before adopting it", function()
-  local old = T.make_repo("previous", "previous")
-  local fork = T.make_repo("fork", "fork")
+local function filtered(force)
+  local name = force and "filtered_force" or "filtered"
+  local old = T.make_repo(name .. "_previous", "previous")
+  local fork = T.make_repo(name .. "_fork", "fork")
   fork.commit(".gitattributes", "asset.bin filter=record\n")
   fork.commit("asset.bin", "new asset\n")
-  local opts = T.options(Util.join(T.tmp, "filtered"))
-  T.load({ { name = "filtered", url = old.url } }, opts, {})
+  local opts = T.options(Util.join(T.tmp, name))
+  T.load({ { name = name, url = old.url } }, opts, {})
   local installed = clutch.install()
   eq(#installed.failed, 0, Util.inspect(installed.failed))
-  local p = Config.plugins.filtered
-  assert(Fs.write_file(Util.join(p.dir, "lua/previous/init.lua"), "return 'edited'\n"))
+  local p = Config.plugins[name]
+  if force then
+    assert(Fs.write_file(Util.join(p.dir, "lua/previous/init.lua"), "return 'edited'\n"))
+  end
   TestGit.run(p.dir, { "config", "filter.record.smudge", "git config --get remote.origin.url > .git/seen-url && cat" })
   TestGit.run(p.dir, { "config", "filter.record.required", "true" })
   TestGit.run(p.dir, { "config", "filter.record.clean", "cat" })
   p.url = fork.url
-  local result = clutch.update({ plugins = p.name, force = true })
+  local result = clutch.update({ plugins = p.name, force = force })
   eq(#result.failed, 0, Util.inspect(result.failed))
   eq(Util.trim(assert(Fs.read_file(Util.join(p.dir, ".git/seen-url")))), fork.url)
   eq(Fs.read_file(Util.join(p.dir, "asset.bin")), "new asset\n")
   eq(Git.get_origin(p.dir), fork.url)
+end
+
+T.test("an ordinary checkout gives a smudge filter the new URL before adopting it", function()
+  filtered(false)
+end)
+
+T.test("a forced checkout gives a smudge filter the new URL before adopting it", function()
+  filtered(true)
 end)
 
 T.finish()

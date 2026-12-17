@@ -706,17 +706,24 @@ local function apply_update(plugin, target, summary, force)
       return fail("Signature verification failed (refusing update): " .. tostring(sig_err))
     end
   end
-  if target.source_ns and (not same or discard) then
-    Progress.emit("preparing checkout for", plugin.name)
-    local ok, err = Git.fetch_checkout_objects(plugin, target.commit)
-    if not ok then
-      return fail(err)
+  if target.source_ns then
+    if target.kind == "branch" then
+      local available, err = Git.branch_available(plugin.dir, target.branch or Git.get_branch(plugin))
+      if not available then
+        return fail(err)
+      end
     end
-  end
-  if same and target.source_ns then
-    -- When a forced discard is needed, only check for ref conflicts
-    -- here. The discard can still refuse the index or an untracked file.
-    local ok, err = Git.adopt_source(plugin, target.source_ns, discard)
+    local changing_files = not same or discard
+    if changing_files then
+      Progress.emit("preparing checkout for", plugin.name)
+      local ok, err = Git.fetch_checkout_objects(plugin, target.commit)
+      if not ok then
+        return fail(err)
+      end
+    end
+    -- Check ref conflicts now. If files need to change, wait until the
+    -- checkout or forced discard succeeds before publishing those refs.
+    local ok, err = Git.adopt_source(plugin, target.source_ns, changing_files)
     if not ok then
       return fail(err)
     end
@@ -815,9 +822,17 @@ local function apply_update(plugin, target, summary, force)
   }
   summary.updated[#summary.updated + 1] = item
   if not cok then
-    -- Submodules failed; the build waits until a later run finishes them.
-    item.submodules_failed = true
-    return fail(cerr or "git submodule update failed")
+    -- HEAD can move before the new source, tracking or submodules are ready.
+    local reason = Git.incomplete_reason(plugin)
+    if reason == Git.DISCARD_INCOMPLETE then
+      item.discard_incomplete = true
+    elseif reason == Git.CHECKOUT_INCOMPLETE then
+      item.checkout_incomplete = true
+      item.checkout_retry = Git.at_commit(plugin.dir, target.commit) and "plain" or "force"
+    else
+      item.submodules_failed = true
+    end
+    return fail(cerr or "Checkout failed")
   end
   if plugin.build then
     local bok, berr = run_build(plugin, after.commit)

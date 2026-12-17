@@ -853,6 +853,17 @@ same private refs during its normal fetch. Include the tracking branches
 in the fetch refspecs so Git still [prunes deleted branches](https://git-scm.com/docs/git-fetch#_pruning).
 Otherwise an old `origin/topic` blocks a new `origin/topic/next`.
 
+An ordinary fetch also imports tags into `refs/tags`. Given the short ID
+of one commit and a tag of that name pointing elsewhere, `rev-parse` can
+choose the tag. For a hexadecimal `commit`, enumerate [matching object
+IDs](https://git-scm.com/docs/git-rev-parse) with `--disambiguate` and
+require exactly one matching object, which must be a commit, before
+checking reachability. A matching tree, blob or tag object also makes
+a prefix ambiguous, even if only one commit matches. An explicit `tag`
+still selects the tag. A fresh partial clone during Install can ask its
+own source for an exact full ID outside the advertised branches and tags.
+Check, Preview and Update still require reachability after their fetch.
+
 The network fetch itself may need a missing blob to complete a thin pack.
 For that command only, [Git 2.46 and later](https://raw.githubusercontent.com/git/git/v2.46.0/Documentation/config/remote.txt)
 can reset the list of URLs for `origin` to the selected source. With older
@@ -864,28 +875,36 @@ After a repository moves, a partial clone can already have the target commit
 but lack some of its files. Even `read-tree --dry-run` can ask the old origin
 for those files. Before an ordinary or forced checkout from a new source,
 Update lists missing objects in the target tree and requests them by ID
-from the new URL. Git cannot fetch more objects during checkout preflight
-or the forced discard. If the object download fails, the old source,
+from the new URL. Disable Git's lazy fetches during checkout preflight,
+checkout and forced discard. If the object download fails, the old source,
 checkout and pin stay intact. Preview skips this step and labels missing
 contents.
 
-Checkout filters can make their own requests. During a forced discard,
-give filters such as Git LFS the new `origin` URL for that command only.
+Checkout filters can make their own requests. During each checkout,
+including a forced discard, give filters such as Git LFS the new `origin`
+URL for that command only.
 Before Git 2.46, this appends the URL. A filter that uses the first URL
 can still contact the previous source. Configure that filter for the new
 source or upgrade Git before retrying. Preview runs no checkout filters.
 
-On a source change, Update fetches by URL first. Wait for target resolution,
-required signature checks and checkout preflight before switching sources.
-Otherwise a refused update could pair the installed commit with the new URL
-in the lockfile. Import the fetched tags locally first, without pruning or
-forcing them, then refresh and prune the tracking branches and set `origin`.
-This keeps a tag conflict from changing the tracking branches. A forced
-discard can itself refuse a local file. In that case check the ref imports
-with `--dry-run` first and wait for a successful discard before applying
-them. The switch and checkout are separate Git operations. An interruption
-after the switch can still leave the new URL with the old HEAD. Restore
-uses the lockfile.
+On a source change, Update fetches by URL and checks the target and any
+required signature. Check [linked worktrees](https://git-scm.com/docs/git-worktree)
+before risking local edits. A branch can become busy after that check,
+and `read-tree --dry-run` cannot predict every checkout refusal. Test the
+ref imports with `--dry-run`. Also compare tag paths because a dry run
+misses conflicts such as `v1` and `v1/beta`. Wait for checkout to succeed
+and HEAD to match the target before publishing the refs. Import tags
+without pruning or forcing them, then refresh and prune the tracking
+branches and set `origin`. This keeps a tag conflict from changing the
+tracking branches.
+
+The checkout and source switch are separate Git operations. If a run
+stops between them, HEAD may have moved while the old URL remains. The
+checkout marker holds the plugin back in a normal clone. Every lockfile
+writer keeps the previous pin until the configured or expanded fetch URL
+matches the spec. This also covers a missing remote and a detached HEAD,
+where filling in the URL or branch from the spec would mix the two sources.
+Retry Update to finish the switch. Restore uses the lockfile.
 
 **Trade-offs:** Fetched objects are no longer kept alive by refs, so each check downloads new
 commits again until an update fetches them, and gc can drop them in between. Fetching a different

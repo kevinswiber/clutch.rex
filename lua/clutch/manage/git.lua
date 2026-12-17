@@ -17,7 +17,7 @@ local M = {}
 ---@field branch? string
 ---@field tag? string
 ---@field tag_oid? string Object found at the fetched tag, before peeling it to a commit
----@field source_ns? string Private refs to adopt only after checkout preflight
+---@field source_ns? string Private refs to adopt after the checkout succeeds
 
 local GIT_ENV = {
   GIT_TERMINAL_PROMPT = "0",
@@ -226,13 +226,19 @@ function M.is_repo(dir)
 end
 
 ---@param dir string
+---@param configured? boolean Read the first fetch URL as stored, before Git's URL rewrites
 ---@return string?
-function M.get_origin(dir)
+function M.get_origin(dir, configured)
   if not M.is_repo(dir) then
     return nil
   end
-  local res = M.exec({ "remote", "get-url", "origin" }, { cwd = dir, timeout = 5 })
-  if res and res.ok then
+  local args = configured and { "config", "--null", "--get-all", "remote.origin.url" }
+    or { "remote", "get-url", "origin" }
+  local res = M.exec(args, { cwd = dir, timeout = 5 })
+  if res and res.ok and not res.truncated then
+    if configured then
+      return res.stdout:match("^([^%z]+)%z")
+    end
     local url = Util.trim(res.stdout)
     if url ~= "" then
       return url
@@ -490,7 +496,7 @@ end
 ---@return string[]?
 local function list_refs(dir, prefix)
   local res = M.read_objects(dir, { "for-each-ref", "--format=%(refname)", prefix })
-  if not res or not res.ok then
+  if not res or not res.ok or res.truncated then
     return nil
   end
   local out = {}
@@ -528,15 +534,45 @@ local function ref_commit(dir, ref, ns)
   end
 end
 
+-- rev-parse <prefix> prefers a tag over an abbreviated object ID.
+-- Enumerate objects only, before checking reachability. Even two SHA-1
+-- lines exceed the limit, while one SHA-256 line fits.
+local function commit_by_id(dir, prefix, allow_fetch)
+  if #prefix < 4 or #prefix > 64 then
+    return nil, "A commit ID needs at least four hexadecimal digits and cannot exceed a full SHA"
+  end
+  prefix = prefix:lower()
+  -- A fresh partial clone can ask its own origin for a full commit ID
+  -- outside the advertised branches and tags. Accept only that exact ID.
+  if allow_fetch and M.is_full_sha(prefix) and M.rev_parse(dir, prefix) == prefix then
+    return prefix
+  end
+  local res = M.read_objects(dir, { "rev-parse", "--disambiguate=" .. prefix }, false, 80)
+  if not res or not res.ok then
+    return nil
+  end
+  if res.truncated or Util.trim(res.stdout):find("\n", 1, true) then
+    return nil, "The commit prefix is ambiguous. Use a longer commit ID"
+  end
+  local oid = sha_or_nil(res.stdout)
+  if oid and oid:sub(1, #prefix) == prefix and local_commit(dir, oid) == oid then
+    return oid
+  end
+end
+
 -- A commit may already be cached. Require a fetched branch or tag whose
 -- history contains that commit, including when the spec uses a short SHA.
 local function source_commit(dir, ref, ns)
-  if not ns then
+  local sha, err
+  if ref:match("^%x+$") then
+    sha, err = commit_by_id(dir, ref, not ns)
+  elseif not ns then
     return M.rev_parse(dir, ref)
+  else
+    sha = local_commit(dir, ref)
   end
-  local sha = local_commit(dir, ref)
-  if not sha then
-    return nil
+  if not sha or not ns then
+    return sha, err
   end
   local res = M.read_objects(dir, {
     "for-each-ref",
@@ -568,8 +604,11 @@ function M.resolve_target(plugin, opts)
   local tag_prefix = ns and (ns .. "tags/") or "refs/tags/"
   local commit = opts.commit or plugin.commit
   if type(commit) == "string" and commit ~= "" then
-    local sha = source_commit(dir, commit, ns)
+    local sha, err = source_commit(dir, commit, ns)
     if not sha then
+      if err then
+        return nil, err
+      end
       if ns then
         return nil, "Could not verify the specified commit against the fetched branches or tags"
       end
@@ -866,15 +905,80 @@ function M.fetch_checkout_objects(plugin, commit)
   return true
 end
 
---- Publish only a source we have resolved and are ready to check out. A
---- conflicting tag must stop the switch before the tracking branches move.
+--- Check before changing files, especially before discarding local edits.
+--- Git checks again at checkout, which can still lose a race with another worktree.
+---@param dir string
+---@param branch string
+---@return boolean ok
+---@return string? err
+function M.branch_available(dir, branch)
+  local list, err = M.read_objects(dir, { "worktree", "list", "--porcelain" })
+  if not list or not list.ok then
+    return false, exec_error(list, err, "git worktree list")
+  end
+  if list.truncated or not list.stdout:match("^worktree ") then
+    return false, "Could not read the list of Git worktrees"
+  end
+  local ref = "refs/heads/" .. branch
+  local count = 0
+  for line in list.stdout:gmatch("[^\r\n]+") do
+    if line == "branch " .. ref then
+      count = count + 1
+    end
+  end
+  if count == 0 then
+    return true
+  end
+  local head = M.read_objects(dir, { "symbolic-ref", "--quiet", "HEAD" })
+  if count == 1 and head and head.ok and not head.truncated and Util.trim(head.stdout) == ref then
+    return true
+  end
+  return false, ("Branch %s is already checked out in another worktree"):format(branch)
+end
+
+-- A dry-run fetch detects a moved tag but never tries to create its ref.
+-- Git cannot keep both a tag and a directory of tags at the same path.
+local function check_tag_paths(dir, ns)
+  local incoming = list_refs(dir, ns .. "tags/")
+  if not incoming then
+    return false, "Could not list the fetched tags"
+  end
+  if #incoming == 0 then
+    return true
+  end
+  local existing = list_refs(dir, "refs/tags/")
+  if not existing then
+    return false, "Could not list the local tags"
+  end
+  local tags = {}
+  for _, tag in ipairs(Util.list_extend(existing, incoming)) do
+    tags[tag] = true
+  end
+  for tag in pairs(tags) do
+    for slash in tag:gmatch("()/") do
+      local parent = tag:sub(1, slash - 1)
+      if tags[parent] then
+        return false, ("Conflicting tag names %s and %s. Resolve the conflict before updating"):format(parent, tag)
+      end
+    end
+  end
+  return true
+end
+
+--- Check for conflicting refs before checkout. Publish only after success.
 --- Prune branches separately so a tag deleted upstream stays in the checkout.
 ---@param plugin table
 ---@param ns string
----@param dry_run? boolean Check for ref conflicts before discarding tracked edits
+---@param dry_run? boolean
 ---@return boolean ok
 ---@return string? err
 function M.adopt_source(plugin, ns, dry_run)
+  if dry_run then
+    local ok, err = check_tag_paths(plugin.dir, ns)
+    if not ok then
+      return false, err
+    end
+  end
   local function copy(refspec, prune)
     local args = { "fetch", "--no-recurse-submodules", "--no-tags", prune and "--prune" or "--no-prune" }
     if dry_run then
@@ -2236,8 +2340,8 @@ end
 --- Before changing files in a checkout with a .git directory, persist its hold-back marker.
 --- Ordinary checkouts record their target even when submodules are disabled. It stays until
 --- `update_submodules` succeeds, so a run that dies after the checkout leaves the plugin held
---- back and a later update or restore finishes the job. A checkout git refuses removes a mark
---- it wrote.
+--- back and a later update or restore finishes the job. Only a refusal before dispatch can
+--- remove this run's mark.
 ---
 --- While a forced discard is unfinished (`M.DISCARD_RECORD`), only a forced checkout runs: the
 --- files may hold some of the discard's changes, which only a forced run takes back.
@@ -2327,14 +2431,6 @@ function M.checkout(plugin, target, opts)
 
   local function body()
     if discard then
-      -- The forced checkout itself can still refuse an untracked path.
-      -- Check the refs now, but keep the old source until it succeeds.
-      if target.source_ns then
-        local ok, err = M.adopt_source(plugin, target.source_ns, true)
-        if not ok then
-          return refused(err)
-        end
-      end
       -- Its record stays until HEAD has moved too, holding the plugin back if this run stops.
       if opts.before_write then
         opts.before_write()
@@ -2346,12 +2442,6 @@ function M.checkout(plugin, target, opts)
       st.changed = dchanged == true
       if not ok then
         return refused(err)
-      end
-      if target.source_ns then
-        ok, err = M.adopt_source(plugin, target.source_ns)
-        if not ok then
-          return refused(err)
-        end
       end
       -- The index and the files are at the target now, but HEAD isn't. A checkout from there
       -- isn't reliable: where a directory at HEAD became a file, git with `core.ignorecase`
@@ -2390,12 +2480,6 @@ function M.checkout(plugin, target, opts)
       if blocker or problem then
         return refused(problem or ("An ignored file would be overwritten by checkout: " .. blocker))
       end
-      if target.source_ns then
-        local ok, source_err = M.adopt_source(plugin, target.source_ns)
-        if not ok then
-          return refused(source_err)
-        end
-      end
       if mark then
         local ok, merr = begin_checkout(mark, sha)
         if not ok then
@@ -2407,7 +2491,11 @@ function M.checkout(plugin, target, opts)
       end
       st.changed = true
     end
-    local res, err = M.exec(args, { cwd = dir })
+    if target.source_ns then
+      -- Let filters see the selected source without changing origin on disk.
+      args = Util.list_extend(origin_flags(plugin.url), args)
+    end
+    local res, err = M.exec(args, { cwd = dir, env = target.source_ns and offline_env() or nil })
     if not res or not res.ok then
       err = exec_error(res, err, "git checkout")
       local now = M.head_commit(dir)
@@ -2424,6 +2512,12 @@ function M.checkout(plugin, target, opts)
         ),
         true,
         true
+    end
+    if target.source_ns then
+      local ok, source_err = M.adopt_source(plugin, target.source_ns)
+      if not ok then
+        return false, source_err, true, true
+      end
     end
     if branch then
       -- What `checkout -B <branch> origin/<branch>` would have set up. Before the record goes:

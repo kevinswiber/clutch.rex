@@ -277,9 +277,9 @@ end
 function M.compare(plugin, ns)
   local head = Git.read_objects(plugin.dir, { "rev-parse", "--verify", "HEAD^{commit}" }, false, 80)
   local current = head and head.ok and not head.truncated and Util.trim(head.stdout)
-  local target = Git.resolve_target(plugin, { ns = ns })
+  local target, reason = Git.resolve_target(plugin, { ns = ns })
   if not target and type(plugin.commit) == "string" and plugin.commit ~= "" then
-    return nil, "Could not verify the specified commit against the fetched branches or tags"
+    return nil, reason
   end
   if not Git.is_full_sha(current) or not target or not Git.is_full_sha(target.commit) then
     return nil, "Could not resolve the current and proposed commits"

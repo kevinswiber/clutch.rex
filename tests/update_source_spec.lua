@@ -123,6 +123,10 @@ local function rejected(name)
   local fork = T.make_repo("new_" .. name, "new_" .. name)
   if name == "conflict" then
     TestGit.run(old.work, { "tag", "v1.0.0" })
+  elseif name == "prefix" then
+    TestGit.run(old.work, { "tag", "release" })
+  elseif name == "parent" then
+    TestGit.run(old.work, { "tag", "release/beta" })
   end
   local p = install(name, old)
   local pin = assert(Fs.read_file(Config.options.lockfile))
@@ -133,6 +137,8 @@ local function rejected(name)
     TestGit.run(fork.work, { "tag", "-a", "-m", "unsigned", "v2.0.0" })
     p.version = "*"
     p.verify_signature = true
+  elseif name == "prefix" or name == "parent" then
+    TestGit.run(fork.work, { "tag", name == "prefix" and "release/beta" or "release" })
   else
     TestGit.run(fork.work, { "tag", "v1.0.0" })
     p.version = "*"
@@ -144,13 +150,14 @@ local function rejected(name)
     check(update.failed[1].error:find("Signature verification failed", 1, true))
   end
   eq(Git.head_commit(p.dir), old.head())
+  eq(Git.incomplete_reason(p), nil)
   eq(Git.get_origin(p.dir), old.url)
   eq(TestGit.run(p.dir, { "rev-parse", "refs/remotes/origin/main" }), old.head())
   eq(Fs.read_file(Config.options.lockfile), pin)
   no_refs(p)
 end
 
-for _, refusal in ipairs({ "signature", "conflict", "dirty" }) do
+for _, refusal in ipairs({ "signature", "conflict", "prefix", "parent", "dirty" }) do
   T.test(refusal .. " refusal keeps the previous source, tracking branch and pin", function()
     rejected(refusal)
   end)

@@ -502,6 +502,14 @@ T.test("shell overview, review, approval and revocation stay with the plugin", f
     f.run("clutch_shell", { "remote", "plugin:one", "revoke" })
     eq(table.concat(changed, ","), "approve,revoke")
     eq(f.menus[#f.menus].title, "Remote · ubuntu · Shell Hooks: one")
+    f.replace(Manage, "shell_approve", function()
+      f.on_host()
+      return false, "snapshot failed", true
+    end)
+    f.run("clutch_shell", { "remote", "plugin:one", "approve" })
+    local row = f.menus[#f.menus].items[1]
+    eq(row.title, "Approved, with problems")
+    eq(row.subtitle, "snapshot failed")
   end)
 end)
 
