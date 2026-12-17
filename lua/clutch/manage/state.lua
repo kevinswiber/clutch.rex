@@ -5,12 +5,12 @@
 --
 -- Per configured remote plugin, and for clutch.rex itself:
 --   present  whether its directory is there (the load's `_.installed`)
---   git      what its `.git` is (`Git.git_kind`) and its HEAD commit (`Git.head_commit`)
+--   git      what its `.git` is (`Git.git_kind`) and its HEAD commit (`Git.current_commit`)
 --   hold     why the load would hold it back: an unfinished forced discard, the submodule mark,
 --            or `.git` unreadable (`Git.incomplete_reason`), else why it needs a build
 --            (`Builds.needs_build`, judged by builds.json as it is on disk)
 --   pin      under `strict_lockfile`, the commit its lockfile entry pins (or why it can't)
--- Only file opens: no process, no module cache (builds.json and the lockfile are read afresh).
+-- Read files afresh, using offline Git for HEAD only if the file reader cannot resolve it.
 -- Local, dev, and virtual plugins are left out: a load reads their files, not state clutch.rex
 -- writes; a build that writes into one is noted before it runs instead.
 
@@ -58,17 +58,18 @@ local function plugin_state(plugin, records, pinned, me)
   local dir = plugin.dir
   local present = Fs.present(dir) == true
   local kind, why = Git.git_kind(dir)
+  local head = (kind == "dir" or kind == "gitfile") and Git.current_commit(dir) or nil
   local st = {
     dir = dir,
     present = tostring(present),
-    git = tostring(kind) .. (why and (" " .. why) or "") .. " " .. tostring(Git.head_commit(dir)),
+    git = tostring(kind) .. (why and (" " .. why) or "") .. " " .. tostring(head),
     hold = "",
     pin = "",
   }
   if not me and present and not Builds.exempt(plugin) then
     local reason, detail = Git.incomplete_reason(plugin)
     if not reason and plugin.build then
-      reason = Builds.needs_build(plugin, nil, records, true)
+      reason = Builds.needs_build(plugin, head, records, true)
     end
     st.hold = tostring(reason or "") .. (detail and (" " .. detail) or "")
   end

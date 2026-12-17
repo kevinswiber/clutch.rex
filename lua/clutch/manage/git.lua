@@ -466,6 +466,27 @@ function M.rev_parse(dir, ref)
   return nil
 end
 
+--- Resolve a checked-out commit during management work. Config loading uses `head_commit`.
+--- The Git fallback is local and bounded, including in a partial clone.
+---@param dir string
+---@return string?
+function M.current_commit(dir)
+  if type(dir) ~= "string" or dir == "" then
+    return nil
+  end
+  local head = M.head_commit(dir)
+  if head then
+    return head
+  end
+  -- Never discover an enclosing repository when this plugin has no usable .git.
+  -- An explicit gitdir also accepts the gitdir: file of a linked worktree.
+  local res = M.read_objects(dir, { "--git-dir=.git", "rev-parse", "--verify", "HEAD^{commit}" }, nil, 128)
+  if res and res.ok and not res.truncated then
+    return sha_or_nil(Util.trim(res.stdout))
+  end
+  return nil
+end
+
 --- Check and Update resolve from this fetch's own refs. Local tracking
 --- branches can be remapped and tags can outlive their source.
 M.CHECK_ROOT = "refs/clutch/check/"
@@ -1812,6 +1833,13 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
       return fs_fail(err)
     end
   end
+  -- Reftable keeps each worktree's HEAD in its own table. Make that storage before
+  -- invoking Git so a private HEAD can never use the common directory's table.
+  -- File refs ignore this empty directory, including on older Git versions.
+  ok, err = Fs.mkdir(Util.join(private, "reftable"))
+  if not ok then
+    return fs_fail(err)
+  end
   ok, err = lock_index(gitdir, private, st.token)
   if not ok then
     return false, err
@@ -1851,6 +1879,14 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
       return nil, exec_error(res, rerr, "git " .. args[1])
     end
     return Util.trim(res.stdout), nil
+  end
+
+  -- The plain HEAD above makes the directory recognizable to Git. Git must write
+  -- the actual private HEAD using the configured ref backend.
+  local initialized
+  initialized, err = run({ "update-ref", "--no-deref", "HEAD", head })
+  if not initialized then
+    return false, err
   end
 
   --- Run `prefix` followed by `paths`, a batch of paths at a time.
@@ -2137,9 +2173,10 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
   if not saved then
     return false, err
   end
-  ok, err = Fs.write_in_dir(Util.join(private, "HEAD"), saved .. "\n")
-  if not ok then
-    return fs_fail(err)
+  local saved_head
+  saved_head, err = run({ "update-ref", "--no-deref", "HEAD", saved })
+  if not saved_head then
+    return false, err
   end
   local res, rerr = M.exec(
     { "update-ref", "--create-reflog", "-m", "clutch.rex: discard", M.DISCARDED_REF, saved },
@@ -2943,7 +2980,7 @@ function M.checkout(plugin, target, opts)
     local res, err = M.exec(args, { cwd = dir, env = target.source and offline_env() or nil })
     if not res or not res.ok then
       err = exec_error(res, err, "git checkout")
-      local now = M.head_commit(dir)
+      local now = M.current_commit(dir)
       return false, "The checkout stopped partway: " .. err, st.moved or (now and info_head and now ~= info_head), true
     end
     -- HEAD has moved: from here on a failure is reported with `moved`.

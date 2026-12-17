@@ -546,6 +546,10 @@ of [its repository](https://github.com/kevinswiber/clutch.rex).
 
 ## Build steps
 
+Git reftable checkouts support forced updates and build records. Management operations resolve
+their current commit through Git. The build check at startup reads refs directly. Run Check or Build
+to detect a commit moved outside Clutch when the build step itself has not changed.
+
 A managed plugin's `build` runs after install and whenever Update or Restore
 moves it to a different commit. A failed build, a different commit (even after
 a manual `git pull`), or a change to the build command makes the plugin need
