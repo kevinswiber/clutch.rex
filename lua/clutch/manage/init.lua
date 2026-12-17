@@ -634,8 +634,13 @@ local function update_refs(plugin, origin_dir)
   end
   -- A source switch publishes the tracking refs only after checkout.
   if origin_dir then
-    refs.refspecs = Git.update_refspecs(origin_dir, refs.ns)
-    refs.separate = not refs.refspecs
+    local ordinary, err = Git.ordinary_refspecs(origin_dir, refs.ns)
+    if not ordinary then
+      return nil, err
+    end
+    refs.ordinary = ordinary
+    refs.refspecs = ordinary.fetch
+    refs.separate = #ordinary.exclusions > 0
   else
     local source, err = Git.source_refspecs(plugin.dir, refs.ns)
     if not source then
@@ -654,10 +659,19 @@ local function with_update_target(plugin, refs, apply, fetched, err)
       return nil, err or "Fetch failed"
     end
     if refs.separate then
-      local results = Runner.run_parallel({ check_job(plugin, refs.ns) }, { verb = "fetching" })
+      local results = Runner.run_parallel(
+        { check_job(plugin, refs.ns, refs.ordinary and refs.ordinary.extra) },
+        { verb = "fetching" }
+      )
       local result = results[plugin.name]
       if not result or not result.ok then
         return nil, result and result.error or "Could not fetch the source's branches and tags"
+      end
+    end
+    if refs.ordinary then
+      local ok, why = Git.publish_ordinary(plugin, refs.ordinary)
+      if not ok then
+        return nil, why
       end
     end
     local target, reason = Git.resolve_target(plugin, refs)
@@ -1050,7 +1064,7 @@ local function update_me(me, summary, named)
     if not refs then
       return nil, ref_err
     end
-    return with_update_target(st, refs, nil, Git.fetch(st, refs.refspecs))
+    return with_update_target(st, refs, nil, Git.fetch(st, refs.refspecs, refs.ordinary ~= nil))
   end, before.commit)
   if err then
     summary.failed[#summary.failed + 1] = { name = me.name, error = err }
@@ -1139,7 +1153,7 @@ local function update_unlocked(opts)
         jobs[#jobs + 1] = refs.source and check_job(plugin, refs.ns, refs.source.extra)
           or {
             name = plugin.name,
-            argv = Git.fetch_argv(plugin, refs.refspecs),
+            argv = Git.fetch_argv(plugin, refs.refspecs, refs.ordinary ~= nil),
             cwd = plugin.dir,
             env = GIT_ENV,
             timeout = Config.options.git.timeout or 120,

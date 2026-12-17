@@ -6,6 +6,7 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 
 local Config = require("clutch.core.config")
 local Git = require("clutch.manage.git")
+local Fs = require("clutch.core.fs")
 local TestGit = require("helpers.git")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
@@ -109,7 +110,29 @@ T.test("case variants that conflict on disk stop a source switch even at the sam
   TestGit.run(fork.work, { "branch", "PR" })
   p.branch = "matching"
   eq(TestGit.run(fork.work, { "rev-parse", "matching" }), TestGit.run(p.dir, { "rev-parse", "HEAD" }))
-  refused(p, old, file)
+  if TestGit.run(p.dir, { "rev-parse", "--show-ref-format" }) == "reftable" then
+    local result = clutch.update({ plugins = p.name })
+    eq(#result.failed, 0, Util.inspect(result.failed))
+    eq(TestGit.run(p.dir, { "rev-parse", "refs/remotes/origin/PR" }), fork.head())
+    eq(
+      TestGit.run(p.dir, { "rev-parse", "refs/remotes/origin/pr/1" }),
+      TestGit.run(fork.work, { "rev-parse", "refs/pull/1/head" })
+    )
+  else
+    -- core.ignorecase already establishes ASCII equivalence for file refs.
+    -- Replacing just one folded key with its marker makes it order-dependent
+    -- on case-sensitive volumes.
+    F.patched(Fs, "read_all", function(read)
+      return function(path, ...)
+        if path:find("/.clutch-paths-", 1, true) then
+          return nil, "unexpected ASCII spelling probe", false
+        end
+        return read(path, ...)
+      end
+    end, function()
+      refused(p, old, file)
+    end)
+  end
 end)
 
 T.test("an incomplete tracking ref list stops before forced discard", function()

@@ -853,6 +853,30 @@ fetch for every selector. A custom [fetch mapping](https://git-scm.com/docs/git-
 can put the tip of a different branch at `origin/release`. Only the fetched
 `refs/heads/release` can supply the commit for `branch = "release"`.
 
+Revisited 2026-12-17 for ordinary tag imports. An unchanged source could
+publish a Unicode tag onto an equivalent local path before checking it.
+Ordinary Update now stages its configured fetch mappings as well as its
+selector refs. It checks the projected paths on the checkout's ref volume,
+then imports from that snapshot locally. Automatic tag imports do not prune
+local-only tags. Explicit mappings keep their force flags, exclusions and
+pruning behavior. Empty fetch refmaps prevent Git from opportunistically
+publishing tracking refs during the private fetch. This adds local Git
+commands to ordinary updates and retains the existing second fetch when
+exclusions would hide selector refs. It avoids an unguarded second remote
+fetch between the spelling check and tag publication.
+
+The replay keeps Git's prior distinction for `pruneTags` configuration.
+The former explicit tracking fetch ignored it, while the configured-fetch
+fallback honored it. Exclusions stay as patterns rather than expanding the
+command line with every matching ref. Excluded custom wildcard sources stay
+filtered during network fetches. An excluded exact custom source is fetched
+individually for the local replay, since Git needs it present before applying
+its negative refspec. This can transfer that one source's objects. Heads and
+tags already have the complete selector snapshot. Git prunes an excluded
+exact destination but preserves exclusions under wildcard mappings, so the
+preflight models both behaviors. Unqualified wildcard destinations are refused
+because Git otherwise ignores their expanded names as invalid local refs.
+
 Choose the branch name before fetching. Without `origin/HEAD` or a local
 branch, fetching a new `origin/main` can change the fallback from `master`
 to `main`. Read symbolic refs by full name because importing a tag named

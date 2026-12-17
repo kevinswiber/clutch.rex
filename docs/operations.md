@@ -317,8 +317,19 @@ pull requests a separate destination in `remote.origin.fetch` and retry.
 On some volumes, a local tag named `τέλος` and an incoming tag named
 `ΤΈΛΟΣ` use the same file. The local tag also blocks `ΤΈΛΟΣ/v2`, which
 needs a directory there. Update checks how the checkout stores those
-names and stops before changing either tag if their paths conflict.
-Choose distinct names or back up and rename the local tag before retrying.
+names and stops before changing either tag if their paths conflict, including
+when the source URL has not changed. It fetches ordinary updates into private
+refs and checks the planned imports before publishing tags or tracking refs,
+discarding edits, checking out files or running a build. The previous pin stays
+in place when this check fails. Explicit tag mappings retain their force and
+pruning settings, while tags fetched implicitly retain local-only tags.
+The same distinction applies to `pruneTags` configuration. It applies when
+custom mappings or exclusions required a configured fetch, but a standard
+tracking mapping keeps local-only tags as before. Exact destinations such as
+`mirror`, `tags/nightly` and `remotes/team/main` follow Git's fetch namespace
+rules. Wildcard destinations must start with `refs/`.
+Reftable checkouts keep distinct tag spellings even when `core.ignorecase`
+is true. Choose distinct names or back up and rename the local tag before retrying.
 
 After a default branch rename, `origin/HEAD` may still point to a branch
 that Git pruned. It can block a new `origin/HEAD/topic` even when

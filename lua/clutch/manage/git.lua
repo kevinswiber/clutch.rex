@@ -743,33 +743,112 @@ local function fetch_mappings(dir)
   return res.ok and res.stdout or ""
 end
 
+-- A refspec has at most one '*'. Return the text it matched, or the
+-- empty string for an exact match. Ref names can contain Lua metacharacters.
+local function ref_capture(pattern, ref)
+  local star = pattern:find("*", 1, true)
+  if not star then
+    return pattern == ref and "" or nil
+  end
+  local last = #ref - (#pattern - star)
+  if
+    last >= star - 1
+    and ref:sub(1, star - 1) == pattern:sub(1, star - 1)
+    and ref:sub(last + 1) == pattern:sub(star + 1)
+  then
+    return ref:sub(star, last)
+  end
+end
+
+local function mapped_ref(from, to, ref)
+  local capture = ref_capture(from, ref)
+  if capture then
+    return (to:gsub("%*", function()
+      return capture
+    end))
+  end
+end
+
 local DEFAULT_MAPPING = "+refs/heads/*:refs/remotes/origin/*"
 local TRACKING_MAPPING = "^(%+?)([^:]+):(refs/remotes/[^:]+)$"
 local MAX_REFSPEC_BYTES = 8192
 
---- Explicit refspecs determine what --prune covers. Keep the complete
---- mapping so origin/topic can become origin/topic/next without dropping
---- e.g. origin/pr/1 fetched from refs/pull/1/head. An exclusion would
---- filter the private refs too. Only copy fully qualified remote-tracking
---- mappings into argv, with room left for quoting on Windows. Otherwise
---- let Git do its normal fetch and fetch the private refs separately.
----@param dir string
----@param ns string
----@return string[]? refspecs
-function M.update_refspecs(dir, ns)
-  local mappings = fetch_mappings(dir)
-  if not mappings or #mappings > MAX_REFSPEC_BYTES then
-    return nil
+--- Stage ordinary fetch sources before publishing any refs. Their own
+--- names keep custom destinations out of target resolution.
+function M.ordinary_refspecs(dir, ns)
+  local mappings, err = fetch_mappings(dir)
+  if not mappings then
+    return nil, err
   end
-  local specs = {}
+  -- The old ordinary fetch supplied explicit refspecs only for bounded,
+  -- fully qualified tracking mappings. Git ignores pruneTags in that form.
+  local configured_fetch = #mappings > MAX_REFSPEC_BYTES
   for spec in mappings:gmatch("[^%z]+") do
     if not spec:match("^%+?refs/") or not spec:match(TRACKING_MAPPING) then
-      return nil
+      configured_fetch = true
     end
-    specs[#specs + 1] = spec
   end
-  fetch_refs(specs, ns)
-  return specs
+  local prune_tags = M.read_objects(dir, { "config", "--bool", "--get", "remote.origin.pruneTags" })
+  if prune_tags and prune_tags.code == 1 then
+    prune_tags = M.read_objects(dir, { "config", "--bool", "--get", "fetch.pruneTags" })
+  end
+  if not prune_tags or prune_tags.truncated or (not prune_tags.ok and prune_tags.code ~= 1) then
+    return nil, "Could not read tag pruning configuration"
+  end
+  if configured_fetch and Util.trim(prune_tags.stdout) == "true" then
+    mappings = mappings .. "refs/tags/*:refs/tags/*\0"
+  end
+  if #mappings > MAX_REFSPEC_BYTES then
+    return nil, "The remote.origin.fetch mappings are too long to update safely"
+  end
+  local plan = { ns = ns, fetch = {}, mappings = {}, exclusions = {}, extra = {}, exact = {} }
+  for spec in mappings:gmatch("[^%z]+") do
+    if spec:sub(1, 1) == "^" then
+      plan.exclusions[#plan.exclusions + 1] = spec:sub(2)
+      plan.fetch[#plan.fetch + 1] = spec
+    else
+      local force, from, to = spec:match("^(%+?)([^:]+):(.+)$")
+      if not from then
+        -- A source-only mapping fetches objects without publishing a ref.
+        plan.fetch[#plan.fetch + 1] = spec
+      else
+        if not to:match("^refs/") then
+          if to:find("*", 1, true) then
+            return nil, "Use a fully qualified wildcard destination in remote.origin.fetch before updating"
+          end
+          if to:match("^heads/") or to:match("^tags/") or to:match("^remotes/") then
+            to = "refs/" .. to
+          else
+            to = "refs/heads/" .. to
+          end
+        end
+        local staged = ns .. "mapped/" .. from
+        plan.fetch[#plan.fetch + 1] = "+" .. from .. ":" .. staged
+        plan.mappings[#plan.mappings + 1] = { from = from, to = to, staged = staged, force = force }
+      end
+    end
+  end
+  for _, mapping in ipairs(plan.mappings) do
+    if
+      not mapping.from:find("*", 1, true)
+      and not mapping.from:match("^refs/heads/")
+      and not mapping.from:match("^refs/tags/")
+    then
+      for _, pattern in ipairs(plan.exclusions) do
+        if ref_capture(pattern, mapping.from) then
+          local staged = ns .. "excluded/" .. mapping.from
+          plan.extra[#plan.extra + 1] = "+" .. mapping.from .. ":" .. staged
+          plan.exact[mapping.from] = staged
+          break
+        end
+      end
+    end
+  end
+  fetch_refs(plan.fetch, ns)
+  if #table.concat(plan.fetch, " ") > MAX_REFSPEC_BYTES or #table.concat(plan.extra, " ") > MAX_REFSPEC_BYTES then
+    return nil, "The staged fetch mappings are too long to update safely"
+  end
+  return plan
 end
 
 --- A source change must wait for checkout before publishing tracking refs.
@@ -836,12 +915,16 @@ end
 --- refs, without pruning tags the user kept locally.
 ---@param plugin table
 ---@param refspecs? string[]
+---@param private? boolean Stage refs without automatic public imports
 ---@return string[]
-function M.fetch_argv(plugin, refspecs)
+function M.fetch_argv(plugin, refspecs, private)
   local argv = { M.bin() }
   Util.list_extend(argv, M.safe_flags())
   argv[#argv + 1] = "fetch"
-  argv[#argv + 1] = "--tags"
+  argv[#argv + 1] = private and "--no-tags" or "--tags"
+  if private then
+    Util.list_extend(argv, { "--refmap=", "--no-prune-tags" })
+  end
   argv[#argv + 1] = "--prune"
   if plugin.submodules ~= false then
     argv[#argv + 1] = "--recurse-submodules=on-demand"
@@ -1056,32 +1139,6 @@ function M.branch_available(dir, branch)
   return false, ("Branch %s is already checked out in another worktree"):format(branch)
 end
 
--- A refspec has at most one '*'. Return the text it matched, or the
--- empty string for an exact match. Ref names can contain Lua metacharacters.
-local function ref_capture(pattern, ref)
-  local star = pattern:find("*", 1, true)
-  if not star then
-    return pattern == ref and "" or nil
-  end
-  local last = #ref - (#pattern - star)
-  if
-    last >= star - 1
-    and ref:sub(1, star - 1) == pattern:sub(1, star - 1)
-    and ref:sub(last + 1) == pattern:sub(star + 1)
-  then
-    return ref:sub(star, last)
-  end
-end
-
-local function mapped_ref(from, to, ref)
-  local capture = ref_capture(from, ref)
-  if capture then
-    return (to:gsub("%*", function()
-      return capture
-    end))
-  end
-end
-
 -- for-each-ref silently omits symbolic refs whose targets disappeared.
 -- Git's replacement-ref iterator includes broken refs, even on reftable.
 -- Point only this read-only listing at refs/ and keep replacements off.
@@ -1115,6 +1172,7 @@ end
 -- Compare components so the same check covers a ref and its ancestors.
 local function ref_components(dir, writes, ignore_case)
   local keys, probes, ascii = {}, {}, {}
+  local check_backend = false
   for name in pairs(writes) do
     for part in name:gmatch("[^/]+") do
       if not keys[part] then
@@ -1128,8 +1186,14 @@ local function ref_components(dir, writes, ignore_case)
           local folded = part:lower()
           -- A checkout can move to a different volume without a change
           -- to core.ignorecase. Check competing ASCII spellings there too.
-          if not ignore_case and ascii[folded] then
-            probes[part] = true
+          if ascii[folded] then
+            if ignore_case then
+              -- Keep both spellings folded for files, even on a sensitive
+              -- volume. Only reftable can ignore this setting entirely.
+              check_backend = true
+            else
+              probes[part] = true
+            end
           end
           ascii[folded] = true
           keys[part] = ignore_case and folded or part
@@ -1137,7 +1201,7 @@ local function ref_components(dir, writes, ignore_case)
       end
     end
   end
-  if not next(probes) then
+  if not check_backend and not next(probes) then
     return keys
   end
 
@@ -1153,10 +1217,16 @@ local function ref_components(dir, writes, ignore_case)
     root, backend = res.stdout:match("^([^\r\n]+)\r?\n([^\r\n]*)[\r\n]*$")
   end
   if backend == "reftable" then
+    for part in pairs(keys) do
+      keys[part] = part
+    end
     return keys
   end
   if not root or (backend ~= "" and backend ~= "files") then
     return nil, "Could not locate the Git ref store"
+  end
+  if not next(probes) then
+    return keys
   end
   root = Platform.is_abs(root) and root or Util.join(dir, root)
   local scratch = Util.join(root, ".clutch-paths-" .. unique_token())
@@ -1352,6 +1422,202 @@ local function check_tracking_paths(dir, source, ignore_case, unresolved)
     writes[dest] = existing[dest] ~= oid
   end
   return check_ref_paths(dir, writes, "tracking ref", ignore_case, unresolved)
+end
+
+--- Replay an ordinary fetch from its snapshot. Exclusions are projected
+--- onto each staged mapping, including absent sources that pruning considers.
+function M.publish_ordinary(plugin, plan)
+  local dir, ns = plugin.dir, plan.ns
+  local result, reason = M.read_objects(dir, { "for-each-ref", "--format=%(refname)%09%(objectname)%09%(symref)" })
+  if not result or not result.ok or result.truncated then
+    return false, reason or "Could not list Git refs before updating"
+  end
+  local refs, symbolic = {}, {}
+  for line in result.stdout:gmatch("[^\r\n]+") do
+    local ref, oid, sym = line:match("^([^\t]+)\t(%x+)\t(.*)$")
+    if not ref then
+      return false, "Could not parse Git refs before updating"
+    end
+    refs[ref], symbolic[ref] = oid, sym ~= ""
+  end
+  local function source_name(from)
+    if not from:match("^refs/") then
+      for _, prefix in ipairs({ "refs/tags/", "refs/heads/", "refs/remotes/" }) do
+        local full = prefix .. from
+        if refs[ns .. full:sub(6)] then
+          return full
+        end
+      end
+    end
+    return from
+  end
+  local function excluded(from)
+    for _, pattern in ipairs(plan.exclusions) do
+      if ref_capture(pattern, from) then
+        return true
+      end
+      if ref_capture(pattern, source_name(from)) then
+        return true
+      end
+    end
+    return false
+  end
+  local specs, incoming, prunable = {}, {}, {}
+  for _, pattern in ipairs(plan.exclusions) do
+    specs[#specs + 1] = "^" .. ns .. "mapped/" .. pattern
+  end
+  for _, mapping in ipairs(plan.mappings) do
+    local staged = mapping.staged
+    if not mapping.from:find("*", 1, true) and excluded(mapping.from) then
+      -- The first fetch excluded this source. Heads and tags are still
+      -- present in the selector snapshot. Let Git apply the exact negative
+      -- mapping itself, including its existing pruning behavior.
+      local canonical = source_name(mapping.from)
+      if canonical:match("^refs/heads/") or canonical:match("^refs/tags/") then
+        staged = ns .. canonical:sub(6)
+      elseif plan.exact[mapping.from] then
+        staged = plan.exact[mapping.from]
+      end
+      specs[#specs + 1] = "^" .. staged
+    end
+    specs[#specs + 1] = mapping.force .. staged .. ":" .. mapping.to
+    for ref in pairs(refs) do
+      local from = mapped_ref(mapping.to, mapping.from, ref)
+      -- Git prunes an excluded exact destination but retains exclusions
+      -- under wildcard mappings. Keep that distinction in the projection.
+      if from and (not excluded(from) or not mapping.from:find("*", 1, true)) then
+        prunable[ref] = true
+      end
+      local dest = mapped_ref(mapping.staged, mapping.to, ref)
+      if dest and not excluded(mapped_ref(mapping.to, mapping.from, dest)) then
+        incoming[dest] = refs[ref]
+      end
+    end
+  end
+  local will_prune = {}
+  for ref in pairs(prunable) do
+    will_prune[ref] = not incoming[ref] and not symbolic[ref]
+  end
+  -- --tags imports tags without pruning local-only tags. Preserve that
+  -- separately from the user's explicit mappings, which do prune.
+  local tags = { ns .. "tags/*:refs/tags/*" }
+  local other = {}
+  for _, pattern in ipairs(plan.exclusions) do
+    -- The wildcard can span the tags/ prefix. Translate the whole
+    -- pattern so publication omits everything preflight left out.
+    if pattern:match("^refs/") then
+      tags[#tags + 1] = "^" .. ns .. pattern:sub(6)
+    else
+      other[#other + 1] = pattern
+    end
+  end
+  for _, mapping in ipairs(plan.mappings) do
+    if source_name(mapping.from) == mapping.to and mapping.to:match("^refs/tags/") then
+      tags[#tags + 1] = "^" .. ns .. "tags/" .. mapping.to:sub(11)
+    end
+  end
+  local import_tags = false
+  for ref, oid in pairs(refs) do
+    local tag = ref:match("^" .. ns:gsub("([^%w])", "%%%1") .. "tags/(.+)$")
+    if tag then
+      local dest = "refs/tags/" .. tag
+      for _, pattern in ipairs(other) do
+        if ref_capture(pattern, dest) then
+          tags[#tags + 1] = "^" .. ref
+          break
+        end
+      end
+      local mapped = false
+      for _, mapping in ipairs(plan.mappings) do
+        local from = mapped_ref(mapping.to, mapping.from, dest)
+        if from and not excluded(from) and refs[mapped_ref(mapping.from, mapping.staged, from)] then
+          if source_name(from) ~= dest then
+            return false, "Conflicting fetch mappings for " .. dest
+          end
+          mapped = true
+          if source_name(mapping.from) ~= mapping.to then
+            -- Only unusual patterns whose expansion happens to be the
+            -- same name need an individual exclusion.
+            tags[#tags + 1] = "^" .. ref
+          end
+        end
+      end
+      if not excluded(dest) and not mapped then
+        incoming[dest] = oid
+        import_tags = true
+      end
+    end
+  end
+  if not import_tags then
+    tags = {}
+  end
+  local raw = raw_ref_names(dir, ns)
+  if not raw then
+    return false, "Could not check for dangling Git refs before updating"
+  end
+  local writes, unresolved = {}, {}
+  for ref in pairs(refs) do
+    if ref:sub(1, #ns) ~= ns and (not prunable[ref] or incoming[ref] or symbolic[ref]) then
+      writes[ref] = false
+    end
+  end
+  for tag in pairs(raw.tags) do
+    local ref = "refs/tags/" .. tag
+    if not refs[ref] then
+      unresolved[ref] = true
+    end
+  end
+  for ref, oid in pairs(incoming) do
+    writes[ref] = refs[ref] ~= oid or will_prune[ref] == true
+  end
+  local config = M.read_objects(dir, { "config", "--bool", "--get", "core.ignorecase" })
+  if not config or config.truncated or (not config.ok and config.code ~= 1) then
+    return false, "Could not read core.ignorecase before updating"
+  end
+  local ok, err = check_ref_paths(dir, writes, "ref", Util.trim(config.stdout) == "true", unresolved)
+  if not ok then
+    return false, err
+  end
+  if #table.concat(specs, " ") > MAX_REFSPEC_BYTES or #table.concat(tags, " ") > MAX_REFSPEC_BYTES then
+    return false, "The fetched ref mappings are too long to publish safely"
+  end
+  local function copy(mappings, prune, dry)
+    if #mappings == 0 then
+      return true
+    end
+    local args = {
+      "fetch",
+      "--no-tags",
+      "--no-prune-tags",
+      prune and "--prune" or "--no-prune",
+      "--no-recurse-submodules",
+      "--refmap=",
+    }
+    if dry then
+      args[#args + 1] = "--dry-run"
+    end
+    Util.list_extend(args, { "--", "." })
+    Util.list_extend(args, mappings)
+    Oplock.ensure()
+    local res, why = M.exec(args, {
+      cwd = dir,
+      env = { GIT_NO_LAZY_FETCH = "1", GIT_NO_REPLACE_OBJECTS = "1", GIT_ALLOW_PROTOCOL = "file" },
+    })
+    if not res or not res.ok then
+      return false, exec_error(res, why, "Import of fetched refs")
+    end
+    return true
+  end
+  for _, dry in ipairs({ true, false }) do
+    local copied, why = copy(specs, true, dry)
+    if copied then
+      copied, why = copy(tags, false, dry)
+    end
+    if not copied then
+      return false, why
+    end
+  end
+  return true
 end
 
 --- Check for conflicting refs before checkout. Publish only after success.
@@ -3083,10 +3349,11 @@ end
 --- Fetch a single plugin synchronously.
 ---@param plugin table
 ---@param refspecs? string[]
+---@param private? boolean Stage refs without automatic public imports
 ---@return boolean ok
 ---@return string? err
-function M.fetch(plugin, refspecs)
-  local res, err = Process.exec(M.fetch_argv(plugin, refspecs), {
+function M.fetch(plugin, refspecs, private)
+  local res, err = Process.exec(M.fetch_argv(plugin, refspecs, private), {
     cwd = plugin.dir,
     timeout = Config.options.git.timeout or 120,
     env = GIT_ENV,
