@@ -232,7 +232,7 @@ end)
 
 test("job: argv for background runs", function()
   Config.config_file = "/cfg/init.lua"
-  local argv = Job.script_argv("/bin/rex", "sync", { plugin = "a", force = true, reload = false }, "unix:///s.sock")
+  local argv = Job.script_argv("/bin/rex", "sync", { force = true, reload = false }, "unix:///s.sock")
   assert_eq(
     table.concat(argv, " "),
     table.concat({
@@ -245,12 +245,47 @@ test("job: argv for background runs", function()
       "cmd=sync",
       "config=/cfg/init.lua",
       "force=true",
-      "plugin=a",
       "reload=false",
     }, " ")
   )
   assert_true(Job.script_path():find("/bin/clutch.lua$"), Job.script_path())
   assert_true(Fs.is_file(Job.script_path()), "bin/clutch.lua exists at " .. Job.script_path())
+end)
+
+test("named management runs preserve the literal selection, flags and job across rex do", function()
+  Config.config_file = "/cfg/init.lua"
+  for _, cmd in ipairs({ "install", "update", "sync", "build", "restore", "check", "verify" }) do
+    local argv = Job.script_argv("/bin/rex", cmd, {
+      plugin = "null",
+      force = true,
+      reload = false,
+      job = "1-2-3",
+      job_state = "/state",
+    }, "unix:///s.sock")
+    assert_eq(
+      table.concat(argv, " ", 1, #argv - 1),
+      "/bin/rex --autostart=false --server unix:///s.sock do " .. Job.script_path() .. " --args"
+    )
+    local args = assert(Util.json_decode(argv[#argv]))
+    assert_eq(args.cmd, cmd)
+    assert_eq(args.plugin, "null")
+    assert_eq(args.config, Config.config_file)
+    assert_eq(args.force, true)
+    assert_eq(args.reload, false)
+    assert_eq(args.job, "1-2-3")
+    assert_eq(args.job_state, "/state")
+  end
+  local argv = Job.script_argv("/bin/rex", "update", { plugin = { "1e3", "false" } })
+  assert_eq(assert(Util.json_decode(argv[#argv])).plugin, "1e3,false")
+end)
+
+test("a direct script refuses ambiguous selections before loading the config", function()
+  for _, name in ipairs({ 1000, false, "", " , " }) do
+    local out, put = collector()
+    local code = Script.main({ cmd = "update", plugin = name }, { print = put })
+    assert_eq(code, 2)
+    assert_true(table.concat(out):find("--args", 1, true))
+  end
 end)
 
 ---------------------------------------------------------------------------

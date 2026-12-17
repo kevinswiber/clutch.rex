@@ -105,6 +105,51 @@ test("pin, tag, version, and commit apply to clutch.rex, and dropping them track
 
   update_with({ up.url })
   assert_eq(fx.head(me_dir), newest, "back to tracking the default branch")
+
+  -- The staging clone sees the live checkout's branches as origin/*.
+  -- Its private release fetch must still prune a conflicting old branch.
+  TestGit.run(me_dir, { "branch", "topic" })
+  TestGit.run(up.work, { "branch", "topic/new" })
+  local v03 = up.commit("return 'v0.3.0'\n", "v0.3.0", "v0.3.0")
+  upd = update_with({ up.url, version = "*" })
+  assert_eq(#upd.failed, 0, Util.inspect(upd.failed))
+  assert_eq(fx.head(me_dir), v03)
+  assert_eq(TestGit.run(me_dir, { "rev-parse", "refs/remotes/origin/topic/new" }), newest)
+end)
+
+test("the staging clone cannot redirect a branch through a copied fetch mapping", function()
+  local opts = fx.options(Util.join(tmp_root, "mapping"))
+  local me_dir = fx.clone(up.url, Util.join(opts.root, "clutch.rex"))
+  Config.me = me_dir
+  up.commit("return 'other'\n", "other")
+  TestGit.run(up.work, { "branch", "other" })
+  local chosen = up.commit("return 'chosen'\n", "chosen")
+  local mapping = "+refs/heads/other:refs/remotes/origin/main"
+  TestGit.run(me_dir, { "config", "remote.origin.fetch", mapping })
+  clutch.setup({ { up.url, branch = "main" } }, opts)
+  local result = clutch.update()
+  assert_eq(#result.failed, 0, Util.inspect(result.failed))
+  assert_eq(fx.head(me_dir), chosen)
+  assert_eq(fx.read_lock(opts)["clutch.rex"].commit, chosen)
+  assert_eq(TestGit.run(me_dir, { "config", "remote.origin.fetch" }), mapping)
+  assert_eq(TestGit.run(me_dir, { "config", "branch.main.merge" }), "refs/heads/main")
+  assert_eq(TestGit.run(me_dir, { "for-each-ref", "refs/clutch/check/" }), "")
+end)
+
+test("self-update infers the default from the live origin/HEAD even on another local branch", function()
+  local opts = fx.options(Util.join(tmp_root, "default"))
+  local me_dir = fx.clone(up.url, Util.join(opts.root, "clutch.rex"))
+  Config.me = me_dir
+  TestGit.run(me_dir, { "checkout", "-q", "-b", "release" })
+  up.commit("return 'release'\n", "release")
+  TestGit.run(up.work, { "branch", "release" })
+  local chosen = up.commit("return 'default'\n", "default")
+  clutch.setup({ { up.url } }, opts)
+  assert_eq(clutch.check().updates[1].target, chosen:sub(1, 7))
+  local result = clutch.update()
+  assert_eq(#result.failed, 0, Util.inspect(result.failed))
+  assert_eq(fx.head(me_dir), chosen)
+  assert_eq(TestGit.run(me_dir, { "symbolic-ref", "refs/remotes/origin/HEAD" }), "refs/remotes/origin/main")
 end)
 
 test("cmd=self-update updates only clutch.rex and reloads", function()

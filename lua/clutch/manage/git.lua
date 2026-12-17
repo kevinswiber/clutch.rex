@@ -16,6 +16,13 @@ local M = {}
 ---@field commit? string
 ---@field branch? string
 ---@field tag? string
+---@field tag_oid? string Object found at the fetched tag, before peeling it to a commit
+---@field source? ClutchGitSource Private refs to adopt after the checkout succeeds
+
+---@class ClutchGitSource
+---@field ns string
+---@field extra string[] Additional refs to fetch into the private namespace
+---@field tracking string[] Local refspecs for publishing tracking refs
 
 local GIT_ENV = {
   GIT_TERMINAL_PROMPT = "0",
@@ -96,7 +103,7 @@ function M.is_full_sha(sha)
 end
 
 ---@param args string[]
----@param opts? {cwd?: string, timeout?: number, env?: table}
+---@param opts? {cwd?: string, timeout?: number, env?: table, max_stdout?: integer} max_stdout limits raw stdout and drops stderr
 ---@return table? result
 ---@return string? err
 function M.exec(args, opts)
@@ -113,6 +120,31 @@ function M.exec(args, opts)
     cwd = opts.cwd,
     timeout = opts.timeout or Config.options.git.timeout or 120,
     env = env,
+    max_stdout = opts.max_stdout,
+  })
+end
+
+local function offline_env(literal)
+  return {
+    GIT_NO_LAZY_FETCH = "1",
+    GIT_ALLOW_PROTOCOL = "",
+    GIT_NO_REPLACE_OBJECTS = "1",
+    GIT_LITERAL_PATHSPECS = literal and "1" or nil,
+  }
+end
+
+--- Read exactly the local objects named by a lock or preview. A partial clone may
+--- lack a blob. Don't ask a remote (possibly the old origin) or substitute another blob.
+---@param dir string
+---@param args string[]
+---@param literal? boolean
+---@param max_stdout? integer
+function M.read_objects(dir, args, literal, max_stdout)
+  return M.exec(args, {
+    cwd = dir,
+    timeout = 5,
+    max_stdout = max_stdout,
+    env = offline_env(literal),
   })
 end
 
@@ -199,19 +231,33 @@ function M.is_repo(dir)
 end
 
 ---@param dir string
+---@param configured? boolean Read the first fetch URL as stored, before Git's URL rewrites
 ---@return string?
-function M.get_origin(dir)
+function M.get_origin(dir, configured)
   if not M.is_repo(dir) then
     return nil
   end
-  local res = M.exec({ "remote", "get-url", "origin" }, { cwd = dir, timeout = 5 })
-  if res and res.ok then
+  local args = configured and { "config", "--null", "--get-all", "remote.origin.url" }
+    or { "remote", "get-url", "origin" }
+  local res = M.exec(args, { cwd = dir, timeout = 5 })
+  if res and res.ok and not res.truncated then
+    if configured then
+      return res.stdout:match("^([^%z]+)%z")
+    end
     local url = Util.trim(res.stdout)
     if url ~= "" then
       return url
     end
   end
   return nil
+end
+
+--- A user's url.*.insteadOf may expand a configured URL in `remote get-url`.
+---@param plugin table
+---@return boolean
+function M.origin_matches(plugin)
+  local origin = M.get_origin(plugin.dir)
+  return origin ~= nil and (origin == plugin.url or M.get_origin(plugin.dir, true) == plugin.url)
 end
 
 --- Ensure `origin` matches `plugin.url` (e.g. when switching from a local `file://` URL to GitHub).
@@ -347,26 +393,29 @@ function M.head_commit(dir)
   return nil
 end
 
+-- With a tag named origin/main, symbolic-ref --short can return
+-- remotes/origin/main, which could itself be a different branch.
+local function origin_branch(dir)
+  local sym = M.read_objects(dir, { "symbolic-ref", "refs/remotes/origin/HEAD" })
+  if sym and sym.ok then
+    return Util.trim(sym.stdout):match("^refs/remotes/origin/(.+)$")
+  end
+end
+
 ---@param dir string
 ---@return string?
 function M.default_branch(dir)
-  local sym = M.exec({ "symbolic-ref", "--short", "refs/remotes/origin/HEAD" }, { cwd = dir, timeout = 5 })
-  if sym and sym.ok then
-    local ref = Util.trim(sym.stdout)
-    local branch = ref:gsub("^origin/", "")
-    if branch ~= "" then
-      return branch
-    end
+  local branch = origin_branch(dir)
+  if branch then
+    return branch
   end
-  local head = M.exec({ "symbolic-ref", "--short", "HEAD" }, { cwd = dir, timeout = 5 })
-  if head and head.ok then
-    local b = Util.trim(head.stdout)
-    if b ~= "" then
-      return b
-    end
+  local head = M.read_objects(dir, { "symbolic-ref", "HEAD" })
+  local local_branch = head and head.ok and Util.trim(head.stdout):match("^refs/heads/(.+)$")
+  if local_branch then
+    return local_branch
   end
   for _, candidate in ipairs({ "main", "master" }) do
-    local chk = M.exec({ "rev-parse", "--verify", "refs/remotes/origin/" .. candidate }, { cwd = dir, timeout = 5 })
+    local chk = M.read_objects(dir, { "show-ref", "--verify", "--hash", "refs/remotes/origin/" .. candidate })
     if chk and chk.ok then
       return candidate
     end
@@ -417,10 +466,8 @@ function M.rev_parse(dir, ref)
   return nil
 end
 
---- Where `resolve_target` looks for remote branches and tags. The default is what `fetch`
---- updates (`origin`'s remote-tracking branches and the repo's tags); a check instead fetches
---- into a namespace of its own under `M.CHECK_ROOT` (see `M.check_ns`), so it never touches
---- either, and concurrent checks never see each other's refs.
+--- Check and Update resolve from this fetch's own refs. Local tracking
+--- branches can be remapped and tags can outlive their source.
 M.CHECK_ROOT = "refs/clutch/check/"
 
 --- A name no other run uses: `<time>-<token>`, with the token from `os.tmpname`, which is unique
@@ -439,32 +486,34 @@ local function unique_token()
   return ("%d-%s"):format(os.time(), token)
 end
 
---- A new namespace for one check run: `refs/clutch/check/<time>-<token>/` (see `unique_token`).
+--- A private namespace for Check or Update: `refs/clutch/check/<time>-<token>/` (see `unique_token`).
 ---@return string
 function M.check_ns()
   return M.CHECK_ROOT .. unique_token() .. "/"
 end
 
----@type boolean?
-local no_write_fetch_head
+local fetch_version
+
+local function git_at_least(version)
+  if not fetch_version then
+    fetch_version = M.version() or Semver.version("0.0.0")
+  end
+  return fetch_version >= Semver.version(version)
+end
 
 --- `--no-write-fetch-head` (git 2.29) when git has it, so a fetch leaves FETCH_HEAD alone.
 ---@return string[]
 local function fetch_head_flags()
-  if no_write_fetch_head == nil then
-    local ver = M.version()
-    no_write_fetch_head = ver ~= nil and ver >= Semver.version("2.29.0")
-  end
-  return no_write_fetch_head and { "--no-write-fetch-head" } or {}
+  return git_at_least("2.29.0") and { "--no-write-fetch-head" } or {}
 end
 
 ---@param dir string
 ---@param prefix string e.g. "refs/clutch/check/tags/"
----@return string[]
+---@return string[]?
 local function list_refs(dir, prefix)
-  local res = M.exec({ "for-each-ref", "--format=%(refname)", prefix }, { cwd = dir, timeout = 10 })
-  if not res or not res.ok then
-    return {}
+  local res = M.read_objects(dir, { "for-each-ref", "--format=%(refname)", prefix })
+  if not res or not res.ok or res.truncated then
+    return nil
   end
   local out = {}
   for line in res.stdout:gmatch("[^\n]+") do
@@ -476,13 +525,88 @@ local function list_refs(dir, prefix)
   return out
 end
 
+-- Target resolution against private refs is offline from the first lookup.
+-- In a partial clone even rev-parse can ask a previous origin for a missing object.
+local function local_commit(dir, ref)
+  if ref:sub(1, 1) == "-" then
+    return nil
+  end
+  local res = M.read_objects(dir, { "rev-parse", "--verify", ref .. "^{commit}" }, false, 80)
+  if res and res.ok and not res.truncated then
+    return sha_or_nil(res.stdout)
+  end
+end
+
+-- Verify the exact ref before peeling an annotated tag. Passing an absent
+-- name to rev-parse alone can find a similarly named local ref.
+local function ref_commit(dir, ref, ns)
+  if not ns then
+    return M.rev_parse(dir, ref)
+  end
+  local res = M.read_objects(dir, { "show-ref", "--verify", "--hash", ref }, false, 80)
+  local oid = res and res.ok and not res.truncated and sha_or_nil(res.stdout)
+  if oid then
+    return local_commit(dir, oid), oid
+  end
+end
+
+-- rev-parse <prefix> prefers a tag over an abbreviated object ID.
+-- Enumerate objects only, before checking reachability. Even two SHA-1
+-- lines exceed the limit, while one SHA-256 line fits.
+local function commit_by_id(dir, prefix, allow_fetch)
+  if not prefix:match("^%x+$") then
+    return nil, "Expected a hexadecimal commit ID. Use branch or tag for a named ref"
+  end
+  if #prefix < 4 or #prefix > 64 then
+    return nil, "A commit ID needs at least four hexadecimal digits and cannot exceed a full SHA"
+  end
+  prefix = prefix:lower()
+  -- A fresh partial clone can ask its own origin for a full commit ID
+  -- outside the advertised branches and tags. Accept only that exact ID.
+  if allow_fetch and M.is_full_sha(prefix) and M.rev_parse(dir, prefix) == prefix then
+    return prefix
+  end
+  local res = M.read_objects(dir, { "rev-parse", "--disambiguate=" .. prefix }, false, 80)
+  if not res or not res.ok then
+    return nil
+  end
+  if res.truncated or Util.trim(res.stdout):find("\n", 1, true) then
+    return nil, "The commit prefix is ambiguous. Use a longer commit ID"
+  end
+  local oid = sha_or_nil(res.stdout)
+  if oid and oid:sub(1, #prefix) == prefix and local_commit(dir, oid) == oid then
+    return oid
+  end
+end
+
+-- A commit may already be cached. Require a fetched branch or tag whose
+-- history contains that commit, including when the spec uses a short SHA.
+local function source_commit(dir, ref, ns)
+  local sha, err = commit_by_id(dir, ref, not ns)
+  if not sha or not ns then
+    return sha, err
+  end
+  local res = M.read_objects(dir, {
+    "for-each-ref",
+    "--contains=" .. sha,
+    "--count=1",
+    "--format=%(objectname)",
+    ns .. "heads/",
+    ns .. "tags/",
+  }, false, 80)
+  if res and res.ok and not res.truncated and sha_or_nil(res.stdout) then
+    return sha
+  end
+end
+
 --- Determine the desired git target for a plugin.
 ---
 --- A `branch` set in the spec must exist on the remote: when it doesn't, this returns an error
 --- rather than falling back to the checkout's HEAD (which reported a misspelled or deleted
---- branch as up to date). Only the inferred default branch falls back to local refs.
+--- branch as up to date). Only Install can fall back to local refs for an inferred branch.
+--- Update passes the branch name it inferred before refreshing the tracking refs.
 ---@param plugin table
----@param opts? {commit?: string, ns?: string} `ns`: resolve against the refs `check_fetch_argv` fetched
+---@param opts? {commit?: string, ns?: string, branch?: string} `ns`: resolve only against this fetch's private refs
 ---@return ClutchGitTarget?
 ---@return string? err
 function M.resolve_target(plugin, opts)
@@ -491,38 +615,51 @@ function M.resolve_target(plugin, opts)
   local ns = opts.ns
   local heads = ns and (ns .. "heads/") or "refs/remotes/origin/"
   local tag_prefix = ns and (ns .. "tags/") or "refs/tags/"
-  if opts.commit then
-    local sha = M.rev_parse(dir, opts.commit)
+  local commit = opts.commit or plugin.commit
+  if type(commit) == "string" then
+    local sha, err = source_commit(dir, commit, ns)
     if not sha then
-      return nil, "Locked commit not found in repo: " .. opts.commit
-    end
-    return { kind = "commit", ref = sha, commit = sha }, nil
-  end
-
-  if type(plugin.commit) == "string" and plugin.commit ~= "" then
-    local sha = M.rev_parse(dir, plugin.commit)
-    if not sha then
-      return nil, "Specified commit not found: " .. plugin.commit
+      if err then
+        return nil, err
+      end
+      if ns then
+        return nil, "Could not verify the specified commit against the fetched branches or tags"
+      end
+      return nil, (opts.commit and "Locked commit not found in repo: " or "Specified commit not found: ") .. commit
     end
     return { kind = "commit", ref = sha, commit = sha }, nil
   end
 
   if type(plugin.tag) == "string" and plugin.tag ~= "" then
-    local sha = M.rev_parse(dir, tag_prefix .. plugin.tag) or (not ns and M.rev_parse(dir, plugin.tag)) or nil
+    local sha, oid = ref_commit(dir, tag_prefix .. plugin.tag, ns)
+    if not ns and not sha then
+      sha = M.rev_parse(dir, plugin.tag)
+    end
     if not sha then
       return nil, "Specified tag not found: " .. plugin.tag
     end
-    return { kind = "tag", ref = plugin.tag, tag = plugin.tag, commit = sha }, nil
+    return { kind = "tag", ref = plugin.tag, tag = plugin.tag, tag_oid = oid, commit = sha }, nil
   end
 
   if plugin.version and plugin.version ~= false then
     local spec = plugin.version == true and "*" or tostring(plugin.version)
-    local tags = ns and list_refs(dir, tag_prefix) or M.list_tags(dir)
+    local tags
+    if ns then
+      tags = list_refs(dir, tag_prefix)
+      if not tags then
+        return nil, "Could not list the fetched tags"
+      end
+    else
+      tags = M.list_tags(dir)
+    end
     local best = Semver.match_tags(spec, tags)
     if best then
-      local sha = M.rev_parse(dir, tag_prefix .. best.tag)
+      local sha, oid = ref_commit(dir, tag_prefix .. best.tag, ns)
       if sha then
-        return { kind = "tag", ref = best.tag, tag = best.tag, commit = sha }, nil
+        return { kind = "tag", ref = best.tag, tag = best.tag, tag_oid = oid, commit = sha }, nil
+      end
+      if ns then
+        return nil, "Could not resolve release tag: " .. best.tag
       end
     end
     -- If version was explicitly set and no tags match, fall back to branch only for wildcard,
@@ -533,8 +670,8 @@ function M.resolve_target(plugin, opts)
   end
 
   local explicit = type(plugin.branch) == "string" and plugin.branch ~= ""
-  local branch = M.get_branch(plugin)
-  local remote_sha = M.rev_parse(dir, heads .. branch)
+  local branch = opts.branch or M.get_branch(plugin)
+  local remote_sha = ref_commit(dir, heads .. branch, ns)
   if remote_sha then
     return { kind = "branch", ref = ns and branch or ("origin/" .. branch), branch = branch, commit = remote_sha }, nil
   end
@@ -582,13 +719,125 @@ function M.clone_local(src, dst)
   if not res or not res.ok then
     return false, err or (res and Util.trim(res.stderr)) or ("git clone of " .. src .. " failed")
   end
+  -- The staging clone's origin is the live checkout. Its HEAD might be
+  -- on a different branch from the one Check inferred from origin/HEAD.
+  local branch = origin_branch(src)
+  if branch then
+    res, err = M.exec({ "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/" .. branch }, { cwd = dst })
+    if not res or not res.ok then
+      return false, err or (res and Util.trim(res.stderr)) or "Could not preserve origin/HEAD"
+    end
+  end
   return true, nil
 end
 
---- Build git fetch argv for a plugin.
+local function fetch_refs(argv, ns)
+  Util.list_extend(argv, { "+refs/heads/*:" .. ns .. "heads/*", "+refs/tags/*:" .. ns .. "tags/*" })
+end
+
+local function fetch_mappings(dir)
+  local res, err = M.exec({ "config", "--null", "--get-all", "remote.origin.fetch" }, { cwd = dir, timeout = 5 })
+  if not res or res.truncated or (not res.ok and res.code ~= 1) then
+    return nil, err or "Could not read remote.origin.fetch"
+  end
+  return res.ok and res.stdout or ""
+end
+
+local DEFAULT_MAPPING = "+refs/heads/*:refs/remotes/origin/*"
+local TRACKING_MAPPING = "^(%+?)([^:]+):(refs/remotes/[^:]+)$"
+local MAX_REFSPEC_BYTES = 8192
+
+--- Explicit refspecs determine what --prune covers. Keep the complete
+--- mapping so origin/topic can become origin/topic/next without dropping
+--- e.g. origin/pr/1 fetched from refs/pull/1/head. An exclusion would
+--- filter the private refs too. Only copy fully qualified remote-tracking
+--- mappings into argv, with room left for quoting on Windows. Otherwise
+--- let Git do its normal fetch and fetch the private refs separately.
+---@param dir string
+---@param ns string
+---@return string[]? refspecs
+function M.update_refspecs(dir, ns)
+  local mappings = fetch_mappings(dir)
+  if not mappings or #mappings > MAX_REFSPEC_BYTES then
+    return nil
+  end
+  local specs = {}
+  for spec in mappings:gmatch("[^%z]+") do
+    if not spec:match("^%+?refs/") or not spec:match(TRACKING_MAPPING) then
+      return nil
+    end
+    specs[#specs + 1] = spec
+  end
+  fetch_refs(specs, ns)
+  return specs
+end
+
+--- A source change must wait for checkout before publishing tracking refs.
+--- Fetch the mapped sources under their own names alongside heads and tags.
+--- Apply exclusions only on the local fetch, so even an excluded branch can
+--- still supply the target. Use the same mappings for preflight and adoption.
+---@param dir string
+---@param ns string
+---@return ClutchGitSource?
+---@return string? err
+function M.source_refspecs(dir, ns)
+  local mappings, err = fetch_mappings(dir)
+  if not mappings then
+    return nil, err
+  end
+  -- "remote add" will install the default alongside any global mappings.
+  -- An existing origin may deliberately have none. Confirm local absence
+  -- before broadening the prune if get-url didn't give us an answer.
+  if not ("\0" .. mappings):find("\0" .. DEFAULT_MAPPING .. "\0", 1, true) and not M.get_origin(dir) then
+    local config = M.exec({ "config", "--local", "--includes", "--get-regexp", "^remote\\.origin\\." }, {
+      cwd = dir,
+      timeout = 5,
+    })
+    if not config or config.code ~= 1 then
+      return nil, "Could not tell whether the checkout has an origin"
+    end
+    mappings = mappings .. DEFAULT_MAPPING .. "\0"
+  end
+  -- Reuse the fetched heads for a normal clone. Keep custom mappings in
+  -- their own subtree so none of them can supply a branch or tag for
+  -- target resolution, even on a case-insensitive filesystem.
+  if mappings == DEFAULT_MAPPING .. "\0" then
+    return { ns = ns, extra = {}, tracking = { "+" .. ns .. "heads/*:refs/remotes/origin/*" } }
+  end
+  local prefix = ns .. "tracking/"
+  local exclusions = ("\0" .. mappings):find("\0^", 1, true)
+  local extra, tracking = {}, {}
+  -- Leave other namespaces alone. In particular, never let a tag
+  -- mapping force or prune tags during source adoption.
+  for spec in mappings:gmatch("[^%z]+") do
+    local force, name, dest = spec:match(TRACKING_MAPPING)
+    local exclude = spec:match("^%^([^:]+)$")
+    if exclude then
+      tracking[#tracking + 1] = "^" .. prefix .. exclude
+    elseif name then
+      -- Git applies exclusions to the expanded name. Staging "main"
+      -- under that spelling would bypass an exclusion of refs/heads/main.
+      if exclusions and not name:match("^refs/") then
+        return nil, "Use fully qualified source refs with exclusions in remote.origin.fetch before changing sources"
+      end
+      extra[#extra + 1] = "+" .. name .. ":" .. prefix .. name
+      tracking[#tracking + 1] = force .. prefix .. name .. ":" .. dest
+    elseif spec:find(":.") and not spec:match("^[^:]+:refs/[^/*:]+/") then
+      return nil, "Use a fully qualified destination in remote.origin.fetch before changing sources"
+    end
+  end
+  if #table.concat(tracking, " ") > MAX_REFSPEC_BYTES or #table.concat(extra, " ") > MAX_REFSPEC_BYTES then
+    return nil, "The remote.origin.fetch mappings are too long to change sources safely"
+  end
+  return { ns = ns, extra = extra, tracking = tracking }
+end
+
+--- Build git fetch argv for a plugin. Update also records the source's
+--- refs, without pruning tags the user kept locally.
 ---@param plugin table
+---@param refspecs? string[]
 ---@return string[]
-function M.fetch_argv(plugin)
+function M.fetch_argv(plugin, refspecs)
   local argv = { M.bin() }
   Util.list_extend(argv, M.safe_flags())
   argv[#argv + 1] = "fetch"
@@ -597,8 +846,18 @@ function M.fetch_argv(plugin)
   if plugin.submodules ~= false then
     argv[#argv + 1] = "--recurse-submodules=on-demand"
   end
-  argv[#argv + 1] = "origin"
+  Util.list_extend(argv, { "--", "origin" })
+  if refspecs then
+    Util.list_extend(argv, refspecs)
+  end
   return argv
+end
+
+-- Set the URL for one command and its children. Older Git can only
+-- append a value. Filters that read the last configured URL still see it.
+local function origin_flags(url)
+  local flags = git_at_least("2.46.0") and { "-c", "remote.origin.url=" } or {}
+  return Util.list_extend(flags, { "-c", "remote.origin.url=" .. url })
 end
 
 --- git fetch argv for `check`: fetches `plugin.url` (which may differ from origin, e.g. after
@@ -607,13 +866,27 @@ end
 --- git config are left alone. `M.check_cleanup` removes the namespace afterwards.
 ---@param plugin table
 ---@param ns string
+---@param extra? string[] Additional private mappings for a source change
 ---@return string[]
-function M.check_fetch_argv(plugin, ns)
+function M.check_fetch_argv(plugin, ns, extra)
   local argv = { M.bin() }
   Util.list_extend(argv, M.safe_flags())
+  -- Completing a thin pack can need a blob the partial clone never had.
+  -- Point the promisor at the selected source just for this fetch. Older
+  -- Git can't reset a URL list, so don't advertise common history to a
+  -- different source there. All lookups after this fetch stay offline.
+  if git_at_least("2.46.0") then
+    Util.list_extend(argv, origin_flags(plugin.url))
+  elseif M.get_origin(plugin.dir) ~= plugin.url then
+    Util.list_extend(argv, { "-c", "fetch.negotiationAlgorithm=noop" })
+  end
   Util.list_extend(argv, { "fetch", "--quiet", "--no-tags", "--prune", "--no-recurse-submodules" })
   Util.list_extend(argv, fetch_head_flags())
-  Util.list_extend(argv, { "--", plugin.url, "+refs/heads/*:" .. ns .. "heads/*", "+refs/tags/*:" .. ns .. "tags/*" })
+  Util.list_extend(argv, { "--", plugin.url })
+  fetch_refs(argv, ns)
+  if extra then
+    Util.list_extend(argv, extra)
+  end
   return argv
 end
 
@@ -635,7 +908,7 @@ function M.check_cleanup(dir, ns)
   for _, space in ipairs({ ns, M.CHECK_ROOT .. "heads/", M.CHECK_ROOT .. "tags/" }) do
     args[#args + 1] = "+refs/clutch/none/*:" .. space .. "*"
   end
-  local pres, perr = M.exec(args, { cwd = dir, timeout = 30 })
+  local pres, perr = M.exec(args, { cwd = dir, timeout = 30, env = { GIT_NO_LAZY_FETCH = "1" } })
   if not pres or not pres.ok then
     return false, perr or (pres and Util.trim(pres.stderr)) or "git fetch --prune failed"
   end
@@ -698,6 +971,445 @@ local function exec_error(res, err, what)
     end
   end
   return what .. " failed"
+end
+
+--- A partial clone can have the tip of a moved repository without its
+--- files. Even read-tree --dry-run can ask the old origin for those blobs.
+--- Ask the selected source for just the missing objects in this tree
+--- before changing the checkout or origin. Preview skips this step.
+---@param plugin table
+---@param commit string?
+---@return boolean ok
+---@return string? err
+function M.fetch_checkout_objects(plugin, commit)
+  if not M.is_full_sha(commit) then
+    return false, "Missing or invalid commit for the proposed checkout"
+  end
+  ---@cast commit string
+  local list =
+    M.read_objects(plugin.dir, { "rev-list", "--objects", "--quiet", "--missing=print", commit .. "^{tree}" })
+  if not list or not list.ok or list.truncated then
+    return false, "Could not check for missing files in the proposed checkout"
+  end
+  local missing = {}
+  for line in list.stdout:gmatch("[^\r\n]+") do
+    local oid = line:match("^%?(%x+)$")
+    if not M.is_full_sha(oid) then
+      return false, "Invalid missing object ID in the proposed checkout"
+    end
+    missing[#missing + 1] = oid
+  end
+  for _, range in ipairs(M.arg_ranges(missing)) do
+    local args = {
+      "-c",
+      "fetch.negotiationAlgorithm=noop",
+      "fetch",
+      "--quiet",
+      "--no-tags",
+      "--no-prune",
+      "--no-recurse-submodules",
+    }
+    Util.list_extend(args, fetch_head_flags())
+    Util.list_extend(args, { "--", plugin.url })
+    for i = range[1], range[2] do
+      args[#args + 1] = missing[i]
+    end
+    local result, err = M.exec(args, {
+      cwd = plugin.dir,
+      env = { GIT_NO_LAZY_FETCH = "1", GIT_NO_REPLACE_OBJECTS = "1" },
+    })
+    if not result or not result.ok then
+      return false, exec_error(result, err, "Fetch of missing checkout files")
+    end
+  end
+  return true
+end
+
+--- Check before changing files, especially before discarding local edits.
+--- Git checks again at checkout, which can still lose a race with another worktree.
+---@param dir string
+---@param branch string
+---@return boolean ok
+---@return string? err
+function M.branch_available(dir, branch)
+  local list, err = M.read_objects(dir, { "worktree", "list", "--porcelain" })
+  if not list or not list.ok then
+    return false, exec_error(list, err, "git worktree list")
+  end
+  if list.truncated or not list.stdout:match("^worktree ") then
+    return false, "Could not read the list of Git worktrees"
+  end
+  local ref = "refs/heads/" .. branch
+  local count = 0
+  for line in list.stdout:gmatch("[^\r\n]+") do
+    if line == "branch " .. ref then
+      count = count + 1
+    end
+  end
+  if count == 0 then
+    return true
+  end
+  local head = M.read_objects(dir, { "symbolic-ref", "--quiet", "HEAD" })
+  if count == 1 and head and head.ok and not head.truncated and Util.trim(head.stdout) == ref then
+    return true
+  end
+  return false, ("Branch %s is already checked out in another worktree"):format(branch)
+end
+
+-- A refspec has at most one '*'. Return the text it matched, or the
+-- empty string for an exact match. Ref names can contain Lua metacharacters.
+local function ref_capture(pattern, ref)
+  local star = pattern:find("*", 1, true)
+  if not star then
+    return pattern == ref and "" or nil
+  end
+  local last = #ref - (#pattern - star)
+  if
+    last >= star - 1
+    and ref:sub(1, star - 1) == pattern:sub(1, star - 1)
+    and ref:sub(last + 1) == pattern:sub(star + 1)
+  then
+    return ref:sub(star, last)
+  end
+end
+
+local function mapped_ref(from, to, ref)
+  local capture = ref_capture(from, ref)
+  if capture then
+    return (to:gsub("%*", function()
+      return capture
+    end))
+  end
+end
+
+-- for-each-ref silently omits symbolic refs whose targets disappeared.
+-- Git's replacement-ref iterator includes broken refs, even on reftable.
+-- Point only this read-only listing at refs/ and keep replacements off.
+-- Check that Git honored the base by looking for our freshly fetched refs.
+local function raw_ref_names(dir, ns)
+  local env = offline_env()
+  env.GIT_REPLACE_REF_BASE = "refs/"
+  local res = M.exec({ "replace", "--list", "--format=short" }, { cwd = dir, env = env, timeout = 5 })
+  if not res or not res.ok or res.truncated then
+    return nil
+  end
+  local names = { tags = {}, tracking = {} }
+  local found = false
+  for name in res.stdout:gmatch("[^\r\n]+") do
+    local ref = "refs/" .. name
+    local tag = name:match("^tags/(.+)$")
+    if ref:sub(1, #ns) == ns then
+      found = true
+    elseif tag then
+      names.tags[tag] = true
+    elseif name:match("^remotes/") then
+      names.tracking[ref] = true
+    end
+  end
+  return found and names or nil
+end
+
+-- Lua's lowercasing doesn't describe filesystem aliases (e.g. Greek final
+-- sigma). On the refs volume, give ambiguous components a marker, then
+-- look up all spellings, including ASCII ones that can alias those names.
+-- Compare components so the same check covers a ref and its ancestors.
+local function ref_components(dir, writes, ignore_case)
+  local keys, probes, ascii = {}, {}, {}
+  for name in pairs(writes) do
+    for part in name:gmatch("[^/]+") do
+      if not keys[part] then
+        if part:find("[\\:%z]") then
+          return nil, "Invalid Git ref component"
+        end
+        if part:find("[\128-\255]") then
+          probes[part] = true
+          keys[part] = part
+        else
+          local folded = part:lower()
+          -- A checkout can move to a different volume without a change
+          -- to core.ignorecase. Check competing ASCII spellings there too.
+          if not ignore_case and ascii[folded] then
+            probes[part] = true
+          end
+          ascii[folded] = true
+          keys[part] = ignore_case and folded or part
+        end
+      end
+    end
+  end
+  if not next(probes) then
+    return keys
+  end
+
+  -- Reftable names don't occupy individual paths. Older Git has only
+  -- the files backend. Ask Git for the shared refs path of a worktree.
+  local args = { "rev-parse", "--git-path", "refs" }
+  if git_at_least("2.44.0") then
+    args[#args + 1] = "--show-ref-format"
+  end
+  local res = M.read_objects(dir, args)
+  local root, backend
+  if res and res.ok and not res.truncated then
+    root, backend = res.stdout:match("^([^\r\n]+)\r?\n([^\r\n]*)[\r\n]*$")
+  end
+  if backend == "reftable" then
+    return keys
+  end
+  if not root or (backend ~= "" and backend ~= "files") then
+    return nil, "Could not locate the Git ref store"
+  end
+  root = Platform.is_abs(root) and root or Util.join(dir, root)
+  local scratch = Util.join(root, ".clutch-paths-" .. unique_token())
+  Oplock.ensure()
+  local made, reason = Fs.mkdir(scratch)
+  if not made then
+    return nil, "Could not check Git ref spellings: " .. tostring(reason)
+  end
+  local files = {}
+  local pending = Util.join(scratch, "pending")
+  local function measure()
+    for part in pairs(probes) do
+      local path = Util.join(scratch, "p-" .. part)
+      if not Fs.present(path) then
+        -- Write under a short name. Appending a temporary suffix to the
+        -- component itself can exceed the filesystem's name limit.
+        local saved, err = Fs.write_in_dir(pending, part, Oplock.ensure)
+        if not saved then
+          return false, err
+        end
+        Oplock.ensure()
+        local moved, why = Fs.rename(pending, path, Oplock.ensure)
+        if not moved then
+          return false, why
+        end
+        files[#files + 1] = path
+      end
+    end
+    for part in pairs(keys) do
+      local spelling, err, missing = Fs.read_all(Util.join(scratch, "p-" .. part), 4096)
+      if spelling and probes[spelling] then
+        keys[part] = spelling
+      elseif probes[part] or not missing then
+        return false, err or "Unexpected ref spelling"
+      end
+    end
+    return true
+  end
+  local ran, ok, err = pcall(measure)
+  os.remove(pending)
+  for _, path in ipairs(files) do
+    os.remove(path)
+  end
+  local removed, why = Fs.rmdir(scratch)
+  if not ran then
+    error(ok, 0)
+  end
+  if not ok or not removed then
+    return nil, "Could not check Git ref spellings: " .. tostring(err or why)
+  end
+  return keys
+end
+
+-- A dry-run fetch detects a moved tag and two sources for one destination,
+-- but never tries to create a ref under another ref. Each surviving name
+-- maps to whether the import will write it. A pair of case variants can
+-- already coexist in packed-refs without either needing a loose file.
+local function check_ref_paths(dir, writes, kind, ignore_case, unresolved)
+  -- These names survived only in the raw listing. They still occupy
+  -- their paths, and Git won't prune a dangling symbolic ref.
+  for name in pairs(unresolved) do
+    if writes[name] then
+      return false, ("Cannot update unresolved %s %s. Repair the ref before updating"):format(kind, name)
+    end
+    writes[name] = false
+  end
+  local function conflict(a, b)
+    return false, ("Conflicting %s names %s and %s. Resolve the conflict before updating"):format(kind, a, b)
+  end
+  local keys, err = ref_components(dir, writes, ignore_case)
+  if not keys then
+    return false, err
+  end
+  local paths = {}
+  for name, changed in pairs(writes) do
+    local path = name:gsub("[^/]+", keys)
+    local other = paths[path]
+    if other and (changed or writes[other]) then
+      return conflict(other, name)
+    end
+    paths[path] = name
+  end
+  for path, name in pairs(paths) do
+    for slash in path:gmatch("()/") do
+      local parent = paths[path:sub(1, slash - 1)]
+      if parent and (writes[parent] or writes[name]) then
+        return conflict(parent, name)
+      end
+    end
+  end
+  return true
+end
+
+local function check_tag_paths(dir, ns, ignore_case, unresolved)
+  local incoming = list_refs(dir, ns .. "tags/")
+  if not incoming then
+    return false, "Could not list the fetched tags"
+  end
+  if #incoming == 0 then
+    return true
+  end
+  local existing = list_refs(dir, "refs/tags/")
+  if not existing then
+    return false, "Could not list the local tags"
+  end
+  local writes = {}
+  for _, tag in ipairs(incoming) do
+    writes[tag] = true
+  end
+  -- The non-forcing tag fetch refuses moved tags in its dry run.
+  for _, tag in ipairs(existing) do
+    if not unresolved[tag] then
+      return false, "Git's tag listings disagree. Retry the update"
+    end
+    writes[tag] = false
+    unresolved[tag] = nil
+  end
+  return check_ref_paths(dir, writes, "tag", ignore_case, unresolved)
+end
+
+-- Project the local fetch into refs/remotes/ without publishing anything.
+-- A stale mapped ref may make room for a child (or vice versa). Git keeps
+-- symbolic refs and refs outside the mapping, including excluded sources.
+local function check_tracking_paths(dir, source, ignore_case, unresolved)
+  if #source.tracking == 0 then
+    return true
+  end
+  local mappings, exclusions = {}, {}
+  for _, spec in ipairs(source.tracking) do
+    local _, from, to = spec:match(TRACKING_MAPPING)
+    if from then
+      mappings[#mappings + 1] = { from = from, to = to }
+    else
+      exclusions[#exclusions + 1] = spec:sub(2)
+    end
+  end
+  local function excluded(ref)
+    for _, pattern in ipairs(exclusions) do
+      if ref_capture(pattern, ref) then
+        return true
+      end
+    end
+    return false
+  end
+
+  local function prunable(ref)
+    local mapped = false
+    for _, m in ipairs(mappings) do
+      local from = mapped_ref(m.to, m.from, ref)
+      if from then
+        if excluded(from) then
+          return false
+        end
+        mapped = true
+      end
+    end
+    return mapped
+  end
+
+  local prefix = source.ns .. (#source.extra == 0 and "heads/" or "tracking/")
+  local format = "--format=%(refname)%09%(objectname)%09%(symref)"
+  local refs = M.read_objects(dir, { "for-each-ref", format, prefix, "refs/remotes/" })
+  if not refs or not refs.ok or refs.truncated then
+    return false, "Could not list tracking refs before changing sources"
+  end
+  local incoming, existing, writes = {}, {}, {}
+  for line in refs.stdout:gmatch("[^\r\n]+") do
+    local ref, oid, target = line:match("^([^\t]+)\t(%x+)\t(.*)$")
+    if not ref or not M.is_full_sha(oid) then
+      return false, "Could not read a tracking ref before changing sources"
+    end
+    if ref:sub(1, #prefix) == prefix then
+      if not excluded(ref) then
+        for _, m in ipairs(mappings) do
+          local dest = mapped_ref(m.from, m.to, ref)
+          if dest then
+            incoming[dest] = oid
+          end
+        end
+      end
+    else
+      if not unresolved[ref] then
+        return false, "Git's tracking ref listings disagree. Retry the update"
+      end
+      existing[ref] = oid
+      unresolved[ref] = nil
+      if target ~= "" or not prunable(ref) then
+        writes[ref] = false
+      end
+    end
+  end
+  for dest, oid in pairs(incoming) do
+    writes[dest] = existing[dest] ~= oid
+  end
+  return check_ref_paths(dir, writes, "tracking ref", ignore_case, unresolved)
+end
+
+--- Check for conflicting refs before checkout. Publish only after success.
+--- Prune branches separately so a tag deleted upstream stays in the checkout.
+---@param plugin table
+---@param source ClutchGitSource
+---@param dry_run? boolean
+---@return boolean ok
+---@return string? err
+function M.adopt_source(plugin, source, dry_run)
+  if dry_run then
+    local config = M.read_objects(plugin.dir, { "config", "--bool", "--get", "core.ignorecase" })
+    if not config or config.truncated or (not config.ok and config.code ~= 1) then
+      return false, "Could not read core.ignorecase before changing sources"
+    end
+    local ignore_case = Util.trim(config.stdout) == "true"
+    local raw = raw_ref_names(plugin.dir, source.ns)
+    if not raw then
+      return false, "Could not check for dangling Git refs before changing sources"
+    end
+    local ok, err = check_tag_paths(plugin.dir, source.ns, ignore_case, raw.tags)
+    if not ok then
+      return false, err
+    end
+    ok, err = check_tracking_paths(plugin.dir, source, ignore_case, raw.tracking)
+    if not ok then
+      return false, err
+    end
+  end
+  local function copy(refspecs, prune)
+    if #refspecs == 0 then
+      return true, nil
+    end
+    local args = { "fetch", "--no-recurse-submodules", "--no-tags", prune and "--prune" or "--no-prune" }
+    if dry_run then
+      args[#args + 1] = "--dry-run"
+    end
+    if not prune and git_at_least("2.31.0") then
+      args[#args + 1] = "--atomic"
+    end
+    Util.list_extend(args, { "--", "." })
+    Util.list_extend(args, refspecs)
+    local res, err = M.exec(args, { cwd = plugin.dir, env = { GIT_NO_LAZY_FETCH = "1" } })
+    if not res or not res.ok then
+      return false, exec_error(res, err, "Import of fetched refs")
+    end
+    return true, nil
+  end
+  local ok, err = copy({ source.ns .. "tags/*:refs/tags/*" }, false)
+  if not ok then
+    return false, err
+  end
+  ok, err = copy(source.tracking, true)
+  if not ok or dry_run then
+    return ok, err
+  end
+  local _, reason = M.sync_origin(plugin)
+  return reason == nil, reason
 end
 
 --- Name of the file in `.git` that records a forced discard that hasn't finished: written before
@@ -1075,7 +1787,7 @@ end
 ---@param gitdir string
 ---@param head string
 ---@param target string
----@param opts {keep_record?: boolean}
+---@param opts {keep_record?: boolean, source_url?: string}
 ---@param st {private: string, token: string, lock?: string, changing?: boolean, made_private?: boolean}
 ---@return boolean ok
 ---@return string? err
@@ -1507,7 +2219,13 @@ local function discard_locked(dir, gitdir, head, target, opts, st)
   if not ok then
     return fs_fail(err)
   end
-  out, err = run({ "checkout", "--quiet", "--no-overwrite-ignore", "--no-recurse-submodules", "--detach", target })
+  -- Git objects are local. A smudge filter such as Git LFS can still
+  -- need the selected URL before we change the checkout's own origin.
+  local checkout = { "checkout", "--quiet", "--no-overwrite-ignore", "--no-recurse-submodules", "--detach", target }
+  if opts.source_url then
+    checkout = Util.list_extend(origin_flags(opts.source_url), checkout)
+  end
+  out, err = run(checkout, opts.source_url and offline_env() or nil)
   if not out then
     -- Git checks everything before it writes a file, so a refusal changes nothing. Any other
     -- failure may have changed tracked files, or created some of the paths it could create
@@ -1639,7 +2357,7 @@ end
 --- next and calls `M.finish_discard` when it has.
 ---@param dir string
 ---@param commit? string the commit the caller checks out next; defaults to HEAD
----@param opts? {keep_record?: boolean}
+---@param opts? {keep_record?: boolean, source_url?: string}
 ---@return boolean ok
 ---@return string? err
 ---@return boolean? changed true when files may have changed (also on failure)
@@ -1781,6 +2499,31 @@ local function write_mark(mark)
   return true, nil
 end
 
+-- Only set origin/<branch> as the upstream if every mapping to that
+-- destination names the selected branch. Unrelated mappings don't matter.
+local function tracks_branch(dir, branch, upstream)
+  local mappings, err = fetch_mappings(dir)
+  if not mappings then
+    return nil, err
+  end
+  local wanted = "refs/heads/" .. branch
+  local found = false
+  for spec in mappings:gmatch("[^%z]+") do
+    if spec:sub(1, 1) == "^" and ref_capture(spec:sub(2), wanted) then
+      return false
+    end
+    local src, dst = spec:match("^%+?([^:]+):(.+)$")
+    local source = dst and mapped_ref(dst, src, upstream)
+    if source then
+      if source ~= wanted then
+        return false
+      end
+      found = true
+    end
+  end
+  return found
+end
+
 --- Make local `branch` track `ref` (`origin/<branch>`) when it doesn't already, as
 --- `checkout -B <branch> origin/<branch>` does. A `ref` that is the branch itself (a local
 --- branch with no remote one) needs nothing. With `missing_only`, a branch that already tracks
@@ -1806,12 +2549,21 @@ function M.ensure_upstream(dir, branch, ref, missing_only)
       return false, exec_error(cfg, cerr, "git config --get branch." .. branch .. ".merge")
     end
   end
-  local res = M.exec({ "rev-parse", "--abbrev-ref", "--symbolic-full-name", branch .. "@{upstream}" }, { cwd = dir })
-  if res and res.ok and Util.trim(res.stdout) == ref then
+  local upstream = "refs/remotes/" .. ref
+  local res = M.exec({ "rev-parse", "--symbolic-full-name", branch .. "@{upstream}" }, { cwd = dir })
+  if res and res.ok and Util.trim(res.stdout) == upstream then
     return true, nil
   end
-  local err
-  res, err = M.exec({ "branch", "--quiet", "--set-upstream-to=" .. ref, branch }, { cwd = dir })
+  -- With a custom mapping, --set-upstream-to=origin/release could set
+  -- branch.release.merge to refs/heads/other or fail after HEAD moved.
+  local tracks, err = tracks_branch(dir, branch, upstream)
+  if tracks == nil then
+    return false, err
+  end
+  if not tracks then
+    return true, nil
+  end
+  res, err = M.exec({ "branch", "--quiet", "--set-upstream-to=" .. upstream, branch }, { cwd = dir })
   if not res or not res.ok then
     return false, exec_error(res, err, "git branch --set-upstream-to")
   end
@@ -2028,8 +2780,8 @@ end
 --- Before changing files in a checkout with a .git directory, persist its hold-back marker.
 --- Ordinary checkouts record their target even when submodules are disabled. It stays until
 --- `update_submodules` succeeds, so a run that dies after the checkout leaves the plugin held
---- back and a later update or restore finishes the job. A checkout git refuses removes a mark
---- it wrote.
+--- back and a later update or restore finishes the job. Only a refusal before dispatch can
+--- remove this run's mark.
 ---
 --- While a forced discard is unfinished (`M.DISCARD_RECORD`), only a forced checkout runs: the
 --- files may hold some of the discard's changes, which only a forced run takes back.
@@ -2092,6 +2844,11 @@ function M.checkout(plugin, target, opts)
   -- The mark holds the plugin back while the checkout is unfinished, whether or not the plugin
   -- sets `submodules = false` (`update_submodules` removes it at the end either way).
   local mark = submodule_mark(dir)
+  -- If changing origin fails after HEAD moves, the lockfile writer and
+  -- the loader must still be able to recognize an unfinished checkout.
+  if target.source and not mark then
+    return false, "Changing sources while moving HEAD requires a checkout with a .git directory"
+  end
   local new_mark = mark ~= nil and not Fs.present(mark)
   if new_mark then
     ---@cast mark -?
@@ -2123,7 +2880,10 @@ function M.checkout(plugin, target, opts)
       if opts.before_write then
         opts.before_write()
       end
-      local ok, err, dchanged = M.discard_changes(dir, sha, { keep_record = true })
+      local ok, err, dchanged = M.discard_changes(dir, sha, {
+        keep_record = true,
+        source_url = target.source and plugin.url or nil,
+      })
       st.changed = dchanged == true
       if not ok then
         return refused(err)
@@ -2154,7 +2914,10 @@ function M.checkout(plugin, target, opts)
     if not discard then
       -- A failed dry run cannot have written files. Once we dispatch checkout,
       -- leave its durable marker on every failure, including timeout or lock loss.
-      local probe, why = M.exec({ "read-tree", "--dry-run", "-u", "-m", "HEAD", sha }, { cwd = dir })
+      local probe, why = M.exec({ "read-tree", "--dry-run", "-u", "-m", "HEAD", sha }, {
+        cwd = dir,
+        env = target.source and offline_env() or nil,
+      })
       if not probe or not probe.ok then
         return refused(exec_error(probe, why, "git read-tree"))
       end
@@ -2173,7 +2936,11 @@ function M.checkout(plugin, target, opts)
       end
       st.changed = true
     end
-    local res, err = M.exec(args, { cwd = dir })
+    if target.source then
+      -- Let filters see the selected source without changing origin on disk.
+      args = Util.list_extend(origin_flags(plugin.url), args)
+    end
+    local res, err = M.exec(args, { cwd = dir, env = target.source and offline_env() or nil })
     if not res or not res.ok then
       err = exec_error(res, err, "git checkout")
       local now = M.head_commit(dir)
@@ -2190,6 +2957,12 @@ function M.checkout(plugin, target, opts)
         ),
         true,
         true
+    end
+    if target.source then
+      local ok, source_err = M.adopt_source(plugin, target.source)
+      if not ok then
+        return false, source_err, true, true
+      end
     end
     if branch then
       -- What `checkout -B <branch> origin/<branch>` would have set up. Before the record goes:
@@ -2309,10 +3082,11 @@ end
 
 --- Fetch a single plugin synchronously.
 ---@param plugin table
+---@param refspecs? string[]
 ---@return boolean ok
 ---@return string? err
-function M.fetch(plugin)
-  local res, err = Process.exec(M.fetch_argv(plugin), {
+function M.fetch(plugin, refspecs)
+  local res, err = Process.exec(M.fetch_argv(plugin, refspecs), {
     cwd = plugin.dir,
     timeout = Config.options.git.timeout or 120,
     env = GIT_ENV,

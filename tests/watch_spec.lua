@@ -736,7 +736,11 @@ T.test("ui: a started run opens the viewer in a floating pane", function()
       assert_eq(command[1] .. " " .. command[2], "/bin/sh -c")
       assert_eq(command[3], Watch.PANE_SH, "a shell sets the terminal up for single keys first")
       assert_eq(table.concat(command, " ", 5), line, "then runs the viewer")
-      has(Watch.PANE_SH, 'exec "$@" keys=true; else exec "$@"', "without stty the viewer runs without keys")
+      has(
+        Watch.PANE_SH,
+        'then export CLUTCH_PANE_KEYS=1; else export CLUTCH_PANE_KEYS=0; fi; exec "$@"',
+        "without stty the viewer runs without keys"
+      )
     end
 
     -- Started: the pane, and no picker. Last Background Run opens the same view.

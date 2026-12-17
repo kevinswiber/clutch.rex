@@ -8,6 +8,7 @@ local Util = require("clutch.core.util")
 ---@field stdout string
 ---@field stderr string
 ---@field timed_out boolean
+---@field truncated? boolean whether stdout exceeded max_stdout
 
 ---@class ClutchProcessHandle
 ---@field pid? integer
@@ -67,7 +68,8 @@ local function fallback_exec(argv, opts)
   for i = 1, #argv do
     cmd_parts[i] = shell_quote(argv[i])
   end
-  local err_file = os.tmpname()
+  local stream = type(opts.stdout) == "function" and opts.stdout or nil
+  local err_file = (not stream or opts.stderr ~= false) and os.tmpname() or nil
   local code_file = os.tmpname()
   local full = table.concat(parts, " ")
   if full ~= "" then
@@ -77,17 +79,31 @@ local function fallback_exec(argv, opts)
     .. full
     .. table.concat(cmd_parts, " ")
     .. "; } 2>"
-    .. shell_quote(err_file)
+    .. shell_quote(err_file or "/dev/null")
     .. "; printf '%s' $? >"
     .. shell_quote(code_file)
 
   local handle = io.popen(full, "r")
   if not handle then
-    os.remove(err_file)
+    if err_file then
+      os.remove(err_file)
+    end
     os.remove(code_file)
     return nil, "Failed to run command: " .. tostring(argv[1])
   end
-  local stdout = handle:read("*a") or ""
+  local stdout, read_err = "", nil
+  if stream then
+    while true do
+      local chunk, why = handle:read(16384)
+      if not chunk then
+        read_err = why
+        break
+      end
+      stream(chunk)
+    end
+  else
+    stdout = handle:read("*a") or ""
+  end
   handle:close()
   local code = 1
   local cf = io.open(code_file, "r")
@@ -96,13 +112,18 @@ local function fallback_exec(argv, opts)
     cf:close()
   end
   local stderr = ""
-  local ef = io.open(err_file, "r")
-  if ef then
-    stderr = ef:read("*a") or ""
-    ef:close()
+  if err_file then
+    local ef = io.open(err_file, "r")
+    if ef then
+      stderr = ef:read("*a") or ""
+      ef:close()
+    end
+    os.remove(err_file)
   end
-  os.remove(err_file)
   os.remove(code_file)
+  if read_err then
+    return nil, read_err
+  end
   return {
     ok = code == 0,
     code = code,
@@ -113,13 +134,53 @@ local function fallback_exec(argv, opts)
     nil
 end
 
+--- Keep the first max_stdout bytes and drain the rest so the command can finish normally.
+--- Rex sends the bytes to the callback instead of collecting a second copy for :wait().
+local function capture(argv, opts)
+  local chunks, remaining, truncated = {}, opts.max_stdout, false
+  local handle, err = M.start(argv, {
+    cwd = opts.cwd,
+    env = opts.env,
+    timeout = opts.timeout,
+    stdin = opts.stdin,
+    text = false,
+    stderr = false,
+    stdout = function(chunk)
+      if #chunk > remaining then
+        truncated = true
+      end
+      if remaining > 0 and #chunk > 0 then
+        local keep = chunk:sub(1, remaining)
+        chunks[#chunks + 1] = keep
+        remaining = remaining - #keep
+      end
+    end,
+  })
+  if not handle then
+    return nil, err
+  end
+  -- The timeout belongs to the command. Wait for its exit status even when it times out.
+  local result, why = handle:wait()
+  if not result then
+    return nil, why
+  end
+  result.stdout = table.concat(chunks)
+  result.stderr = ""
+  result.truncated = truncated
+  return result, nil
+end
+
 --- Run a command synchronously using argv (never through a shell inside Rex). `stdin` and
---- `text` are Rex's own options and do nothing outside it.
+--- `text` are Rex's own options and do nothing outside it. With `max_stdout`, capture raw
+--- bytes up to the limit and discard stderr.
 ---@param argv string[]
----@param opts? {cwd?: string, env?: table<string, string|false>, timeout?: number, stdin?: string, text?: boolean}
+---@param opts? {cwd?: string, env?: table<string, string|false>, timeout?: number, stdin?: string, text?: boolean, max_stdout?: integer}
 ---@return ClutchProcessResult?
 ---@return string?
 function M.exec(argv, opts)
+  if opts and opts.max_stdout then
+    return capture(argv, opts)
+  end
   argv = windowless(argv)
   if M._backend and M._backend.exec then
     return M._backend.exec(argv, opts)
@@ -138,7 +199,7 @@ end
 
 --- Start a command asynchronously, returning a handle supporting :wait(), :running(), :kill().
 ---@param argv string[]
----@param opts? {cwd?: string, env?: table<string, string|false>, timeout?: number, detach?: boolean, stdout?: false, stderr?: false}
+---@param opts? {cwd?: string, env?: table<string, string|false>, timeout?: number, detach?: boolean, stdin?: string, stdout?: false|fun(chunk: string), stderr?: false, text?: boolean}
 ---@return ClutchProcessHandle?
 ---@return string?
 function M.start(argv, opts)

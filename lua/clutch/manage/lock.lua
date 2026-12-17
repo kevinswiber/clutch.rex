@@ -180,6 +180,7 @@ local function update(opts)
   local Spec = require("clutch.core.spec")
   Spec.check_metadata()
   local refreshed = {}
+  local keep_pin = {}
   local has_managed = false
   for _, plugin in pairs(Config.plugins) do
     if not plugin._.is_local and not plugin.virtual and M.lock[plugin.name] then
@@ -192,13 +193,17 @@ local function update(opts)
       and not (rejected_as_read(plugin.name) and not repair[plugin.name])
       and Git.is_repo(plugin.dir)
     then
-      local info = Git.info(plugin.dir)
+      -- If HEAD moved before origin could change, reverting the spec can
+      -- make the URLs agree while HEAD is still the other source's commit.
+      -- Every writer must leave Restore its previous pin until recovery.
+      keep_pin[plugin.name] = Git.incomplete_reason(plugin) ~= nil or not Git.origin_matches(plugin)
+      local info = not keep_pin[plugin.name] and Git.info(plugin.dir)
       if info and info.commit then
         has_managed = true
         M.lock[plugin.name] = {
           branch = info.branch or Git.get_branch(plugin),
           commit = info.commit,
-          url = Git.get_origin(plugin.dir) or plugin.url,
+          url = plugin.url,
         }
         refreshed[Spec.fold_name(plugin.name)] = M.lock[plugin.name]
       end
@@ -277,7 +282,7 @@ local function update(opts)
     local entry = M.lock[name]
     local comma = i < #names and "," or ""
     local read = M._read[name]
-    local raw = rejected_as_read(name) and read.raw
+    local raw = read and read.entry == entry and (keep_pin[name] or rejected_as_read(name)) and read.raw
     local url = type(entry.url) == "string" and string.format(', "url": %s', Util.json_encode(entry.url)) or ""
     if raw then
       lines[#lines + 1] = string.format("  %s: %s%s", Util.json_encode(name), raw, comma)

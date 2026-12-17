@@ -158,6 +158,7 @@ For example, `rex -S ubuntu do clutch_status --json` selects Ubuntu directly.
 | **Plugins: Status** | `rex do clutch_status --json` | Show installed versions, load times, and errors. |
 | **Plugins: Install** | `rex do clutch_install --json` | Install missing plugins and run their builds. |
 | **Plugins: Check for Updates** | `rex do clutch_check --json` | Preview available updates without changing checkouts. |
+| **Manage a Plugin… → Preview Update** | `rex do clutch_check plugin=NAME preview=true --json` | [Compare one plugin's commits](docs/operations.md#previewing-one-update) before updating. The run saves selected file excerpts. |
 | **Plugins: Update** | `rex do clutch_update --json` | Update unpinned plugins and clutch.rex. |
 | **Plugins: Restore from Lockfile** | `rex do clutch_restore --json` | Return to the commits in `clutch-lock.json`. |
 | **Plugins: Sync** | `rex do clutch_sync --json` | Install missing plugins, remove unused directories when permitted, update plugins, and finish pending builds. |
@@ -223,7 +224,7 @@ You can also group specs in
 | `[1]` | string | `"owner/repo"` (GitHub), a Git URL, an absolute path, or a path starting with `~/` or `./` |
 | `import` | string or function | Load specs from a module or directory such as `"plugins"`. A function that returns specs also needs a `name` |
 | `name` | string | Directory name under the plugin root. Defaults to the repo name. Letters, digits, `.`, `_`, `-`. Two plugins can't have names that differ only in letter case |
-| `url` | string | Git URL, if not given as `[1]` |
+| `url` | string | Git URL, if not given as `[1]`. When a repository moves, [Update honors the checkout's tracking mappings](docs/operations.md#keeping-plugins-up-to-date) and checks for ref conflicts before checkout, including dangling symbolic refs and names that share a path on disk |
 | `dir` | string | Use a local directory instead of cloning |
 | `dev` | boolean | Use your local copy under `dev.path` instead of the remote |
 | `virtual` | boolean | A spec with no code, for grouping `settings`, `modes`, and `keys` |
@@ -239,8 +240,8 @@ You can also group specs in
 | `specs` | string or table | Declare additional top-level specs alongside this plugin |
 | `deactivate` | function | Run when the loader deactivates this plugin |
 | `optional` | boolean | Only applies if another spec also declares this plugin |
-| `branch` / `tag` / `commit` | string | Track a branch, or check out a tag or commit |
-| `version` | string or `false` | Select a release tag with a semver range such as `"^1.0"` or `"*"`. Use `false` to opt out of `defaults.version` |
+| `branch` / `tag` / `commit` | string | Use the source's branch or tag name, even with [custom Git fetch mappings](docs/operations.md#keeping-plugins-up-to-date). `commit` requires a full hexadecimal ID or an unambiguous prefix of at least four digits. [Check and Update](docs/operations.md#previewing-one-update) require a commit reachable from the source's branches or tags |
+| `version` | string or `false` | Select an upstream release tag with a semver range such as `"^1.0"` or `"*"`. Use `false` to opt out of `defaults.version` |
 | `pin` | boolean | Never update |
 | `submodules` | boolean | Set up Git submodules (default `true`). A plugin with incomplete submodules waits for a successful update or restore before building or loading |
 | `build` | string, list, or function | Run a shell command, argument list or Lua function after install or a change of commit. The plugin doesn't load until its build has succeeded for the commit it's on (see [Build steps](docs/operations.md#build-steps)) |

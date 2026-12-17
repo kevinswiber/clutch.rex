@@ -55,6 +55,7 @@ M.MODULES = {
   "clutch.manage.lock",
   "clutch.manage.me",
   "clutch.manage.oplock",
+  "clutch.manage.preview",
   "clutch.manage.progress",
   "clutch.manage.runner",
   "clutch.manage.semver",

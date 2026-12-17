@@ -844,6 +844,145 @@ holding the operation lock, but checks don't take that lock (see above), so hold
 nothing about them; recording each check's liveness (a heartbeat file per namespace) would cost
 a write per plugin and still need a staleness guess.
 
+Revisited for Preview Update (decision 42). A deleted release tag can
+survive an ordinary fetch, and a partial clone can fetch a missing commit
+from its old origin during `rev-parse`. Check resolves targets offline
+after its fetch. For a commit it also checks whether a fetched branch or
+tag contains it. Update captures the same private refs during its normal
+fetch for every selector. A custom [fetch mapping](https://git-scm.com/docs/git-fetch#CRTB)
+can put the tip of a different branch at `origin/release`. Only the fetched
+`refs/heads/release` can supply the commit for `branch = "release"`.
+
+Choose the branch name before fetching. Without `origin/HEAD` or a local
+branch, fetching a new `origin/main` can change the fallback from `master`
+to `main`. Read symbolic refs by full name because importing a tag named
+`origin/main` can change how Git abbreviates the branch. Self-update uses
+the live checkout's default and carries `origin/HEAD` into the staging clone.
+
+Include the configured remote-tracking mappings alongside the private
+refspecs so Git still [prunes deleted branches](https://git-scm.com/docs/git-fetch#_pruning).
+Otherwise an old `origin/topic` blocks a new `origin/topic/next`. Omitting
+an extra mapping for pull requests could also prune `origin/pr/1` while
+the pull request still exists. Negative refspecs would filter the private
+refs too. For exclusions, other destinations, or a mapping list too large
+to pass safely on the command line, let Git fetch as configured and then
+fetch the private refs by URL in a separate command.
+
+Only set an upstream when the mappings to that destination all name the
+selected branch. Otherwise asking Git to track `origin/release` could
+make a local `release` follow a different branch.
+
+An ordinary fetch also imports tags into `refs/tags`. Given the short ID
+of one commit and a tag of that name pointing elsewhere, `rev-parse` can
+choose the tag. A symbolic selector such as `origin/main` can resolve
+against yesterday's tracking branch in Preview and today's in Update.
+Both commits may be reachable. Require hexadecimal IDs for `commit`,
+leaving names to `branch` and `tag`. Enumerate [matching object
+IDs](https://git-scm.com/docs/git-rev-parse) with `--disambiguate` and
+require exactly one matching object, which must be a commit, before
+checking reachability. A matching tree, blob or tag object also makes
+a prefix ambiguous, even if only one commit matches. An explicit `tag`
+still selects the tag. A fresh partial clone during Install can ask its
+own source for an exact full ID outside the advertised branches and tags.
+Check, Preview and Update still require reachability after their fetch.
+
+The network fetch itself may need a missing blob to complete a thin pack.
+For that command only, [Git 2.46 and later](https://raw.githubusercontent.com/git/git/v2.46.0/Documentation/config/remote.txt)
+can reset the list of URLs for `origin` to the selected source. With older
+Git, when the source changes, avoid advertising local history to the new
+source. This can download more history but avoids relying on blobs from
+the old origin.
+
+After a repository moves, a partial clone can already have the target commit
+but lack some of its files. Even `read-tree --dry-run` can ask the old origin
+for those files. Before an ordinary or forced checkout from a new source,
+Update lists missing objects in the target tree and requests them by ID
+from the new URL. Disable Git's lazy fetches during checkout preflight,
+checkout and forced discard. If the object download fails, the old source,
+checkout and pin stay intact. Preview skips this step and labels missing
+contents.
+
+Checkout filters can make their own requests. During each checkout,
+including a forced discard, give filters such as Git LFS the new `origin`
+URL for that command only.
+Before Git 2.46, this appends the URL. A filter that uses the first URL
+can still contact the previous source. Configure that filter for the new
+source or upgrade Git before retrying. Preview runs no checkout filters.
+
+On a source change, Update fetches by URL and checks the target and any
+required signature. Check [linked worktrees](https://git-scm.com/docs/git-worktree)
+before risking local edits. A branch can become busy after that check,
+and `read-tree --dry-run` cannot predict every checkout refusal. Test the
+ref imports with `--dry-run`. A dry run never creates the refs, so it can
+miss a tag such as `v1` blocking `v1/beta`, or a branch mapped to `origin/pr`
+blocking a pull request mapped to `origin/pr/1`. Check the resulting paths
+before checkout or forced discard. Respect `core.ignorecase` when comparing
+paths. Keep all local tags, but count only tracking refs that survive
+pruning, including symbolic, unmapped and excluded refs. This allows a
+stale parent to give way to a new child or vice versa. Report a conflict
+only if the import would write one of the refs. Git can already store
+both `V1` and `v1` in `packed-refs` on a case-insensitive volume.
+
+Lowercasing a ref name can miss aliases such as `τέλος` and `ΤΈΛΟΣ`.
+Compare each path component so a tag also protects its path from an
+incoming child. For non-ASCII names, or competing ASCII spellings when
+`core.ignorecase` is false, ask Git where it stores refs. With the files
+backend, create a private directory under the shared `refs` directory.
+Write a marker for each distinct spelling that needs a check and read it
+back by all spellings. This uses the volume's own rules even when both
+paths are new. Remove the markers and directory before checkout. Stop if
+the check or cleanup fails. Reftable has no loose ref paths to probe.
+
+`git for-each-ref` skips dangling symbolic refs even on success. A
+pruned branch can leave `origin/HEAD` pointing nowhere and still block
+`origin/HEAD/topic`. To include those names with both files and reftable,
+use [Git's replacement-ref iterator](https://github.com/git/git/blob/v2.54.0/refs.c#L1935-L1944)
+which includes broken refs. Run `git replace --list --format=short` with
+`GIT_REPLACE_REF_BASE=refs/` only for that listing. Keep object replacement
+and network access disabled. Check that the listing includes the current
+fetch's private namespace and the existing names in the normal listing.
+Treat any extra tag or tracking name as occupied. This needs one extra
+Git command per source switch regardless of branch count. Revisit if
+Git changes which refs its replacement iterator includes.
+
+Wait for checkout to succeed and HEAD to match the target before
+publishing the refs. Import tags without pruning or forcing them, then
+refresh and prune the tracking refs and set `origin`. Check both imports
+even when HEAD stays at the same commit so a tracking conflict can stop
+the switch before tags are added.
+
+Use the checkout's `remote.origin.fetch` for that local import. Pruning all
+of `origin/*` against just the fetched heads could delete a live pull
+request and create an excluded branch. The default mapping can reuse the
+private heads. For custom mappings, stage their sources under a separate
+`tracking/` subtree in the same fetch. Only the private heads and tags
+can supply an update target. Apply the original destinations, force flags
+and exclusions together in the local fetch from that subtree. This limits
+pruning to mapped remote-tracking refs. An existing origin with no mapping
+keeps its refs. A missing origin gets Git's default mapping alongside
+any mappings from the user's global Git config.
+
+Git applies exclusions after expanding short names. Requiring full source
+names with exclusions avoids turning `main` into a way past
+`^refs/heads/main`. Stop before checkout if a mapping cannot be translated
+or either expanded list exceeds the 8 KiB command-line budget. Falling back
+to a normal fetch from `origin` here would contact the previous repository.
+
+The checkout and source switch are separate Git operations. If a run
+stops between them, HEAD may have moved while the old URL remains.
+Reverting the spec then makes the URLs agree even though the files still
+come from the new source. Every lockfile writer keeps the previous pin
+until the checkout is complete and the configured or expanded fetch URL
+matches the spec. This covers checkout and submodule markers, unfinished
+forced discards, and an unreadable Git directory. Otherwise a later Clean
+could pin the new commit under the old URL and Restore could build it.
+Retry Update to finish the switch. Restore uses the lockfile.
+
+Changing both the source and HEAD requires a checkout that can store the
+recovery marker. A linked worktree or separate Git directory uses a
+`gitdir:` file and cannot store it (decisions 19 and 21). Refuse this
+combination before moving HEAD. Ordinary same-source updates still work.
+
 **Trade-offs:** Fetched objects are no longer kept alive by refs, so each check downloads new
 commits again until an update fetches them, and gc can drop them in between. Fetching a different
 URL into a partial clone downloads full blobs for new commits. Without a `branch`, a spec moved to
@@ -1165,7 +1304,9 @@ untracked), and a merge in progress.
   the tracking is set up too, so a run that stops in between leaves the plugin held back
   and the forced retry sets it up: that retry is a checkout clutch.rex runs, so like any
   update that moves the branch it sets the branch to track `origin/<branch>`, also over an
-  upstream that differs (the run itself would have set it). An update that finds HEAD on
+  upstream that differs (the run itself would have set it). With a custom fetch mapping
+  that could point to a different branch, leave the upstream alone (decision 18).
+  An update that finds HEAD on
   the target branch at the target commit, with nothing to discard (a non-forced checkout
   stopped there, which has no record), changes nothing else, so it sets the upstream only
   when the branch has none (`branch.<name>.merge` unset); an upstream the user chose, such
@@ -3503,3 +3644,46 @@ is none, because only Rex can write to a running command.
 while staying connected, or if keeping both ways costs more than it saves. Drop the `exec`
 prefix once the console window fix is in stable, after checking that Rex ends a command's
 children on a timeout as the helper's job object does.
+
+## 42. Preview one update by comparing committed Git objects
+
+**Goal.** A plugin update can replace `build.sh` while the user's build
+command stays the same. Let the user see that change before Update moves
+the checkout. Keep file comparisons out of ordinary Check.
+
+**Decision.** An explicit Preview Update runs Check for one installed,
+unpinned Git plugin on the selected host. A separate host operation lets
+an older receiver reject the request instead of losing the preview flag.
+Keep Check's temporary refs until the comparison finishes. Identify the
+two trees by full commit IDs and read selected regular blobs by object ID.
+Disable lazy fetch, object replacement, external diff and text conversion
+for these reads. Never check out the candidate, interpret its metadata
+or run its build during the comparison. Give case variants of metadata
+names the same priority on every host since the checkout can be on a
+case-insensitive volume.
+
+Pass named management jobs and reports to `rex do` as JSON. The script
+has no action schema. Parsing `plugin=1e3` as a number can select `1000`
+instead, and parsing `plugin=null` can drop the selection entirely.
+Rex rejects extra `key=value` arguments alongside `--args`, so the Unix
+pane tells the viewer whether `stty` succeeded through `CLUTCH_PANE_KEYS`.
+Keep the Windows Log checkout list as an array in the request. Encode it
+separately only when passing `checkouts` as an individual argument.
+
+**Considered.** A temporary checkout would need cleanup and could run
+checkout filters. A complete patch can overwhelm a job log. Instead, cap
+the raw path list and each blob read, give metadata priority, and bound
+the displayed changes. Show one replacement block per file, spelling out
+hidden characters. Label omissions. A Lua callback has no command line
+we can show reliably.
+
+**Trade-offs.** File excerpts persist in the run summary and background
+log. Show configured commands only on explicit request in foreground
+text, outside the saved result. A preview excludes uncommitted changes
+and may miss inputs to a build. Check runs without the operation lock.
+The next Update can resolve another commit. Neither the preview nor
+the lockfile records consent.
+
+**Revisit if** we add approval before activation. That would require a
+separate decision bound to the host, plugin, source, commit and build,
+and a fresh check under the operation lock before applying it.

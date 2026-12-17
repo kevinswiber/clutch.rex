@@ -149,6 +149,8 @@ local function perform(ctx, op, a)
     local change = op == "approve" and Manage.shell_approve or Manage.shell_revoke
     local ok, err, saved = change(a.plugin, a.shell)
     return { ok = ok == true, error = err, saved = saved == true or nil }
+  elseif op == "preview" then
+    return Job.start("check", { plugin = a.plugin, preview = true }, { ctx = ctx })
   elseif op == "start" and Job.COMMANDS[a.cmd] then
     return Job.start(a.cmd, { plugin = a.plugin, force = a.force, reload = a.reload }, { ctx = ctx })
   elseif op == "watch" and Job.valid_id(a.job) and (not a.blocked or Job.COMMANDS[a.blocked]) then
@@ -241,6 +243,10 @@ end
 
 function M.start(ctx, cmd, args)
   args = args or {}
+  -- Older hosts must reject a preview. Their "start" would silently drop the option.
+  if cmd == "check" and args.preview == true then
+    return M.call(ctx, "preview", { plugin = args.plugin })
+  end
   return M.call(ctx, "start", { cmd = cmd, plugin = args.plugin, force = args.force, reload = args.reload })
 end
 

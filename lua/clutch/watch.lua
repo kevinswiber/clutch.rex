@@ -9,7 +9,7 @@
 -- one status line instead of printing each, reports the run's state to Rex (OSC 7501, so the
 -- tab shows it while the pane is out of sight), and waits for a key before the pane closes.
 -- The pane's command sets the terminal up so keys arrive one at a time without waiting
--- (`keys=true`, see `M.PANE_SH`): `q` or Ctrl-C closes the view while the run works, any key
+-- (see `M.PANE_SH`): `q` or Ctrl-C closes the view while the run works, any key
 -- once it has ended. Without single keys, type q then Enter at the prompt.
 -- Opened in place of an operation that didn't start because this run was going (`blocked=CMD`,
 -- see `UI.show_started`), it says so above the run's output.

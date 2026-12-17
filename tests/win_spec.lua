@@ -864,6 +864,7 @@ T.test("Windows starts both pane viewers directly, even with spaces in the CLI p
   end
   local opened = 0
   local command
+  local selected
   rex.session = {
     new_layer = function(args)
       local options = args.layout.block.options
@@ -894,14 +895,23 @@ T.test("Windows starts both pane viewers directly, even with spaces in the CLI p
     end
     local small = UI.open_report("log")
     local short_command = command
+    T.assert_true(UI.open_report("log", { plugin = "one", limit = 4 }))
+    selected = assert(Util.json_decode(assert(command:match(" %-%-args (.+)$"))))
     dir = "C:/" .. string.rep("a", 17000)
     local shown = UI.open_report("log")
+    local long_command = command
+    T.assert_true(UI.open_report("log", { plugin = "1e3", limit = 4 }))
+    local named = assert(Util.json_decode(assert(command:match(" %-%-args (.+)$"))))
+    T.assert_eq(named.plugin, "1e3")
+    T.assert_eq(named.limit, 4)
+    T.assert_eq(named.checkouts, nil)
+    T.assert_true(#command < 32767)
     manage.log_repos = select_repos
     T.assert_true(small)
     T.assert_true(short_command:find(" checkouts=", 1, true))
     T.assert_true(shown)
-    T.assert_eq(command:find(" checkouts=", 1, true), nil)
-    T.assert_eq(opened, 4)
+    T.assert_eq(long_command:find(" checkouts=", 1, true), nil)
+    T.assert_eq(opened, 6)
   end)
   Process.find_rex_cli = saved.find
   rex.session, rex.layout = saved.session, saved.layout
@@ -909,6 +919,44 @@ T.test("Windows starts both pane viewers directly, even with spaces in the CLI p
     _G.rex = nil
   end
   T.assert_true(ok, err)
+  T.assert_eq(selected.plugin, "one")
+  T.assert_true(Util.is_list(selected.checkouts), "the named Log must carry an array of checkouts")
+  T.assert_eq(selected.checkouts[1].name, "one")
+  T.assert_eq(selected.checkouts[1].dir, "C:/Plugins/one")
+  local output = {}
+  local log, find, console = Git.log, Process.find_git, Process.has_console
+  Process.find_git = function()
+    return "git.exe"
+  end
+  Git.log = function(dir, args)
+    T.assert_eq(dir, "C:/Plugins/one")
+    T.assert_eq(args[1], "-4")
+    return { { commit = "abc1234", short = "abc1234", date = "2026-12-16", author = "Dev", subject = "local commit" } }
+  end
+  local ran, code = pcall(on, true, nil, function()
+    local status = Script.main(selected, {
+      report = {
+        invoke = function()
+          error("the named viewer has the checkouts already")
+        end,
+        write = function(text)
+          output[#output + 1] = text
+        end,
+        focus = function() end,
+        sleep = function() end,
+        size = function()
+          return 100, 24
+        end,
+        wait = function()
+          return "q"
+        end,
+      },
+    })
+    T.assert_eq(status, 0, table.concat(output))
+  end)
+  Git.log, Process.find_git, Process.has_console = log, find, console
+  T.assert_true(ran, code)
+  T.assert_true(table.concat(output):find("local commit", 1, true))
 end)
 
 T.test("the operation lock's helper on Windows is cmd", function()

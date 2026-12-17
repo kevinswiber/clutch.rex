@@ -88,6 +88,9 @@ function M.register()
       args = spec.args,
       run = function(ctx, args)
         args = args or {}
+        if spec.cmd ~= "check" and (args.preview or args.show_build) then
+          error("Preview Update requires clutch_check with preview=true", 0)
+        end
         if spec.sync and spec.sync(args) then
           if UI.is_interactive(ctx) then
             UI.report(spec.report, nil, ctx)
@@ -186,9 +189,9 @@ function M.register()
     title = "Plugins: Check for Updates",
     description = "Fetch remotes and list available updates without changing checkouts (runs in the background).",
     keywords = "plugins clutch check updates outdated",
-    args = { plugin = "string?" },
+    args = { plugin = "string?", preview = "boolean?" },
     script_args = function(args)
-      return { plugin = args.plugin }
+      return { plugin = args.plugin, preview = args.preview == true or nil }
     end,
   })
 

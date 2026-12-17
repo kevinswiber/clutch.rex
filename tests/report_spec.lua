@@ -1580,6 +1580,16 @@ local function with_rex(new_layer, fn)
   end
 end
 
+local function named_report(line, report, name, limit)
+  local request = assert(Util.json_decode(assert(line:match(" %-%-args (.+)$"), line)))
+  assert_eq(request.cmd, "report")
+  assert_eq(request.pane, true)
+  assert_eq(request.report, report)
+  assert_eq(request.plugin, name)
+  assert_eq(request.limit, limit)
+  return request
+end
+
 T.test("ui: a report opens the report viewer in a floating pane", function()
   setup("ui")
   local calls = {}
@@ -1601,12 +1611,9 @@ T.test("ui: a report opens the report viewer in a floating pane", function()
     end
     local line = table.concat(command, " ", Platform.windows and 1 or 5)
     has(line, "/bin/rex --autostart=false ")
-    has(line, " do " .. Job.script_path() .. " cmd=report ")
-    has(line, " report=log")
-    has(line, " plugin=beta")
-    has(line, " limit=7")
-    has(line, " pane=true")
-    assert_eq(line:find(" checkouts=", 1, true) ~= nil, Platform.windows)
+    has(line, " do " .. Job.script_path() .. " --args ")
+    local request = named_report(line, "log", "beta", 7)
+    assert_eq(Util.is_list(request.checkouts), Platform.windows)
 
     -- Every report: the pane, and nothing computed or asked here.
     local saved = { Manage.health, Manage.verify, Manage.profile, Manage.log, Manage.clean, Manage.status }
@@ -1625,10 +1632,10 @@ T.test("ui: a report opens the report viewer in a floating pane", function()
       end
       -- One plugin's status: the same report, with its name.
       UI.report("status", { plugin = "beta" })
-      has(table.concat(calls[#calls].layout.block.options.command, " "), " pane=true plugin=beta report=status")
+      named_report(table.concat(calls[#calls].layout.block.options.command, " "), "status", "beta")
       -- One plugin's shell hooks, to read.
-      UI.report("shell", { plugin = "beta" })
-      has(table.concat(calls[#calls].layout.block.options.command, " "), " pane=true plugin=beta report=shell")
+      UI.report("shell", { plugin = "null" })
+      named_report(table.concat(calls[#calls].layout.block.options.command, " "), "shell", "null")
     end)
     Manage.health, Manage.verify, Manage.profile, Manage.log, Manage.clean =
       saved[1], saved[2], saved[3], saved[4], saved[5]
@@ -1845,7 +1852,7 @@ T.test("ui: the hub and a plugin's picker choose; what there is to read opens in
       assert_true(not item.id:find("^info:"), item.id)
     end
     assert_eq(#calls, 2)
-    has(calls[2], " pane=true plugin=clutch.rex report=status")
+    named_report(calls[2], "status", "clutch.rex")
 
     -- Plugins: Shell Hooks: the overview and a plugin's hooks open in the pane; approving and
     -- revoking stay choices.
@@ -1884,7 +1891,7 @@ T.test("ui: the hub and a plugin's picker choose; what there is to read opens in
       assert_eq(picks[8].title, "Shell Hooks: sneaky")
       assert_eq(ids(picks[8]), "review approve revoke", "reading comes first")
       assert_eq(#calls, 4)
-      has(calls[4], " pane=true plugin=sneaky report=shell")
+      named_report(calls[4], "shell", "sneaky")
       assert_eq(#did, 0)
 
       answers = { "plugin:sneaky", "approve", "setup:powershell" }
@@ -1972,8 +1979,16 @@ T.test("Log: the pane can read selected repositories itself while the API still 
     e.invoke = function()
       error("the viewer already has the checkouts")
     end
-    local args = { cmd = "report", report = "log", plugin = "history", limit = 1, pane = true, keys = true }
-    args.checkouts = Manage.log_repos({ plugins = "history" })
+    local argv = Job.script_argv("/bin/rex", "report", {
+      report = "log",
+      plugin = "history",
+      limit = 1,
+      pane = true,
+      keys = true,
+      checkouts = Manage.log_repos({ plugins = "history" }),
+    })
+    assert_eq(argv[#argv - 1], "--args")
+    local args = assert(Util.json_decode(argv[#argv]))
     assert_eq(#args.checkouts, 1)
     assert_eq(args.checkouts[1].dir, repo.work)
     assert_eq(Script.main(args, { report = e }), 0)
@@ -2061,12 +2076,16 @@ T.test("actions: from the palette a report opens the pane; asked by anything els
       local before = #calls
       assert_eq(actions[name].run(palette, args), nil, name .. " returns nothing once the pane is open")
       assert_eq(#calls, before + 1, name .. " opened a pane")
-      has(calls[#calls], want)
+      if args.plugin then
+        named_report(calls[#calls], want, args.plugin, args.limit)
+      else
+        has(calls[#calls], want)
+      end
     end
     opened("clutch_health", {}, " pane=true report=health")
-    opened("clutch_verify", { plugin = "beta" }, " pane=true plugin=beta report=verify")
+    opened("clutch_verify", { plugin = "beta" }, "verify")
     opened("clutch_profile", {}, " pane=true report=profile")
-    opened("clutch_log", { plugin = "beta", limit = 3 }, " limit=3 pane=true plugin=beta report=log")
+    opened("clutch_log", { plugin = "1e3", limit = 3 }, "log")
     opened("clutch_log", {}, " report=log")
     opened("clutch_clean", { dry_run = true }, " report=clean")
     opened("clutch_status", {}, " pane=true report=status")
@@ -2171,7 +2190,7 @@ T.test("ui: pickers use Rex's own icons, flag what needs attention, and hold not
   end
 
   local plugins = {
-    plugin("fine", { loaded = true }),
+    plugin("fine", { loaded = true, full_commit = string.rep("a", 40) }),
     plugin("lazy", { lazy = true }),
     plugin("missing", { installed = false }),
     plugin("unbuilt", { needs_build = "the build has not run yet", build = { error = "exit 2" } }),
@@ -2236,7 +2255,9 @@ T.test("ui: pickers use Rex's own icons, flag what needs attention, and hold not
       assert_eq(ids(picks[3]), "details log")
       assert_eq(picks[3].items[1].detail, "doesn't update itself")
       UI.show_plugin_detail(plugins[1])
-      assert_eq(ids(picks[4]), "details update log restore build")
+      assert_eq(ids(picks[4]), "details preview update log restore build")
+      assert_eq(picks[4].items[2].title, "Preview Update")
+      assert_true(picks[4].items[2].subtitle:find("run log", 1, true))
       assert_eq(picks[4].items[1].detail, nil)
       UI.show_plugin_detail(plugins[3])
       assert_eq(ids(picks[5]), "details install build")
@@ -2247,6 +2268,10 @@ T.test("ui: pickers use Rex's own icons, flag what needs attention, and hold not
       assert_eq(ids(picks[7]), "details self-update restore log")
       assert_eq(picks[7].items[1].detail, nil)
       plugins[10].managed = false
+      UI.show_plugin_detail(plugin("pinned", { pin = true, full_commit = plugins[1].full_commit }))
+      assert_eq(ids(picks[8]), "details update log restore build")
+      UI.show_plugin_detail(plugins[2])
+      assert_eq(ids(picks[9]), "details update log restore build", "no Git commit to preview")
 
       -- Every other picker, for its icons: the hub, and what the reports and results are
       -- when the pane can't open.

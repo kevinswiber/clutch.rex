@@ -19,6 +19,7 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 
 local Fs = require("clutch.core.fs")
 local Job = require("clutch.manage.job")
+local TestGit = require("helpers.git")
 local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
@@ -246,6 +247,29 @@ T.test("each background action passes its context to Job.start", function()
   end)
 end)
 
+T.test("clutch_check opts into a preview only with the boolean flag and keeps build arguments private", function()
+  with_actions("preview", {}, function(actions, calls)
+    local ctx = { origin = "api", server = "windows" }
+    local action = actions.clutch_check
+    assert_eq(action.args.preview, "boolean?")
+    assert_eq(action.args.show_build, nil)
+    action.run(ctx, { plugin = "one", preview = true, show_build = true })
+    assert_eq(#calls, 1)
+    assert_eq(calls[1].cmd, "check")
+    assert_eq(calls[1].args.plugin, "one")
+    assert_eq(calls[1].args.preview, true)
+    assert_eq(calls[1].args.show_build, nil)
+    assert_eq(calls[1].opts.ctx, ctx)
+    local ok = pcall(actions.clutch_update.run, ctx, { plugin = "one", preview = true })
+    assert_true(not ok)
+    assert_eq(#calls, 1, "a misplaced preview must not start an update")
+    for _, flag in ipairs({ false, "true" }) do
+      action.run(ctx, { plugin = "one", preview = flag })
+      assert_eq(calls[#calls].args.preview, nil)
+    end
+  end)
+end)
+
 T.test("the pickers pass the context of the action that opened them", function()
   local ctx = { origin = "palette", server = "windows" }
   -- Plugins: Manage… > Sync.
@@ -281,6 +305,68 @@ local rex_bin, why_not = Server.find_rex()
 if not rex_bin then
   io.stderr:write("  SKIP  scratch server: " .. why_not .. "\n")
 else
+  T.test("Preview and Update select the same literal name through a real Rex worker", function()
+    local opts = T.options(Util.join(T.tmp, "names"), { actions = { enabled = true } })
+    local config = Util.join(opts.config_dir, "init.lua")
+    local names = { "1e3", "1000", "null", "other" }
+    local spec, expected, new = {}, {}, {}
+    for i, name in ipairs(names) do
+      local repo = T.make_repo("repo" .. i, "sample" .. i)
+      spec[i] = { name = name, url = repo.url, lazy = true }
+      expected[name] = repo.head()
+      TestGit.run(T.tmp, { "clone", "-q", repo.url, Util.join(opts.root, name) })
+      new[name] = repo.commit("build.sh", "echo " .. name .. "\n")
+    end
+    local by = root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;"
+    assert(
+      Fs.write_file(
+        config,
+        ("package.path=%q..package.path\nrequire('clutch').setup(%s,%s)"):format(
+          by,
+          Util.inspect(spec),
+          Util.inspect(opts)
+        )
+      )
+    )
+    Server.with({
+      rex = rex_bin,
+      config = config,
+      base = Util.join(T.tmp, "nameserver"),
+      env = { "REX_BIN_DIR=" .. Util.dirname(rex_bin), "GIT_ALLOW_PROTOCOL=file" },
+    }, function(server)
+      local function run(action, name, flag)
+        local res = assert(server.exec({ "do", action, "plugin=" .. name, flag, "--json" }, 20))
+        assert_true(res.ok, res.stderr .. res.stdout)
+        local data = assert(Util.json_decode(res.stdout))
+        local job = data.result or data
+        assert_true(job.started and job.id, res.stdout)
+        local exit = Util.join(opts.state_dir, "jobs", "runs", job.id, "exit")
+        for _ = 1, 200 do
+          if Fs.fast_file_exists(exit) then
+            break
+          end
+          Process.exec({ "sleep", "0.05" }, { timeout = 5 })
+        end
+        local log = assert(Fs.read_file(job.log))
+        assert_eq(tonumber(Fs.read_file(exit) or ""), 0, log)
+        return log
+      end
+      local function check_heads()
+        for _, name in ipairs(names) do
+          assert_eq(TestGit.run(Util.join(opts.root, name), { "rev-parse", "HEAD" }), expected[name], name)
+        end
+      end
+      for _, choice in ipairs({ "1e3", "null" }) do
+        local log = run("clutch_check", choice, "preview=true")
+        assert_true(log:find(new[choice], 1, true), log)
+        check_heads()
+        run("clutch_update", choice, "reload=false")
+        expected[choice] = new[choice]
+        check_heads()
+      end
+    end)
+  end)
+
   T.test("clutch_sync manages the server that loaded it, whichever server holds the session", function()
     -- A short base path: a Unix socket path must fit in about 100 bytes.
     local base = Util.join(T.tmp, "srv")

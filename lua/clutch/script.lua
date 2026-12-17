@@ -38,6 +38,9 @@ M.USAGE = table.concat({
   "                  state; plugin=NAME: that plugin's hooks, to read before approving them)",
   "options:",
   "  plugin=NAME     only these plugins (comma-separated)",
+  [[                  for numeric, boolean or null names use --args '{"cmd":"update","plugin":"null"}']],
+  "  preview=true    check: compare commits for one installed, unpinned plugin",
+  "  show_build=true check preview: show command arguments in foreground text only",
   "  force=true      update/restore/sync: discard local changes in plugin checkouts",
   "                  build: rebuild every plugin, not only those that need it",
   "  dry_run=true    clean: list what would be removed",
@@ -50,7 +53,7 @@ M.USAGE = table.concat({
   "                  watch: the run to follow",
   "  job_state=PATH  set by background runs: the state directory their id was reserved in",
   "  pane=true       watch, report: set by the floating pane the Plugins actions open",
-  "  keys=true       watch, report: set by that pane once its terminal delivers single keys",
+  "  keys=true       watch, report: read single keys on a terminal set up to deliver them",
 }, "\n")
 
 -- Commands that install missing plugins.
@@ -161,6 +164,9 @@ local function run(cmd, args)
   elseif cmd == "build" then
     return Manage.build({ plugins = plugins, force = force })
   elseif cmd == "check" then
+    if args.preview == true then
+      return Manage.check({ plugins = args.plugin, preview = true })
+    end
     return Manage.check({ plugins = plugins })
   elseif cmd == "status" then
     return Manage.status()
@@ -406,7 +412,47 @@ function formatters.build(lines, res)
   add_failed(lines, res)
 end
 
+local STATUSES = { A = "added", D = "deleted", M = "modified", T = "type" }
+
+local function show_preview(lines, p)
+  add(lines, "preview", p.name .. " on " .. p.host)
+  add(lines, "source", p.source)
+  add(lines, "current", p.current)
+  add(lines, "proposed", p.target)
+  add(lines, "build", p.build)
+  add(lines, "scope", "Committed changes only. Excludes local edits. Update may resolve a newer commit.")
+  if p.current == p.target then
+    add(lines, "current", "Already at the proposed commit")
+    return
+  end
+  add(lines, "files", "Selected text only. A build can use other files.")
+  for _, change in ipairs(p.changes) do
+    local mode = change.old_mode ~= change.new_mode and (" (" .. change.old_mode .. " -> " .. change.new_mode .. ")")
+      or ""
+    add(lines, STATUSES[change.status], change.path .. mode .. (change.note and " · " .. change.note or ""))
+    if change.diff then
+      add(lines, "from line", tostring(change.diff.first))
+      for _, line in ipairs(change.diff.lines) do
+        add(lines, "", line)
+      end
+    end
+  end
+  if p.truncated then
+    add(lines, "incomplete", "Change list truncated. More paths may have changed.")
+  elseif #p.changes == 0 then
+    add(lines, "files", "No committed file changes")
+  end
+end
+
 function formatters.check(lines, res)
+  if res.preview then
+    show_preview(lines, res.preview)
+    for _, item in ipairs(res.needs_build) do
+      add(lines, "build", item.reason)
+    end
+    add_failed(lines, res)
+    return
+  end
   for _, item in ipairs(res.updates or {}) do
     add(
       lines,
@@ -744,12 +790,21 @@ main = function(args, opts)
   -- `rex do` has a console: the terminal's, the pane's, or a background run's hidden one.
   Process.has_console = true
   local cmd = args.cmd
+  if (args.preview or args.show_build) and (cmd ~= "check" or args.preview ~= true) then
+    out("clutch.rex: preview requires cmd=check plugin=NAME preview=true")
+    return 2
+  end
   -- Across hosts the app can restore focus to the underlying pane after
   -- the server has focused the layer. Repeating that focus is a no-op.
   -- Start the layer unfocused and let the viewer make the first transition
   -- once the picker has closed. Only the viewer waits, never the action.
-  if (cmd == "report" or cmd == "watch") and args.pane == true and args.defer_focus == true then
-    rex.sleep(0.3)
+  if (cmd == "report" or cmd == "watch") and args.pane == true then
+    if not Platform.windows and os.getenv("CLUTCH_PANE_KEYS") == "1" then
+      args.keys = true
+    end
+    if args.defer_focus == true then
+      rex.sleep(0.3)
+    end
   end
   if cmd == "desktop" then
     local request = assert(Util.json_decode(io.read("*a")))
@@ -765,6 +820,12 @@ main = function(args, opts)
   end
   if type(cmd) ~= "string" or not Job.COMMANDS[cmd] then
     out(M.USAGE)
+    return 2
+  end
+  -- A script called directly can receive a number in place of a name.
+  -- Stringifying it can select a different plugin (e.g. 1e3 becomes 1000).
+  if args.plugin ~= nil and (type(args.plugin) ~= "string" or not args.plugin:find("[^,%s]")) then
+    out("clutch.rex: expected a plugin name. Use --args with a JSON string for the name.")
     return 2
   end
 
@@ -886,6 +947,11 @@ main = function(args, opts)
   if args.json ~= true then
     out(("clutch.rex %s (config %s)"):format(cmd, config))
     out(status.summary)
+    -- Even a foreground check saves its summary. Never attach arguments to it.
+    if res.preview and args.show_build == true and args.job == nil and args.job_state == nil and not log then
+      local plugin = Config.plugins[res.preview.name]
+      out("  command    " .. require("clutch.manage.preview").build(plugin.build, true))
+    end
   end
   io.stdout:flush()
   local reload

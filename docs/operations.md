@@ -9,7 +9,7 @@
 | Run a script and wait for its exit code | [From a terminal](#from-a-terminal) · [Time limits](#time-limits) |
 | Update or roll back | [Plugin updates](#keeping-plugins-up-to-date) · [Lockfile](#restoring-from-the-lockfile) · [Updating clutch.rex](#updating-clutchrex) |
 | Fix a plugin that won't load | [Build steps](#build-steps) · [Interrupted checkouts](#interrupted-checkouts) · [Invalid pins](#invalid-lockfile-entries) |
-| Review what runs on your machine | [Shell hooks](#shell-hooks) · [Security](#security) |
+| Review what runs on your machine | [Preview Update](#previewing-one-update) · [Shell hooks](#shell-hooks) · [Security](#security) |
 | Find a checkout, log or snapshot | [Where files live](#where-files-live) · [Letter case in names](#letter-case-in-names) |
 
 ## Commands
@@ -23,6 +23,7 @@
 | **Plugins: Update** ¹ | `rex do clutch_update --json` | Fetch and update non-pinned plugins, then clutch.rex itself |
 | **Plugins: Update clutch.rex** ¹ | `rex do clutch_self_update --json` | Update only clutch.rex (see [Updating clutch.rex](#updating-clutchrex)) |
 | **Plugins: Check for Updates** ¹ | `rex do clutch_check --json` | Check remotes without modifying checkouts |
+| **Manage a Plugin… → Preview Update** ¹ | `rex do clutch_check plugin=NAME preview=true --json` | [Compare one plugin's commits](#previewing-one-update) and save selected file excerpts |
 | **Plugins: Clean Unused** ¹ | `rex do clutch_clean dry_run=true --json` | Remove unused plugin directories. The CLI example previews the list without deleting anything |
 | **Plugins: Restore from Lockfile** ¹ | `rex do clutch_restore --json` | Check out exact commits from `clutch-lock.json` |
 | **Plugins: Build** ¹ | `rex do clutch_build --json` | Run pending builds. Add `force=true` to rebuild all |
@@ -210,12 +211,25 @@ rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=report report=she
 | Argument | What it does |
 | --- | --- |
 | `cmd=` | Choose `sync`, `install`, `update`, `self-update`, `clean`, `restore`, `build`, `check`, `status`, `verify`, or `health`. Use `watch` or `report` for the [pane viewers](#the-floating-pane) |
+| `preview=true` | With `cmd=check plugin=NAME`, [preview one update](#previewing-one-update) |
+| `show_build=true` | Include the configured command and arguments in a preview printed as foreground text |
 | `plugin=NAME` | Select one plugin or a comma-separated list for install, update, sync, restore, check, verify, or build. A named build runs even if current. **Clean covers the whole plugin root**. Sync skips cleanup with [explicit dependencies](#requiring-explicit-dependencies) |
 | `force=true` | With `update`, `restore`, or `sync`, [discard tracked edits](#forced-updates-and-restores). With `build`, rebuild even if the last build succeeded |
 | `dry_run=true` | With `clean`, list what would be removed |
 | `json=true` | Print the result as JSON |
 | `reload=false` | Don't reload the Rex config after a change |
 | `config=PATH` | Read specs from this Rex config file. Defaults to `REX_CONFIG` or `init.lua` in [Rex's config directory](#where-files-live) |
+
+**Names that look like numbers, booleans or `null`.** The picker and
+the named Clutch actions preserve the spelling when they start a job.
+When calling `bin/clutch.lua` directly, pass all arguments as JSON with
+the name in quotes. Rex can turn `plugin=1e3` into the number 1000.
+It drops `plugin=null` altogether, which can update **every plugin**.
+For example, to update just the plugin named `null`, use
+
+```fish
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua --args '{"cmd":"update","plugin":"null"}'
+```
 
 ### Config reloads
 
@@ -272,15 +286,136 @@ active. Checks preserve `origin`, its remote-tracking branches, tags and, on Git
 2.29 or later, `FETCH_HEAD`. A missing remote branch is an error.
 
 **Plugins: Update** fetches new commits for unpinned plugins, then updates
-clutch.rex itself and rewrites the lockfile. If a spec's URL changed, Update
-first points `origin` at the new URL. It checks out the exact commit it resolved
-even if a later fetch moves the remote branch. If a stopped run left branch
-tracking unset, a later update can repair it. An otherwise up-to-date branch
-keeps tracking you set yourself.
+clutch.rex itself and rewrites the lockfile. Like Preview, it chooses the
+branch name before refreshing local tracking refs and looks up its commit
+in the branches fetched directly from the source. A custom Git fetch mapping
+can point `origin/release` elsewhere without changing which commit Clutch
+selects for `branch = "release"`.
+
+Update checks out the exact commit it resolved even if a later fetch moves
+the remote branch. If a stopped run left branch tracking unset, a later
+update can repair it when the mapping points to the selected branch.
+Clutch leaves custom mappings in place and keeps the upstream you chose
+on an up-to-date branch. Some configurations, including fetch exclusions,
+need a second fetch so the exclusions affect only Git's tracking refs.
+
+If a spec's URL changed, Update fetches from the new source first. It uses
+the checkout's `remote.origin.fetch` mappings to refresh and prune tracking
+refs. For example, `origin/pr/1` follows the mapped pull request and
+`^refs/heads/skip/*` keeps new `skip/` branches out of `origin/`. You can
+still select an excluded branch in the spec. Use full destinations such as
+`refs/remotes/origin/main` and, with exclusions, full source names such as
+`refs/heads/main`. If Clutch can't safely translate the mappings or they
+are too long for the command line, it stops before checkout.
+
+If two tracking refs would need the same path as both a file and a
+directory, such as `origin/pr` and `origin/pr/1`, Update names the conflict
+before it discards edits, checks out files or publishes tags. A ref that
+Git will prune can give way to the other. If both must stay, give the
+pull requests a separate destination in `remote.origin.fetch` and retry.
+
+On some volumes, a local tag named `τέλος` and an incoming tag named
+`ΤΈΛΟΣ` use the same file. The local tag also blocks `ΤΈΛΟΣ/v2`, which
+needs a directory there. Update checks how the checkout stores those
+names and stops before changing either tag if their paths conflict.
+Choose distinct names or back up and rename the local tag before retrying.
+
+After a default branch rename, `origin/HEAD` may still point to a branch
+that Git pruned. It can block a new `origin/HEAD/topic` even when
+`git for-each-ref` leaves it out. Update reports the conflict and leaves
+the symbolic ref in place. Inspect its target in the plugin checkout with
+`git symbolic-ref -q --no-recurse refs/remotes/origin/HEAD`. Repair the
+conflicting ref or change the mapping before retrying. Unrelated dangling
+refs can stay.
+
+A branch in use by another worktree stops the switch before Clutch discards edits.
+When a checkout is needed, Clutch waits for it to succeed before changing
+`origin`. If Git refuses the checkout, the old source and pin stay in place.
+Clutch keeps the existing pin while `origin` is missing or differs from the
+spec, and while the checkout is incomplete. If a switch stops after HEAD
+moves, retry Update to finish it. To go back, change the spec to the old
+source and run Restore. Clean keeps the previous pin even after you change
+the spec back. A forced discard that stopped partway requires a forced
+retry. [Save your edits first](#forced-updates-and-restores).
+
+A checkout with a `.git` file, such as a linked worktree, can still update
+from its current source. To move to a different commit on a different
+source, use a clone with its own `.git` directory so Clutch can record an
+interrupted checkout.
 
 If a build fails after the checkout moved, the result shows both the update
 and the failure. The script exits with status 1 and reloads the config so
 the plugin stays [held back](#build-steps) until its build succeeds.
+
+### Previewing one update
+
+Suppose your build runs `sh build.sh`. The command in your config can stay
+the same while the script it runs changes. Open **Plugins: Manage… → Manage
+a Plugin…**, choose the plugin, then **Preview Update**. Or run
+`rex do clutch_check plugin=NAME preview=true --json` with the plugin's name.
+The action starts a background check. Read the result in the pane or open
+**Plugins: Last Background Run** on the [chosen host](#choosing-a-host).
+For a remote preview, update Clutch on both machines.
+
+Choose one installed, unpinned Git plugin managed by Clutch. Local,
+development and virtual plugins and clutch.rex itself are excluded.
+The preview shows the host, configured source, full current and proposed
+commits, and the kind of build. It compares committed files only. Local
+edits are excluded. Clutch reads your config as usual and treats the
+candidate's Lua as text. It leaves the checkout, lockfile, build records
+and shell approvals alone. **A preview grants no approval.** A later
+Update or Sync resolves the target again and can choose another commit.
+
+Check, Preview and Update select releases from the configured source.
+A tag you kept locally after its upstream deletion no longer counts.
+If no release matches `version = "*"`, Clutch tracks the branch. A missing
+explicit tag or an unmatched narrower range fails. For `commit`, Clutch
+must be able to trace the commit to a branch or tag it just fetched.
+It refuses a commit it can't verify, even if a previous source left it
+in the checkout's Git database. [Restore](#restoring-from-the-lockfile)
+still uses the locked commit.
+
+`commit` accepts only hexadecimal Git object IDs. Use the full ID or an
+unambiguous prefix of at least four digits. Even a tree or blob with the
+same prefix makes it ambiguous. A tag with the same name cannot override
+the commit. To track a branch, replace `commit = "origin/main"` with
+`branch = "main"`. Use `tag` for a tag name.
+
+**The saved run summary and background log include file excerpts.** Check
+them for secrets before sharing. Clutch strips the username, password,
+query and fragment from HTTPS URLs, but paths and file contents can contain
+private data. To see the configured build command and arguments too, run
+the script on that machine in a private terminal. With the default macOS
+and Linux paths, use
+
+```fish
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=check plugin=NAME preview=true show_build=true
+```
+
+Only foreground text includes the extra command line. JSON output, job
+summaries and background logs omit it. Lua build functions are opaque.
+If Rex would read the name as a number, boolean or `null`, use the picker
+or pass the script a JSON object to preserve the spelling, for example
+`--args '{"cmd":"check","plugin":"1e3","preview":true,"show_build":true}'`
+in place of all the `key=value` arguments.
+
+The preview lists up to 64 changed paths from the first 64 KiB of Git's
+change list. It looks for metadata first, including names that differ
+only in case such as `Clutch.lua`, then common build files such as
+`Makefile`, `build.sh` and `package.json`, then shell scripts. It tries up
+to six files, each at most 16 KiB per revision. For each, it shows the
+block between the unchanged beginning and end, with removed lines marked
+`-` and added lines marked `+`. It spells out hidden characters and tabs
+and shows each literal backslash as two. The same escaping applies to
+the command shown by `show_build=true`. Across all files the limit is
+256 lines and 32 KiB of displayed changes.
+
+Look for **incomplete** and the notes next to each path. Clutch marks
+skipped content, including binary files, links and submodules. A partial
+clone can show `blob unavailable` after Update fetched a commit but
+stopped before checkout. Check the file at the proposed commit in the
+source repository. A build can read other files or run other programs.
+Inspect those separately.
 
 ### Restoring from the lockfile
 
@@ -345,8 +480,10 @@ config reload. If the operation lost its lock or couldn't save its results,
 the error also lists plugins already installed, updated, restored, removed or
 built, including changes from earlier Sync steps.
 
-- **Missing submodules.** Retry Update or Restore to set them up. The build
-  waits for this to finish.
+- **Missing submodules.** Retry Update to set them up at the current update
+  target. Restore returns to the pinned commit. If Update stopped during
+  submodule setup, that pin still points to the previous version. The build
+  waits for submodule setup to finish.
 - **Ordinary checkout.** Fix the reported cause, then retry normally. If the
   files or index no longer match the target, save your work before using
   [a forced retry](#forced-updates-and-restores).

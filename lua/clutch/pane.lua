@@ -23,9 +23,11 @@ M.REFOCUS_LOOK = 6
 
 --- The shell command the pane runs a viewer through (`sh -c SH sh rex ... cmd=watch`).
 --- `stty` makes reads return at once, with a key or without (`min 0 time 0`), and stops the
---- terminal echoing what is typed; then the viewer may poll for keys (`keys=true`). Ctrl-C
---- still interrupts (`isig` stays on). If `stty` fails, the viewer uses line input.
-M.SH = 'if stty -icanon -echo min 0 time 0 2>/dev/null; then exec "$@" keys=true; else exec "$@"; fi'
+--- terminal echoing what is typed. Send the result in the environment since
+--- Rex rejects an extra keys=true argument alongside --args. Ctrl-C still
+--- interrupts (`isig` stays on). If `stty` fails, the viewer uses line input.
+M.SH =
+  'if stty -icanon -echo min 0 time 0 2>/dev/null; then export CLUTCH_PANE_KEYS=1; else export CLUTCH_PANE_KEYS=0; fi; exec "$@"'
 
 --- The terminal command for a report or run, including the Unix single-key setup.
 ---@param argv string[]
