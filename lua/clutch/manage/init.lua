@@ -614,10 +614,10 @@ local function finish_submodules(plugin, summary, list)
   return true
 end
 
-local function check_job(plugin, ns)
+local function check_job(plugin, ns, extra)
   return {
     name = plugin.name,
-    argv = Git.check_fetch_argv(plugin, ns),
+    argv = Git.check_fetch_argv(plugin, ns, extra),
     cwd = plugin.dir,
     env = { GIT_TERMINAL_PROMPT = "0", GIT_NO_REPLACE_OBJECTS = "1" },
     timeout = Config.options.git.timeout or 120,
@@ -632,11 +632,16 @@ local function update_refs(plugin, origin_dir)
   if not plugin.commit and (not plugin.tag or plugin.tag == "") then
     refs.branch = Git.get_branch(plugin)
   end
-  -- A source switch already fetches by URL into private refs. Otherwise
-  -- use the mappings of the checkout that will run the fetch.
+  -- A source switch publishes the tracking refs only after checkout.
   if origin_dir then
     refs.refspecs = Git.update_refspecs(origin_dir, refs.ns)
     refs.separate = not refs.refspecs
+  else
+    local source, err = Git.source_refspecs(plugin.dir, refs.ns)
+    if not source then
+      return nil, err
+    end
+    refs.source = source
   end
   return refs
 end
@@ -712,14 +717,14 @@ local function apply_update(plugin, target, summary, force)
   local incomplete = Git.submodules_incomplete(plugin)
   -- A source change is checked against its private refs before the URL or
   -- tracking branches change. On a move, Git.checkout also checks local edits.
-  if (target.source_ns or not same or discard or incomplete) and should_verify_signature(plugin) then
+  if (target.source or not same or discard or incomplete) and should_verify_signature(plugin) then
     local tag = target.tag_oid or target.tag
     local sig_ok, sig_err = Git.verify_signature(plugin.dir, tag or target.commit, tag ~= nil)
     if not sig_ok then
       return fail("Signature verification failed (refusing update): " .. tostring(sig_err))
     end
   end
-  if target.source_ns then
+  if target.source then
     if target.kind == "branch" then
       local available, err = Git.branch_available(plugin.dir, target.branch or Git.get_branch(plugin))
       if not available then
@@ -734,9 +739,12 @@ local function apply_update(plugin, target, summary, force)
         return fail(err)
       end
     end
-    -- Check ref conflicts now. If files need to change, wait until the
-    -- checkout or forced discard succeeds before publishing those refs.
-    local ok, err = Git.adopt_source(plugin, target.source_ns, changing_files)
+    -- Even at the same commit, check both imports before publishing any
+    -- tags. Otherwise a tracking conflict could leave the new tags behind.
+    local ok, err = Git.adopt_source(plugin, target.source, true)
+    if ok and not changing_files then
+      ok, err = Git.adopt_source(plugin, target.source)
+    end
     if not ok then
       return fail(err)
     end
@@ -776,10 +784,10 @@ local function apply_update(plugin, target, summary, force)
     if discard then
       attempt(plugin.name, plugin.dir, "forced discard")
       local dok, derr, dchanged = Git.discard_changes(plugin.dir, nil, {
-        source_url = target.source_ns and plugin.url or nil,
+        source_url = target.source and plugin.url or nil,
       })
-      if dok and target.source_ns then
-        dok, derr = Git.adopt_source(plugin, target.source_ns)
+      if dok and target.source then
+        dok, derr = Git.adopt_source(plugin, target.source)
       end
       if not dok then
         if dchanged then
@@ -1038,7 +1046,10 @@ local function update_me(me, summary, named)
   local before = Git.info(me.dir) or {}
   Progress.emit("fetching", me.name)
   local staged, _, err = stage_me(me, function(st)
-    local refs = update_refs(me, st.dir)
+    local refs, ref_err = update_refs(me, st.dir)
+    if not refs then
+      return nil, ref_err
+    end
     return with_update_target(st, refs, nil, Git.fetch(st, refs.refspecs))
   end, before.commit)
   if err then
@@ -1116,14 +1127,16 @@ local function update_unlocked(opts)
     elseif plugin.pin then
       summary.pinned[#summary.pinned + 1] = plugin.name
     else
-      local valid, oerr = Git.validate_url(plugin.url)
-      if not valid then
-        summary.failed[#summary.failed + 1] = { name = plugin.name, error = oerr }
+      local valid, err = Git.validate_url(plugin.url)
+      local refs
+      if valid then
+        refs, err = update_refs(plugin, Git.origin_matches(plugin) and plugin.dir or nil)
+      end
+      if not refs then
+        summary.failed[#summary.failed + 1] = { name = plugin.name, error = err }
       else
-        local switching = not Git.origin_matches(plugin)
-        local refs = update_refs(plugin, not switching and plugin.dir or nil)
-        candidates[#candidates + 1] = { plugin = plugin, refs = refs, switching = switching }
-        jobs[#jobs + 1] = switching and check_job(plugin, refs.ns)
+        candidates[#candidates + 1] = { plugin = plugin, refs = refs }
+        jobs[#jobs + 1] = refs.source and check_job(plugin, refs.ns, refs.source.extra)
           or {
             name = plugin.name,
             argv = Git.fetch_argv(plugin, refs.refspecs),
@@ -1141,7 +1154,7 @@ local function update_unlocked(opts)
     local plugin = candidate.plugin
     local r = results[plugin.name]
     local target, err = with_update_target(plugin, candidate.refs, function(proposed)
-      proposed.source_ns = candidate.switching and candidate.refs.ns or nil
+      proposed.source = candidate.refs.source
       apply_update(plugin, proposed, summary, opts.force)
     end, r and r.ok, r and r.error)
     if not target then

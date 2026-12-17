@@ -299,8 +299,16 @@ Clutch leaves custom mappings in place and keeps the upstream you chose
 on an up-to-date branch. Some configurations, including fetch exclusions,
 need a second fetch so the exclusions affect only Git's tracking refs.
 
-If a spec's URL changed, Update fetches from the new source first. A branch
-in use by another worktree stops the switch before Clutch discards edits.
+If a spec's URL changed, Update fetches from the new source first. It uses
+the checkout's `remote.origin.fetch` mappings to refresh and prune tracking
+refs. For example, `origin/pr/1` follows the mapped pull request and
+`^refs/heads/skip/*` keeps new `skip/` branches out of `origin/`. You can
+still select an excluded branch in the spec. Use full destinations such as
+`refs/remotes/origin/main` and, with exclusions, full source names such as
+`refs/heads/main`. If Clutch can't safely translate the mappings or they
+are too long for the command line, it stops before checkout.
+
+A branch in use by another worktree stops the switch before Clutch discards edits.
 When a checkout is needed, Clutch waits for it to succeed before changing
 `origin`. If Git refuses the checkout, the old source and pin stay in place.
 Clutch keeps the existing pin while `origin` is missing or differs from the

@@ -917,8 +917,25 @@ ref imports with `--dry-run`. Also compare tag paths because a dry run
 misses conflicts such as `v1` and `v1/beta`. Wait for checkout to succeed
 and HEAD to match the target before publishing the refs. Import tags
 without pruning or forcing them, then refresh and prune the tracking
-branches and set `origin`. This keeps a tag conflict from changing the
-tracking branches.
+refs and set `origin`. Check both imports even when HEAD stays at the same
+commit so a tracking conflict can stop the switch before tags are added.
+
+Use the checkout's `remote.origin.fetch` for that local import. Pruning all
+of `origin/*` against just the fetched heads could delete a live pull
+request and create an excluded branch. The default mapping can reuse the
+private heads. For custom mappings, stage their sources under a separate
+`tracking/` subtree in the same fetch. Only the private heads and tags
+can supply an update target. Apply the original destinations, force flags
+and exclusions together in the local fetch from that subtree. This limits
+pruning to mapped remote-tracking refs. An existing origin with no mapping
+keeps its refs. A missing origin gets Git's default mapping alongside
+any mappings from the user's global Git config.
+
+Git applies exclusions after expanding short names. Requiring full source
+names with exclusions avoids turning `main` into a way past
+`^refs/heads/main`. Stop before checkout if a mapping cannot be translated
+or either expanded list exceeds the 8 KiB command-line budget. Falling back
+to a normal fetch from `origin` here would contact the previous repository.
 
 The checkout and source switch are separate Git operations. If a run
 stops between them, HEAD may have moved while the old URL remains.

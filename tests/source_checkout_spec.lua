@@ -148,6 +148,29 @@ T.test("a failed source write after checkout leaves the old pin and a recoverabl
   eq(built, true)
 end)
 
+T.test("a tracking conflict at the current commit leaves the new source's tags private", function()
+  local old, dir = F.installed("conflict")
+  local p = Config.plugins.conflict
+  local locked = assert(Fs.read_file(Config.options.lockfile))
+  -- Keep main at the installed commit, so Update needs no checkout.
+  local first = Git.head_commit(dir)
+  TestGit.run(old.work, { "checkout", "-q", "-b", "other" })
+  old.commit("build.sh", "echo other\n")
+  TestGit.run(old.work, { "tag", "new-tag" })
+  TestGit.run(dir, { "config", "--add", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/main" })
+  local moved = Util.join(T.tmp, "moved")
+  assert(Fs.rename(old.work, moved))
+  p.url = "file://" .. moved
+  local result = clutch.update({ plugins = p.name })
+  eq(#result.failed, 1, Util.inspect(result))
+  eq(Git.head_commit(dir), first)
+  eq(Git.get_origin(dir), old.url)
+  eq(Fs.read_file(Config.options.lockfile), locked)
+  eq(TestGit.run(dir, { "for-each-ref", "refs/tags/new-tag" }), "")
+  eq(TestGit.run(dir, { "rev-parse", "refs/remotes/origin/main" }), first)
+  eq(TestGit.run(dir, { "for-each-ref", "refs/clutch/check/" }), "")
+end)
+
 T.test("a Git URL rewrite keeps the configured source in the pin", function()
   local repo, dir = F.installed("alias")
   local p = Config.plugins.alias

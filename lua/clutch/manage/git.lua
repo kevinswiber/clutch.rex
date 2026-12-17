@@ -17,7 +17,12 @@ local M = {}
 ---@field branch? string
 ---@field tag? string
 ---@field tag_oid? string Object found at the fetched tag, before peeling it to a commit
----@field source_ns? string Private refs to adopt after the checkout succeeds
+---@field source? ClutchGitSource Private refs to adopt after the checkout succeeds
+
+---@class ClutchGitSource
+---@field ns string
+---@field extra string[] Additional refs to fetch into the private namespace
+---@field tracking string[] Local refspecs for publishing tracking refs
 
 local GIT_ENV = {
   GIT_TERMINAL_PROMPT = "0",
@@ -738,6 +743,10 @@ local function fetch_mappings(dir)
   return res.ok and res.stdout or ""
 end
 
+local DEFAULT_MAPPING = "+refs/heads/*:refs/remotes/origin/*"
+local TRACKING_MAPPING = "^(%+?)([^:]+):(refs/remotes/[^:]+)$"
+local MAX_REFSPEC_BYTES = 8192
+
 --- Explicit refspecs determine what --prune covers. Keep the complete
 --- mapping so origin/topic can become origin/topic/next without dropping
 --- e.g. origin/pr/1 fetched from refs/pull/1/head. An exclusion would
@@ -749,18 +758,78 @@ end
 ---@return string[]? refspecs
 function M.update_refspecs(dir, ns)
   local mappings = fetch_mappings(dir)
-  if not mappings or #mappings > 8192 then
+  if not mappings or #mappings > MAX_REFSPEC_BYTES then
     return nil
   end
   local specs = {}
   for spec in mappings:gmatch("[^%z]+") do
-    if not spec:match("^%+?refs/[^:]+:refs/remotes/") then
+    if not spec:match("^%+?refs/") or not spec:match(TRACKING_MAPPING) then
       return nil
     end
     specs[#specs + 1] = spec
   end
   fetch_refs(specs, ns)
   return specs
+end
+
+--- A source change must wait for checkout before publishing tracking refs.
+--- Fetch the mapped sources under their own names alongside heads and tags.
+--- Apply exclusions only on the local fetch, so even an excluded branch can
+--- still supply the target. Use the same mappings for preflight and adoption.
+---@param dir string
+---@param ns string
+---@return ClutchGitSource?
+---@return string? err
+function M.source_refspecs(dir, ns)
+  local mappings, err = fetch_mappings(dir)
+  if not mappings then
+    return nil, err
+  end
+  -- "remote add" will install the default alongside any global mappings.
+  -- An existing origin may deliberately have none. Confirm local absence
+  -- before broadening the prune if get-url didn't give us an answer.
+  if not ("\0" .. mappings):find("\0" .. DEFAULT_MAPPING .. "\0", 1, true) and not M.get_origin(dir) then
+    local config = M.exec({ "config", "--local", "--includes", "--get-regexp", "^remote\\.origin\\." }, {
+      cwd = dir,
+      timeout = 5,
+    })
+    if not config or config.code ~= 1 then
+      return nil, "Could not tell whether the checkout has an origin"
+    end
+    mappings = mappings .. DEFAULT_MAPPING .. "\0"
+  end
+  -- Reuse the fetched heads for a normal clone. Keep custom mappings in
+  -- their own subtree so none of them can supply a branch or tag for
+  -- target resolution, even on a case-insensitive filesystem.
+  if mappings == DEFAULT_MAPPING .. "\0" then
+    return { ns = ns, extra = {}, tracking = { "+" .. ns .. "heads/*:refs/remotes/origin/*" } }
+  end
+  local prefix = ns .. "tracking/"
+  local exclusions = ("\0" .. mappings):find("\0^", 1, true)
+  local extra, tracking = {}, {}
+  -- Leave other namespaces alone. In particular, never let a tag
+  -- mapping force or prune tags during source adoption.
+  for spec in mappings:gmatch("[^%z]+") do
+    local force, name, dest = spec:match(TRACKING_MAPPING)
+    local exclude = spec:match("^%^([^:]+)$")
+    if exclude then
+      tracking[#tracking + 1] = "^" .. prefix .. exclude
+    elseif name then
+      -- Git applies exclusions to the expanded name. Staging "main"
+      -- under that spelling would bypass an exclusion of refs/heads/main.
+      if exclusions and not name:match("^refs/") then
+        return nil, "Use fully qualified source refs with exclusions in remote.origin.fetch before changing sources"
+      end
+      extra[#extra + 1] = "+" .. name .. ":" .. prefix .. name
+      tracking[#tracking + 1] = force .. prefix .. name .. ":" .. dest
+    elseif spec:find(":.") and not spec:match("^[^:]+:refs/[^/*:]+/") then
+      return nil, "Use a fully qualified destination in remote.origin.fetch before changing sources"
+    end
+  end
+  if #table.concat(tracking, " ") > MAX_REFSPEC_BYTES or #table.concat(extra, " ") > MAX_REFSPEC_BYTES then
+    return nil, "The remote.origin.fetch mappings are too long to change sources safely"
+  end
+  return { ns = ns, extra = extra, tracking = tracking }
 end
 
 --- Build git fetch argv for a plugin. Update also records the source's
@@ -797,8 +866,9 @@ end
 --- git config are left alone. `M.check_cleanup` removes the namespace afterwards.
 ---@param plugin table
 ---@param ns string
+---@param extra? string[] Additional private mappings for a source change
 ---@return string[]
-function M.check_fetch_argv(plugin, ns)
+function M.check_fetch_argv(plugin, ns, extra)
   local argv = { M.bin() }
   Util.list_extend(argv, M.safe_flags())
   -- Completing a thin pack can need a blob the partial clone never had.
@@ -814,6 +884,9 @@ function M.check_fetch_argv(plugin, ns)
   Util.list_extend(argv, fetch_head_flags())
   Util.list_extend(argv, { "--", plugin.url })
   fetch_refs(argv, ns)
+  if extra then
+    Util.list_extend(argv, extra)
+  end
   return argv
 end
 
@@ -1015,18 +1088,21 @@ end
 --- Check for conflicting refs before checkout. Publish only after success.
 --- Prune branches separately so a tag deleted upstream stays in the checkout.
 ---@param plugin table
----@param ns string
+---@param source ClutchGitSource
 ---@param dry_run? boolean
 ---@return boolean ok
 ---@return string? err
-function M.adopt_source(plugin, ns, dry_run)
+function M.adopt_source(plugin, source, dry_run)
   if dry_run then
-    local ok, err = check_tag_paths(plugin.dir, ns)
+    local ok, err = check_tag_paths(plugin.dir, source.ns)
     if not ok then
       return false, err
     end
   end
-  local function copy(refspec, prune)
+  local function copy(refspecs, prune)
+    if #refspecs == 0 then
+      return true, nil
+    end
     local args = { "fetch", "--no-recurse-submodules", "--no-tags", prune and "--prune" or "--no-prune" }
     if dry_run then
       args[#args + 1] = "--dry-run"
@@ -1034,18 +1110,19 @@ function M.adopt_source(plugin, ns, dry_run)
     if not prune and git_at_least("2.31.0") then
       args[#args + 1] = "--atomic"
     end
-    Util.list_extend(args, { "--", ".", refspec })
+    Util.list_extend(args, { "--", "." })
+    Util.list_extend(args, refspecs)
     local res, err = M.exec(args, { cwd = plugin.dir, env = { GIT_NO_LAZY_FETCH = "1" } })
     if not res or not res.ok then
       return false, exec_error(res, err, "Import of fetched refs")
     end
     return true, nil
   end
-  local ok, err = copy(ns .. "tags/*:refs/tags/*", false)
+  local ok, err = copy({ source.ns .. "tags/*:refs/tags/*" }, false)
   if not ok then
     return false, err
   end
-  ok, err = copy("+" .. ns .. "heads/*:refs/remotes/origin/*", true)
+  ok, err = copy(source.tracking, true)
   if not ok or dry_run then
     return ok, err
   end
@@ -2507,7 +2584,7 @@ function M.checkout(plugin, target, opts)
   local mark = submodule_mark(dir)
   -- If changing origin fails after HEAD moves, the lockfile writer and
   -- the loader must still be able to recognize an unfinished checkout.
-  if target.source_ns and not mark then
+  if target.source and not mark then
     return false, "Changing sources while moving HEAD requires a checkout with a .git directory"
   end
   local new_mark = mark ~= nil and not Fs.present(mark)
@@ -2543,7 +2620,7 @@ function M.checkout(plugin, target, opts)
       end
       local ok, err, dchanged = M.discard_changes(dir, sha, {
         keep_record = true,
-        source_url = target.source_ns and plugin.url or nil,
+        source_url = target.source and plugin.url or nil,
       })
       st.changed = dchanged == true
       if not ok then
@@ -2577,7 +2654,7 @@ function M.checkout(plugin, target, opts)
       -- leave its durable marker on every failure, including timeout or lock loss.
       local probe, why = M.exec({ "read-tree", "--dry-run", "-u", "-m", "HEAD", sha }, {
         cwd = dir,
-        env = target.source_ns and offline_env() or nil,
+        env = target.source and offline_env() or nil,
       })
       if not probe or not probe.ok then
         return refused(exec_error(probe, why, "git read-tree"))
@@ -2597,11 +2674,11 @@ function M.checkout(plugin, target, opts)
       end
       st.changed = true
     end
-    if target.source_ns then
+    if target.source then
       -- Let filters see the selected source without changing origin on disk.
       args = Util.list_extend(origin_flags(plugin.url), args)
     end
-    local res, err = M.exec(args, { cwd = dir, env = target.source_ns and offline_env() or nil })
+    local res, err = M.exec(args, { cwd = dir, env = target.source and offline_env() or nil })
     if not res or not res.ok then
       err = exec_error(res, err, "git checkout")
       local now = M.head_commit(dir)
@@ -2619,8 +2696,8 @@ function M.checkout(plugin, target, opts)
         true,
         true
     end
-    if target.source_ns then
-      local ok, source_err = M.adopt_source(plugin, target.source_ns)
+    if target.source then
+      local ok, source_err = M.adopt_source(plugin, target.source)
       if not ok then
         return false, source_err, true, true
       end
