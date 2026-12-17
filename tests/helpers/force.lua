@@ -36,6 +36,37 @@ function M.new(T)
     return repo, dir, Util.join(dir, "lua", name, "init.lua")
   end
 
+  local function refs(dir)
+    return TestGit.run(dir, { "for-each-ref", "--format=%(refname) %(objectname) %(symref)" })
+  end
+
+  --- A failed preflight must leave the checkout, refs, pin and build state alone.
+  function F.refused_switch(p, old, file, force)
+    local eq = T.assert_eq
+    if force then
+      assert(Fs.write_file(file, "local edit\n"))
+    end
+    local before = refs(p.dir)
+    local contents = assert(Fs.read_file(file))
+    local lock = assert(Fs.read_file(Config.options.lockfile))
+    local built = false
+    p.build = function()
+      built = true
+    end
+    local result = clutch.update({ plugins = p.name, force = force })
+    eq(#result.failed, 1, Util.inspect(result))
+    eq(Fs.read_file(file), contents, "a refused switch must leave the working tree alone")
+    eq(TestGit.run(p.dir, { "rev-parse", "HEAD" }), old.head())
+    eq(refs(p.dir), before, "branches, tags, tracking, snapshots and private refs")
+    eq(Git.get_origin(p.dir), old.url)
+    eq(Fs.read_file(Config.options.lockfile), lock)
+    eq(Git.incomplete_reason(p), nil)
+    eq(Git.discard_pending(p.dir), nil)
+    eq(#result.updated, 0)
+    eq(built, false)
+    return result.failed[1].error
+  end
+
   --- Commit a symlink `rel` -> `to` in `repo`.
   function F.commit_link(repo, rel, to)
     TestGit.stage_link(repo.work, rel, to)

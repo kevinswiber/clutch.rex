@@ -5,7 +5,6 @@ package.path = root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;" .. pa
 package.path = root_dir .. "/tests/?.lua;" .. package.path
 
 local Config = require("clutch.core.config")
-local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
 local TestGit = require("helpers.git")
 local Util = require("clutch.core.util")
@@ -13,10 +12,6 @@ local clutch = require("clutch")
 local T = require("helpers.build").new("tracking_conflict")
 local F = require("helpers.force").new(T)
 local eq, check = T.assert_eq, T.assert_true
-
-local function refs(dir)
-  return TestGit.run(dir, { "for-each-ref", "--format=%(refname) %(objectname) %(symref)" })
-end
 
 local function fixture(name)
   local old, dir, file = F.installed(name)
@@ -32,28 +27,7 @@ local function fixture(name)
 end
 
 local function refused(p, old, file, force, expected)
-  if force then
-    assert(Fs.write_file(file, "local edit\n"))
-  end
-  local before = refs(p.dir)
-  local contents = assert(Fs.read_file(file))
-  local lock = assert(Fs.read_file(Config.options.lockfile))
-  local built = false
-  p.build = function()
-    built = true
-  end
-  local result = clutch.update({ plugins = p.name, force = force })
-  eq(#result.failed, 1, Util.inspect(result))
-  eq(Fs.read_file(file), contents, "a refused switch must leave the working tree alone")
-  eq(Git.head_commit(p.dir), old.head())
-  eq(refs(p.dir), before, "branches, tags, tracking, snapshots and private refs")
-  eq(Git.get_origin(p.dir), old.url)
-  eq(Fs.read_file(Config.options.lockfile), lock)
-  eq(Git.incomplete_reason(p), nil)
-  eq(Git.discard_pending(p.dir), nil)
-  eq(#result.updated, 0)
-  eq(built, false)
-  local err = result.failed[1].error
+  local err = F.refused_switch(p, old, file, force)
   if expected then
     check(err:find(expected, 1, true), err)
   else

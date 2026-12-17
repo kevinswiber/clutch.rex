@@ -314,6 +314,14 @@ before it discards edits, checks out files or publishes tags. A ref that
 Git will prune can give way to the other. If both must stay, give the
 pull requests a separate destination in `remote.origin.fetch` and retry.
 
+After a default branch rename, `origin/HEAD` may still point to a branch
+that Git pruned. It can block a new `origin/HEAD/topic` even when
+`git for-each-ref` leaves it out. Update reports the conflict and leaves
+the symbolic ref in place. Inspect its target in the plugin checkout with
+`git symbolic-ref -q --no-recurse refs/remotes/origin/HEAD`. Repair the
+conflicting ref or change the mapping before retrying. Unrelated dangling
+refs can stay.
+
 A branch in use by another worktree stops the switch before Clutch discards edits.
 When a checkout is needed, Clutch waits for it to succeed before changing
 `origin`. If Git refuses the checkout, the old source and pin stay in place.

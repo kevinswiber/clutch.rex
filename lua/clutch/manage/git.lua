@@ -1082,11 +1082,46 @@ local function mapped_ref(from, to, ref)
   end
 end
 
+-- for-each-ref silently omits symbolic refs whose targets disappeared.
+-- Git's replacement-ref iterator includes broken refs, even on reftable.
+-- Point only this read-only listing at refs/ and keep replacements off.
+-- Check that Git honored the base by looking for our freshly fetched refs.
+local function raw_ref_names(dir, ns)
+  local env = offline_env()
+  env.GIT_REPLACE_REF_BASE = "refs/"
+  local res = M.exec({ "replace", "--list", "--format=short" }, { cwd = dir, env = env, timeout = 5 })
+  if not res or not res.ok or res.truncated then
+    return nil
+  end
+  local names = { tags = {}, tracking = {} }
+  local found = false
+  for name in res.stdout:gmatch("[^\r\n]+") do
+    local ref = "refs/" .. name
+    local tag = name:match("^tags/(.+)$")
+    if ref:sub(1, #ns) == ns then
+      found = true
+    elseif tag then
+      names.tags[tag] = true
+    elseif name:match("^remotes/") then
+      names.tracking[ref] = true
+    end
+  end
+  return found and names or nil
+end
+
 -- A dry-run fetch detects a moved tag and two sources for one destination,
 -- but never tries to create a ref under another ref. Each surviving name
 -- maps to whether the import will write it. A pair of case variants can
 -- already coexist in packed-refs without either needing a loose file.
-local function check_ref_paths(writes, kind, ignore_case)
+local function check_ref_paths(writes, kind, ignore_case, unresolved)
+  -- These names survived only in the raw listing. They still occupy
+  -- their paths, and Git won't prune a dangling symbolic ref.
+  for name in pairs(unresolved) do
+    if writes[name] then
+      return false, ("Cannot update unresolved %s %s. Repair the ref before updating"):format(kind, name)
+    end
+    writes[name] = false
+  end
   local function conflict(a, b)
     return false, ("Conflicting %s names %s and %s. Resolve the conflict before updating"):format(kind, a, b)
   end
@@ -1110,7 +1145,7 @@ local function check_ref_paths(writes, kind, ignore_case)
   return true
 end
 
-local function check_tag_paths(dir, ns, ignore_case)
+local function check_tag_paths(dir, ns, ignore_case, unresolved)
   local incoming = list_refs(dir, ns .. "tags/")
   if not incoming then
     return false, "Could not list the fetched tags"
@@ -1128,15 +1163,19 @@ local function check_tag_paths(dir, ns, ignore_case)
   end
   -- The non-forcing tag fetch refuses moved tags in its dry run.
   for _, tag in ipairs(existing) do
+    if not unresolved[tag] then
+      return false, "Git's tag listings disagree. Retry the update"
+    end
     writes[tag] = false
+    unresolved[tag] = nil
   end
-  return check_ref_paths(writes, "tag", ignore_case)
+  return check_ref_paths(writes, "tag", ignore_case, unresolved)
 end
 
 -- Project the local fetch into refs/remotes/ without publishing anything.
 -- A stale mapped ref may make room for a child (or vice versa). Git keeps
 -- symbolic refs and refs outside the mapping, including excluded sources.
-local function check_tracking_paths(dir, source, ignore_case)
+local function check_tracking_paths(dir, source, ignore_case, unresolved)
   if #source.tracking == 0 then
     return true
   end
@@ -1194,7 +1233,11 @@ local function check_tracking_paths(dir, source, ignore_case)
         end
       end
     else
+      if not unresolved[ref] then
+        return false, "Git's tracking ref listings disagree. Retry the update"
+      end
       existing[ref] = oid
+      unresolved[ref] = nil
       if target ~= "" or not prunable(ref) then
         writes[ref] = false
       end
@@ -1203,7 +1246,7 @@ local function check_tracking_paths(dir, source, ignore_case)
   for dest, oid in pairs(incoming) do
     writes[dest] = existing[dest] ~= oid
   end
-  return check_ref_paths(writes, "tracking ref", ignore_case)
+  return check_ref_paths(writes, "tracking ref", ignore_case, unresolved)
 end
 
 --- Check for conflicting refs before checkout. Publish only after success.
@@ -1220,11 +1263,15 @@ function M.adopt_source(plugin, source, dry_run)
       return false, "Could not read core.ignorecase before changing sources"
     end
     local ignore_case = Util.trim(config.stdout) == "true"
-    local ok, err = check_tag_paths(plugin.dir, source.ns, ignore_case)
+    local raw = raw_ref_names(plugin.dir, source.ns)
+    if not raw then
+      return false, "Could not check for dangling Git refs before changing sources"
+    end
+    local ok, err = check_tag_paths(plugin.dir, source.ns, ignore_case, raw.tags)
     if not ok then
       return false, err
     end
-    ok, err = check_tracking_paths(plugin.dir, source, ignore_case)
+    ok, err = check_tracking_paths(plugin.dir, source, ignore_case, raw.tracking)
     if not ok then
       return false, err
     end

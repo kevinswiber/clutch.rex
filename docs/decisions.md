@@ -923,6 +923,18 @@ stale parent to give way to a new child or vice versa. Report a conflict
 only if the import would write one of the refs. Git can already store
 both `V1` and `v1` in `packed-refs` on a case-insensitive volume.
 
+`git for-each-ref` skips dangling symbolic refs even on success. A
+pruned branch can leave `origin/HEAD` pointing nowhere and still block
+`origin/HEAD/topic`. To include those names with both files and reftable,
+use [Git's replacement-ref iterator](https://github.com/git/git/blob/v2.54.0/refs.c#L1935-L1944)
+which includes broken refs. Run `git replace --list --format=short` with
+`GIT_REPLACE_REF_BASE=refs/` only for that listing. Keep object replacement
+and network access disabled. Check that the listing includes the current
+fetch's private namespace and the existing names in the normal listing.
+Treat any extra tag or tracking name as occupied. This needs one extra
+Git command per source switch regardless of branch count. Revisit if
+Git changes which refs its replacement iterator includes.
+
 Wait for checkout to succeed and HEAD to match the target before
 publishing the refs. Import tags without pruning or forcing them, then
 refresh and prune the tracking refs and set `origin`. Check both imports
