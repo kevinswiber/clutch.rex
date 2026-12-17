@@ -19,3 +19,7 @@ rex.exec(argv, { stdin = true }) -- expect: assign-type-mismatch
 rex.exec(argv, { stdout = output }) -- expect: assign-type-mismatch
 rex.exec(argv, { stderr = output }) -- expect: assign-type-mismatch
 rex.exec(argv, { detach = true }) -- expect: assign-type-mismatch
+rex.plugin({ name = "notes", command = { "/usr/local/bin/notes" }, env = { NOTES_DIR = "/tmp" }, auto_update = true })
+rex.plugin({ name = "notes" }) -- expect: missing-fields
+local restarted, restart_error = rex.plugin.restart("notes")
+print(restarted, restart_error)

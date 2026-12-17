@@ -112,6 +112,15 @@ tools/update-rex-meta.sh
 
 The script starts a scratch Rex server, reads `rex api list --json` from it, and stops it. Your running server stays separate.
 
+It then compares `meta/rex_api.lua` with that Rex and lists each function or option
+that only one of them has. Fix the stubs and run it again until they match. The Lua
+reference can be behind a snapshot, so the list may name things it doesn't describe.
+
+The check can't see positional arguments, results, callback arguments or
+descriptions, so take those from the reference or try the function. It can also miss
+a new option or a new method of a handle: it finds both by trying the names in the Rex
+binary, and a few aren't stored there as separate words.
+
 ## Pull requests
 
 - Add a test for each behavior change. Update the [README](README.md) for user-facing
