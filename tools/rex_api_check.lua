@@ -17,10 +17,11 @@ local M = {}
 --- A field no Rex has, the last word of every list. A probe that doesn't report it told us nothing.
 M.SENTINEL = "clutch_no_such_field"
 
---- What Rex doesn't report although it isn't a field. A matcher is a table with these two, so one
---- of them among the options makes Rex complain about the whole table.
+--- What Rex doesn't report as unknown although the function doesn't take it. `rex.exec` knows
+--- `detach` only to say that it needs `rex.exec.start`. A matcher is a table with `args` and `match`,
+--- so one of them among its options makes Rex complain about the whole table.
 ---@type table<string, table<string, boolean>>
-M.NOT_FIELDS = { RexMatchOptions = { args = true, match = true } }
+M.NOT_FIELDS = { RexExecOptions = { detach = true }, RexMatchOptions = { args = true, match = true } }
 
 ---@class RexApiField
 ---@field optional boolean
@@ -190,6 +191,13 @@ function M.parse_probe(text)
   return probe
 end
 
+--- Whether the stubs declare a field only to say that the function doesn't take it.
+---@param info RexApiField
+---@return boolean
+local function declared_nil(info)
+  return info.type:match("^%S+") == "nil"
+end
+
 --- The names under `rex` that the stubs declare, by path.
 ---@param classes table<string, RexApiClass>
 ---@return table<string, {optional: boolean, parent: string}>
@@ -260,17 +268,17 @@ function M.compare(classes, probe, words)
       local fields, rejected = M.fields_of(classes, class), probe.rejected[class]
       local taken, ignored = {}, M.NOT_FIELDS[class] or {}
       for _, word in ipairs(words) do
-        if not rejected[word] and not fields[word] and not ignored[word] then
+        if not rejected[word] and not ignored[word] and (not fields[word] or declared_nil(fields[word])) then
           taken[word] = true
         end
       end
       for _, word in ipairs(sorted_keys(taken)) do
         local takes = probe.takes[class][word]
-        add("%s.%s: missing from the stubs%s", class, word, takes and (" (must be " .. takes .. ")") or "")
+        local problem = fields[word] and "nil in the stubs, but this Rex takes it" or "missing from the stubs"
+        add("%s.%s: %s%s", class, word, problem, takes and (" (must be " .. takes .. ")") or "")
       end
       for _, field in ipairs(sorted_keys(fields)) do
-        -- A field of type nil is declared to say that this function doesn't take it.
-        if rejected[field] and not fields[field].type:match("^nil%f[%W]") then
+        if rejected[field] and not declared_nil(fields[field]) then
           add("%s.%s: this Rex doesn't take it", class, field)
         end
       end

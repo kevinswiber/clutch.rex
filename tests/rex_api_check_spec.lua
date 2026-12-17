@@ -133,6 +133,17 @@ T.test("a field Rex doesn't take is reported, also an inherited one, but not one
   )
 end)
 
+T.test("a field the stubs say is nil is reported when Rex takes it", function()
+  local stubs = STUBS:gsub("stdin%? string", "stdin? nil It isn't taken.")
+  local takes = "warning p.lua:1: rex.exec: stdin must be a string or true, got thread"
+  local probe = Check.parse_probe(output(NAMES, FIELDS, { takes }))
+  -- `detach` is nil too and Rex doesn't report it, but only to say which function takes it.
+  same(
+    "RexExecOptions.stdin: nil in the stubs, but this Rex takes it (must be a string or true)",
+    table.concat(Check.compare(Check.parse_stubs(stubs), probe, WORDS), "\n")
+  )
+end)
+
 T.test("a probe that doesn't report the field no Rex has is no answer", function()
   local message = "RexExecOptions: couldn't check its fields, because Rex didn't report one that doesn't exist"
   same(message, compare(output(NAMES, { "unit RexExecOptions 1", "Error: context deadline exceeded" })))
@@ -176,6 +187,47 @@ T.test("the words are the binary's names, then the stubs' own, then the one no R
   local words, known, found = Check.words("\0cwd\1rex.bind\255cwd x stdin" .. ("z"):rep(25), classes)
   same("cwd rex bind args cancel detach exec session start stdin " .. Check.SENTINEL, table.concat(words, " "))
   same("9 2", known .. " " .. found)
+end)
+
+--- Runs `tools/rex_api_probe.lua` as a script in a Rex that starts commands with `start`.
+---@param start fun(argv: string[]): table?, string?
+---@return boolean ok
+---@return string result what it printed, or the error
+local function run_probe(start)
+  local text = Fs.read_file(root_dir .. "/tools/rex_api_probe.lua")
+  T.assert_true(type(text) == "string", "tools/rex_api_probe.lua exists")
+  local chunk = assert((loadstring or load)("local rex, os, io, print = ...\n" .. tostring(text)))
+  local printed = {}
+  local ok, err = pcall(chunk, {
+    exec = { start = start },
+    after = function()
+      return { cancel = function() end }
+    end,
+  }, {
+    getenv = function(name)
+      return name == "CLUTCH_WORDS" and "words" or nil
+    end,
+  }, {
+    lines = function()
+      return ("wait cancel " .. Check.SENTINEL):gmatch("%S+")
+    end,
+  }, function(line)
+    printed[#printed + 1] = line
+  end)
+  return ok, ok and table.concat(printed, "\n") or tostring(err)
+end
+
+T.test("the probe fails when it can't get a handle to look at", function()
+  local ok, printed = run_probe(function()
+    return { wait = function() end }
+  end)
+  T.assert_true(ok, printed)
+  T.assert_true(printed:find("member RexExecHandle wait function", 1, true) ~= nil, "the handle is probed: " .. printed)
+  local failed, err = run_probe(function()
+    return nil, "true: no such file or directory"
+  end)
+  T.assert_true(not failed, "a probe without an exec handle must not pass")
+  T.assert_true(err:find("no such file or directory", 1, true) ~= nil, "Rex's reason is kept: " .. err)
 end)
 
 T.test("the committed stubs are read whole", function()

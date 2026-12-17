@@ -199,11 +199,13 @@ local function print_names()
 end
 
 --- Prints `member CLASS NAME TYPE` for what a handle answers to. A block handle isn't here: any name
---- is one of the block's methods to it.
+--- is one of the block's methods to it. Without a handle the script has to fail: the check only
+--- compares the handles it is told about.
 ---@param words string[]
 local function print_members(words)
-  local timer = rex.after(60, function() end)
-  local handles = { RexTimer = timer, RexExecHandle = rex.exec.start({ "true" }) }
+  local command = assert(rex.exec.start({ "true" }))
+  local timer = assert(rex.after(60, function() end))
+  local handles = { RexTimer = timer, RexExecHandle = command }
   for class, handle in pairs(handles) do
     print("handle " .. class)
     for _, word in ipairs(words) do
