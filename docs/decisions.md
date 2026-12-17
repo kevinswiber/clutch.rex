@@ -2187,7 +2187,8 @@ server replies out of the choice of where to run a local command. A viewer start
 can be connected to a different machine. The viewer uses its own PATH and the same `Git.log`
 and limit as the server. For a relative path, a command that might exceed the Windows length
 limit, or a viewer without Git, the viewer asks the usual action for commits. That path can
-still flash. Revisit this split if Rex can launch console tools without opening a window.
+still flash on Rex builds without the fix in decision 28. Revisit this split once that fix is
+in stable.
 
 Status is a report too (2026-12-11). It was a picker that did two jobs: a list of plugins to
 read, each row's state cut to one subtitle, and the way to choose a plugin, whose own picker
@@ -2560,7 +2561,8 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   directory after loading the config and reporting in. A failed launch or config load
   leaves cleanup to a later run. Reservation and launch still opened two windows.
   Starting the worker from the pane instead lost a run when the pane closed immediately,
-  so the server keeps launching it independently. Revisit if Rex offers windowless launches.
+  so the server keeps launching it independently. Newer Rex builds open neither window (see
+  the entry on console programs below).
 - Windows opens the same floating panes by default. Rex starts the viewer directly in a
   terminal layer with line input. Unix uses this mode too if `stty` fails. Printing the whole
   report left the first issues above the visible area, so the viewer now draws the first page
@@ -2581,7 +2583,16 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   another console program to hide its children still leaves the first window. Rex's
   `rex.exec` and `rex.exec.start` have no option for `CREATE_NO_WINDOW` as of snapshot
   3157. We leave process creation to Rex so it keeps the pipes, exit status and lifetime
-  of the actual command. Revisit when Rex supports hidden console processes.
+  of the actual command.
+  **Fixed in Rex** (checked 2026-12-16). A console program that reports its own console ran
+  under a private server of each build, started without a console. It had a console window of
+  its own in preview.3 and snapshots 3157, 3201, 3210, 3308 and 3317, and a console without a
+  window in 3365 and 3383. That held for `rex.exec`, `rex.exec.start`, detached commands,
+  children of `cmd` and `git`, and a command run during config load. On a visible
+  desktop the windows showed on the builds up to 3317. A server started over SSH, or
+  by the Windows service, runs in session 0, where no window reaches the desktop, so seeing
+  none there proves nothing. Newer preview builds and stable weren't checked. What we do
+  about it is in decision 41.
 - Decision 34 adds a PowerShell loader alongside zsh, bash and fish.
 - Windows now has a separate bootstrap with an inline reload (decision 33).
 - Not checked: a Windows in another language (the texts for a missing file are learned at
@@ -3183,7 +3194,11 @@ record. A wrapper that dies without launching or reporting leaves an unconfirmed
 run. Retrying could start a second operation. Automatic installation keeps the
 built-in path because it precedes plugin startup.
 
-**Revisit if** Rex supports windowless detached commands directly.
+Since snapshot 3365 or a little earlier, Rex starts detached commands without a window
+(decision 28), so hiding one no longer needs a launcher there. The API stays for older
+builds and for launchers that do something else.
+
+**Revisit if** that fix is in stable and no plugin registers a launcher for another reason.
 
 ## 37. Choose the plugin installation when the focused session is remote
 
@@ -3435,6 +3450,22 @@ way follows every use.
 - **A registered launcher still comes before `run`.** Someone chose it, and the helper
   can't know what else it does. With windowless.rex that brings `cmd` back, so the
   Windows guide says to install one or the other.
+- **`exec` stays although Rex fixed the windows** (2026-12-16, decision 28). Nothing tells
+  clutch.rex whether a build has the fix. The Lua API is the same before and after, and
+  `rex.exec` ignores options it doesn't know. A GUI program such as the helper can't see
+  whether it was started with `CREATE_NO_WINDOW`. The API revision went from 47 to 48 between
+  a build without the fix and one with it, but nothing ties the two together, and a config
+  load can't ask for it. Starting a console program to find out opens a window on exactly the
+  builds that have the bug. Guessing wrong brings the windows back, while an unneeded prefix
+  costs about 12 ms per command (`git --version`, median of 25: 34 ms directly and 45 to 48 ms
+  through `exec`, on 3365 and 3383). So there is no option for it and no check. The choice is
+  clutch.rex's (`windowless` in `core/process.lua`), so native.rex needs no option either.
+- **`exec` and `run` can both go once the fix is in stable.** `exec` then adds only the job
+  object. clutch.rex uses `run` only on Windows, where `cmd` would no longer open a window
+  either. What `run` still adds is the PID recorded before the worker reports in (decision
+  33). clutch.rex stops using them first, and native.rex drops them in a later release. A
+  helper that leaves a mode out of `hello` is already handled: clutch.rex starts the command
+  itself. `lock` and the operations of `serve` stay.
 
 **What it saves** (milliseconds each through the library, without and with the
 Go helper; macOS and Windows 11 on the same Mac, Windows and Ubuntu 26.04 in
@@ -3468,4 +3499,6 @@ user's rights and `strict_lockfile` doesn't cover it. Under a standalone Lua the
 is none, because only Rex can write to a running command.
 
 **Revisit if** Rex gains a filesystem API or lets a command outlive an action
-while staying connected, or if keeping both ways costs more than it saves.
+while staying connected, or if keeping both ways costs more than it saves. Drop the `exec`
+prefix once the console window fix is in stable, after checking that Rex ends a command's
+children on a timeout as the helper's job object does.
