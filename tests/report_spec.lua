@@ -1903,6 +1903,24 @@ T.test("ui: the hub and a plugin's picker choose; what there is to read opens in
       assert_eq(picks[14].items[1].subtitle, "another clutch.rex operation is running")
       assert_eq(#calls, 5, "revoking opens no pane")
 
+      -- A refused approval, and one that was saved while the loaders don't source the hooks.
+      local approve = Manage.shell_approve
+      for title, saved_too in pairs({ ["Not approved"] = false, ["Approved, not active"] = true }) do
+        Manage.shell_approve = function()
+          return false, "why", saved_too or nil
+        end
+        local before = #picks
+        answers = { "plugin:sneaky", "approve" }
+        UI.show_shell(ctx)
+        assert_eq(picks[#picks].items[1].title, title)
+        assert_eq(picks[#picks].items[1].subtitle, "why")
+        local extra = #picks - before
+        for _ = 1, extra do
+          table.remove(picks)
+        end
+      end
+      Manage.shell_approve = approve
+
       -- No plugin ships hooks: there is nothing to choose, so the overview opens at once.
       Manage.shell_status = function()
         return { loader_dir = "/data/shell", snippets = {}, plugins = {} }

@@ -1099,6 +1099,7 @@ end
 ---@param shell_name? ClutchShellName
 ---@return boolean ok
 ---@return string? err
+---@return boolean? saved
 local function approve_unlocked(plugin_name, shell_name)
   local plugin = Config.plugins[plugin_name]
   if not plugin then
@@ -1160,17 +1161,22 @@ local function approve_unlocked(plugin_name, shell_name)
   if not ok then
     return false, err
   end
-  return apply("Approved", function(st)
+  local applied, apply_err = apply("Approved", function(st)
     return not_active(st, plugin_name, shells)
   end)
+  -- The approval is saved either way, and a later regeneration may still act on it.
+  return applied, apply_err, not applied or nil
 end
 
 --- Approve and SHA-256-pin shell hooks for a plugin (all shells or one specific shell), and
 --- regenerate the loaders. Holds the operation lock; fails if another operation is running.
+--- `saved` is true for a failure after the approval was saved: the hooks are approved, and the
+--- loaders don't source them yet.
 ---@param plugin_name string
 ---@param shell_name? ClutchShellName
 ---@return boolean ok
 ---@return string? err
+---@return boolean? saved
 function M.approve(plugin_name, shell_name)
   return Oplock.with_lock(function()
     return approve_unlocked(plugin_name, shell_name)

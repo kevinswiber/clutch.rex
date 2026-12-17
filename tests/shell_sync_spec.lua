@@ -177,10 +177,12 @@ T.test("an approval whose hooks end up paused is reported as failed", function()
     reads = reads + 1
     return reads < 3 and orig() or {}
   end)
-  local ok, err = Shell.approve("shplug")
+  local ok, err, saved = Shell.approve("shplug")
   unpatch()
   assert_eq(reads, 3, "the approvals are read three times")
   assert_eq(ok, false, "an approval that sources nothing succeeded")
+  assert_eq(saved, true, "the approval is saved all the same")
+  assert_eq(select("#", Shell.approve("no-such-plugin")), 2, "a refused approval saves nothing")
   assert_true(tostring(err):find("the loaders don't source", 1, true) ~= nil, tostring(err))
   assert_true(tostring(err):find("shell/zsh/hook.zsh", 1, true) ~= nil, "the hook is named: " .. tostring(err))
   assert_eq(#sourced(), 0, "nothing is sourced")
