@@ -87,7 +87,7 @@ if ! "$rex_bin" --autostart=false do "$probe" > "$base/probe"; then
   echo "could not run tools/rex_api_probe.lua" >&2
   exit 1
 fi
-sed -n 's/^probe //p' "$base/probe" > "$base/units"
+sed -n 's/^probe //p' "$base/probe" > "$base/units" || exit 1
 while read -r unit; do
   echo "unit $unit"
   CLUTCH_PROBE="$unit" "$rex_bin" config check "$probe" 2>&1 < /dev/null

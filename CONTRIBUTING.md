@@ -118,8 +118,8 @@ reference can be behind a snapshot, so the list may name things it doesn't descr
 
 The check can't see positional arguments, results, callback arguments or
 descriptions, so take those from the reference or try the function. It can also miss
-a new option: it finds options by trying the names in the Rex binary, and a few aren't
-stored there as separate words.
+a new option or a new method of a handle: it finds both by trying the names in the Rex
+binary, and a few aren't stored there as separate words.
 
 ## Pull requests
 
