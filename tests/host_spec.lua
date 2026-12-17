@@ -104,7 +104,14 @@ local function fixture(fn, ui)
         check(remote or f.local_pane, "the desktop tried to open a local command on Ubuntu")
         f.panes[#f.panes + 1] = table.concat(layer.layout.options.command, " ")
         eq(layer.focus, not remote)
-        eq(f.panes[#f.panes]:find("defer_focus=true", 1, true) ~= nil, remote == true)
+        local json = f.panes[#f.panes]:match(" %-%-args (.+)$")
+        if json then
+          local args = assert(Util.json_decode(json))
+          eq(args.defer_focus == true, remote == true)
+          eq(args.back_client, f.client)
+        else
+          eq(f.panes[#f.panes]:find("defer_focus=true", 1, true) ~= nil, remote == true)
+        end
         if not f.no_pane then
           return {}
         end
@@ -486,7 +493,10 @@ T.test("shell overview, review, approval and revocation stay with the plugin", f
       end)
     end
     f.run("clutch_shell", { "remote", "plugin:one", "review" })
-    check(f.panes[1]:find("plugin=one report=shell", 1, true))
+    local request = assert(Util.json_decode(assert(f.panes[1]:match(" %-%-args (.+)$"))))
+    eq(request.report, "shell")
+    eq(request.plugin, "one")
+    eq(request.host, "ubuntu")
     f.run("clutch_shell", { "remote", "plugin:one", "approve", "overview" })
     check(f.panes[2]:find("report=shell", 1, true))
     f.run("clutch_shell", { "remote", "plugin:one", "revoke" })
@@ -597,7 +607,7 @@ else
     local root = require("helpers.host").root(root_dir)
     local path = ("package.path=%q..package.path\n"):format(root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;")
     Fs.write_file(config, path .. [[
-      require("clutch").setup({{name="remote-only",virtual=true,lazy=true}},{install={missing=false}})
+      require("clutch").setup({{name="null",virtual=true,lazy=true}},{install={missing=false}})
     ]])
     -- A rex do client substitutes its own connection for the desktop's relay.
     -- Only the picker's answers are scripted. Rex serializes and runs each
@@ -623,7 +633,7 @@ else
       end}
       require("clutch.core.config").options.actions={enabled=true}
       require("clutch.actions").register()
-      picks={"enter","plugin","plugin:remote-only","details"}
+      picks={"enter","plugin","plugin:null","details"}
       actions.clutch.run(ctx)
       assert(#picks==0)
       require("clutch.core.config").options.ui.host="current"
@@ -670,7 +680,7 @@ else
         end
       end
       local text = table.concat(screens, "\n")
-      check(text:find("Remote · ubuntu · Plugins: Status · remote-only", 1, true), text)
+      check(text:find("Remote · ubuntu · Plugins: Status · null", 1, true), text)
       check(text:find("virtual: it has no directory", 1, true), text)
       check(text:find("Remote · ubuntu · Plugins: Sync", 1, true), text)
     end)

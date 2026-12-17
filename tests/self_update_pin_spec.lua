@@ -105,6 +105,16 @@ test("pin, tag, version, and commit apply to clutch.rex, and dropping them track
 
   update_with({ up.url })
   assert_eq(fx.head(me_dir), newest, "back to tracking the default branch")
+
+  -- The staging clone sees the live checkout's branches as origin/*.
+  -- Its private release fetch must still prune a conflicting old branch.
+  TestGit.run(me_dir, { "branch", "topic" })
+  TestGit.run(up.work, { "branch", "topic/new" })
+  local v03 = up.commit("return 'v0.3.0'\n", "v0.3.0", "v0.3.0")
+  upd = update_with({ up.url, version = "*" })
+  assert_eq(#upd.failed, 0, Util.inspect(upd.failed))
+  assert_eq(fx.head(me_dir), v03)
+  assert_eq(TestGit.run(me_dir, { "rev-parse", "refs/remotes/origin/topic/new" }), newest)
 end)
 
 test("cmd=self-update updates only clutch.rex and reloads", function()

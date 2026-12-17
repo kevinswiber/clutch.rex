@@ -614,6 +614,59 @@ local function finish_submodules(plugin, summary, list)
   return true
 end
 
+local function check_job(plugin, ns)
+  return {
+    name = plugin.name,
+    argv = Git.check_fetch_argv(plugin, ns),
+    cwd = plugin.dir,
+    env = { GIT_TERMINAL_PROMPT = "0", GIT_NO_REPLACE_OBJECTS = "1" },
+    timeout = Config.options.git.timeout or 120,
+  }
+end
+
+-- A retained tag or cached commit can outlive its source. Use the same
+-- branches and tags as Check, captured during Update's ordinary fetch.
+local function update_ns(plugin)
+  if plugin.commit or plugin.tag or plugin.version then
+    return Git.check_ns()
+  end
+end
+
+-- Keep the fetched refs through signature verification and any change of
+-- source. The staged self-update only needs the resolved target back.
+local function with_update_target(plugin, ns, apply, fetched, err)
+  local function resolve()
+    if not fetched then
+      return nil, err or "Fetch failed"
+    end
+    local target, reason = Git.resolve_target(plugin, { ns = ns })
+    if target and ns and target.kind == "branch" then
+      target.ref = "origin/" .. target.branch
+    end
+    if target and apply then
+      apply(target)
+    end
+    return target, reason
+  end
+  if not ns then
+    return resolve()
+  end
+  -- Even a failed fetch can leave refs. Preserve an interrupted checkout's
+  -- original error if cleanup is also refused because we lost the lock.
+  local ok, target, reason = pcall(resolve)
+  local done, removed, problem = pcall(Git.check_cleanup, plugin.dir, ns)
+  if not ok then
+    error(target, 0)
+  end
+  if not done then
+    error(removed, 0)
+  end
+  if not removed then
+    return nil, problem or "Could not remove temporary update refs"
+  end
+  return target, reason
+end
+
 --- Check out `plugin`'s update target after a successful fetch, and record the result.
 ---
 --- Nothing changes before the target's signature is verified (when required), also when only
@@ -622,9 +675,10 @@ end
 --- discard that failed after it started changing files. A plugin with an unfinished forced
 --- discard fails unless `force` is set.
 ---@param plugin table
+---@param target ClutchGitTarget
 ---@param summary table
 ---@param force? boolean
-local function apply_update(plugin, summary, force)
+local function apply_update(plugin, target, summary, force)
   local function fail(err)
     summary.failed[#summary.failed + 1] = { name = plugin.name, error = err }
   end
@@ -635,10 +689,6 @@ local function apply_update(plugin, summary, force)
     return fail("Held back: " .. Git.DISCARD_INCOMPLETE .. (perr and ("; can't read the record: " .. perr) or ""))
   end
   local before = Git.info(plugin.dir) or {}
-  local target, terr = Git.resolve_target(plugin)
-  if not target then
-    return fail(terr or "Could not resolve update target")
-  end
   local same = before.commit and target.commit and before.commit == target.commit
   -- A forced checkout detaches HEAD at the target before it puts the branch there (see
   -- Git.checkout); after a run that stopped in between, only the checkout puts it back.
@@ -647,6 +697,30 @@ local function apply_update(plugin, summary, force)
   end
   local discard = force and (before.dirty or pending)
   local incomplete = Git.submodules_incomplete(plugin)
+  -- A source change is checked against its private refs before the URL or
+  -- tracking branches change. On a move, Git.checkout also checks local edits.
+  if (target.source_ns or not same or discard or incomplete) and should_verify_signature(plugin) then
+    local tag = target.tag_oid or target.tag
+    local sig_ok, sig_err = Git.verify_signature(plugin.dir, tag or target.commit, tag ~= nil)
+    if not sig_ok then
+      return fail("Signature verification failed (refusing update): " .. tostring(sig_err))
+    end
+  end
+  if target.source_ns and (not same or discard) then
+    Progress.emit("preparing checkout for", plugin.name)
+    local ok, err = Git.fetch_checkout_objects(plugin, target.commit)
+    if not ok then
+      return fail(err)
+    end
+  end
+  if same and target.source_ns then
+    -- When a forced discard is needed, only check for ref conflicts
+    -- here. The discard can still refuse the index or an untracked file.
+    local ok, err = Git.adopt_source(plugin, target.source_ns, discard)
+    if not ok then
+      return fail(err)
+    end
+  end
   -- A checkout that stopped between `checkout -B` and setting up tracking left the branch at
   -- the target without its upstream: set it up now (only git config changes). Only when it has
   -- none: an upstream the user set stays (decision 19).
@@ -659,12 +733,6 @@ local function apply_update(plugin, summary, force)
   if same and not discard and not incomplete then
     summary.up_to_date[#summary.up_to_date + 1] = plugin.name
     return
-  end
-  if should_verify_signature(plugin) then
-    local sig_ok, sig_err = Git.verify_signature(plugin.dir, target.tag or target.commit, target.tag ~= nil)
-    if not sig_ok then
-      return fail("Signature verification failed (refusing update): " .. tostring(sig_err))
-    end
   end
 
   --- Report a checkout that may have changed files before it could move HEAD.
@@ -687,7 +755,12 @@ local function apply_update(plugin, summary, force)
   if same then
     if discard then
       attempt(plugin.name, plugin.dir, "forced discard")
-      local dok, derr, dchanged = Git.discard_changes(plugin.dir)
+      local dok, derr, dchanged = Git.discard_changes(plugin.dir, nil, {
+        source_url = target.source_ns and plugin.url or nil,
+      })
+      if dok and target.source_ns then
+        dok, derr = Git.adopt_source(plugin, target.source_ns)
+      end
       if not dok then
         if dchanged then
           partly_changed()
@@ -802,7 +875,7 @@ local function stage_me(me, pick, unchanged)
     return nil, target, nil
   end
   if should_verify_signature(me) then
-    local sok, serr = Git.verify_signature(staged.dir, target.tag or target.commit, target.tag ~= nil)
+    local sok, serr = Git.verify_signature(staged.dir, target.tag_oid or target.tag or target.commit, target.tag ~= nil)
     if not sok then
       return fail("Signature verification failed (refusing update): " .. tostring(serr))
     end
@@ -937,11 +1010,8 @@ local function update_me(me, summary, named)
   local before = Git.info(me.dir) or {}
   Progress.emit("fetching", me.name)
   local staged, _, err = stage_me(me, function(st)
-    local fok, ferr = Git.fetch(st)
-    if not fok then
-      return nil, ferr or "Fetch failed"
-    end
-    return Git.resolve_target(st)
+    local ns = update_ns(st)
+    return with_update_target(st, ns, nil, Git.fetch(st, ns))
   end, before.commit)
   if err then
     summary.failed[#summary.failed + 1] = { name = me.name, error = err }
@@ -1018,33 +1088,39 @@ local function update_unlocked(opts)
     elseif plugin.pin then
       summary.pinned[#summary.pinned + 1] = plugin.name
     else
-      local _, oerr = Git.sync_origin(plugin)
-      if oerr then
+      local valid, oerr = Git.validate_url(plugin.url)
+      if not valid then
         summary.failed[#summary.failed + 1] = { name = plugin.name, error = oerr }
       else
-        candidates[#candidates + 1] = plugin
-        jobs[#jobs + 1] = {
-          name = plugin.name,
-          argv = Git.fetch_argv(plugin),
-          cwd = plugin.dir,
-          env = GIT_ENV,
-          timeout = Config.options.git.timeout or 120,
-        }
+        local switching = Git.get_origin(plugin.dir) ~= plugin.url
+        local ns = switching and Git.check_ns() or update_ns(plugin)
+        candidates[#candidates + 1] = { plugin = plugin, ns = ns, switching = switching }
+        jobs[#jobs + 1] = switching and check_job(plugin, ns)
+          or {
+            name = plugin.name,
+            argv = Git.fetch_argv(plugin, ns),
+            cwd = plugin.dir,
+            env = GIT_ENV,
+            timeout = Config.options.git.timeout or 120,
+          }
       end
     end
   end
 
   local results = Runner.run_parallel(jobs, { verb = "fetching" })
 
-  for _, plugin in ipairs(candidates) do
+  for _, candidate in ipairs(candidates) do
+    local plugin = candidate.plugin
     local r = results[plugin.name]
-    if not r or not r.ok then
+    local target, err = with_update_target(plugin, candidate.ns, function(proposed)
+      proposed.source_ns = candidate.switching and candidate.ns or nil
+      apply_update(plugin, proposed, summary, opts.force)
+    end, r and r.ok, r and r.error)
+    if not target then
       summary.failed[#summary.failed + 1] = {
         name = plugin.name,
-        error = r and r.error or "Fetch failed",
+        error = err or "Could not resolve update target",
       }
-    else
-      apply_update(plugin, summary, opts.force)
     end
   end
 
@@ -1360,16 +1436,6 @@ local function restore_unlocked(opts)
   summary.shell_changed = shell_st.changed
   summary.shell_error = shell_st.error
   return summary
-end
-
-local function check_job(plugin, ns)
-  return {
-    name = plugin.name,
-    argv = Git.check_fetch_argv(plugin, ns),
-    cwd = plugin.dir,
-    env = GIT_ENV,
-    timeout = Config.options.git.timeout or 120,
-  }
 end
 
 -- A preview selects one plugin before Check can expand an empty selection to

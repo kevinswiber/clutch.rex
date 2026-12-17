@@ -844,6 +844,49 @@ holding the operation lock, but checks don't take that lock (see above), so hold
 nothing about them; recording each check's liveness (a heartbeat file per namespace) would cost
 a write per plugin and still need a staleness guess.
 
+Revisited for Preview Update (decision 42). A deleted release tag can
+survive an ordinary fetch, and a partial clone can fetch a missing commit
+from its old origin during `rev-parse`. Check resolves targets offline
+after its fetch. For a commit it also checks whether a fetched branch or
+tag contains it. For commit, tag and version specs, Update captures the
+same private refs during its normal fetch. Include the tracking branches
+in the fetch refspecs so Git still [prunes deleted branches](https://git-scm.com/docs/git-fetch#_pruning).
+Otherwise an old `origin/topic` blocks a new `origin/topic/next`.
+
+The network fetch itself may need a missing blob to complete a thin pack.
+For that command only, [Git 2.46 and later](https://raw.githubusercontent.com/git/git/v2.46.0/Documentation/config/remote.txt)
+can reset the list of URLs for `origin` to the selected source. With older
+Git, when the source changes, avoid advertising local history to the new
+source. This can download more history but avoids relying on blobs from
+the old origin.
+
+After a repository moves, a partial clone can already have the target commit
+but lack some of its files. Even `read-tree --dry-run` can ask the old origin
+for those files. Before an ordinary or forced checkout from a new source,
+Update lists missing objects in the target tree and requests them by ID
+from the new URL. Git cannot fetch more objects during checkout preflight
+or the forced discard. If the object download fails, the old source,
+checkout and pin stay intact. Preview skips this step and labels missing
+contents.
+
+Checkout filters can make their own requests. During a forced discard,
+give filters such as Git LFS the new `origin` URL for that command only.
+Before Git 2.46, this appends the URL. A filter that uses the first URL
+can still contact the previous source. Configure that filter for the new
+source or upgrade Git before retrying. Preview runs no checkout filters.
+
+On a source change, Update fetches by URL first. Wait for target resolution,
+required signature checks and checkout preflight before switching sources.
+Otherwise a refused update could pair the installed commit with the new URL
+in the lockfile. Import the fetched tags locally first, without pruning or
+forcing them, then refresh and prune the tracking branches and set `origin`.
+This keeps a tag conflict from changing the tracking branches. A forced
+discard can itself refuse a local file. In that case check the ref imports
+with `--dry-run` first and wait for a successful discard before applying
+them. The switch and checkout are separate Git operations. An interruption
+after the switch can still leave the new URL with the old HEAD. Restore
+uses the lockfile.
+
 **Trade-offs:** Fetched objects are no longer kept alive by refs, so each check downloads new
 commits again until an update fetches them, and gc can drop them in between. Fetching a different
 URL into a partial clone downloads full blobs for new commits. Without a `branch`, a spec moved to
@@ -3508,7 +3551,7 @@ children on a timeout as the helper's job object does.
 
 **Goal.** A plugin update can replace `build.sh` while the user's build
 command stays the same. Let the user see that change before Update moves
-the checkout. Keep ordinary Check as cheap as before.
+the checkout. Keep file comparisons out of ordinary Check.
 
 **Decision.** An explicit Preview Update runs Check for one installed,
 unpinned Git plugin on the selected host. A separate host operation lets
@@ -3517,7 +3560,17 @@ Keep Check's temporary refs until the comparison finishes. Identify the
 two trees by full commit IDs and read selected regular blobs by object ID.
 Disable lazy fetch, object replacement, external diff and text conversion
 for these reads. Never check out the candidate, interpret its metadata
-or run its build during the comparison.
+or run its build during the comparison. Give case variants of metadata
+names the same priority on every host since the checkout can be on a
+case-insensitive volume.
+
+Pass named management jobs and reports to `rex do` as JSON. The script
+has no action schema. Parsing `plugin=1e3` as a number can select `1000`
+instead, and parsing `plugin=null` can drop the selection entirely.
+Rex rejects extra `key=value` arguments alongside `--args`, so the Unix
+pane tells the viewer whether `stty` succeeded through `CLUTCH_PANE_KEYS`.
+Keep the Windows Log checkout list as an array in the request. Encode it
+separately only when passing `checkouts` as an individual argument.
 
 **Considered.** A temporary checkout would need cleanup and could run
 checkout filters. A complete patch can overwhelm a job log. Instead, cap

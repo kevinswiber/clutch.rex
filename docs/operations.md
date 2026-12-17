@@ -220,6 +220,17 @@ rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=report report=she
 | `reload=false` | Don't reload the Rex config after a change |
 | `config=PATH` | Read specs from this Rex config file. Defaults to `REX_CONFIG` or `init.lua` in [Rex's config directory](#where-files-live) |
 
+**Names that look like numbers, booleans or `null`.** The picker and
+the named Clutch actions preserve the spelling when they start a job.
+When calling `bin/clutch.lua` directly, pass all arguments as JSON with
+the name in quotes. Rex can turn `plugin=1e3` into the number 1000.
+It drops `plugin=null` altogether, which can update **every plugin**.
+For example, to update just the plugin named `null`, use
+
+```fish
+rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua --args '{"cmd":"update","plugin":"null"}'
+```
+
 ### Config reloads
 
 The script runs your config up to `require("clutch").setup()` to read the same
@@ -304,6 +315,15 @@ candidate's Lua as text. It leaves the checkout, lockfile, build records
 and shell approvals alone. **A preview grants no approval.** A later
 Update or Sync resolves the target again and can choose another commit.
 
+Check, Preview and Update select releases from the configured source.
+A tag you kept locally after its upstream deletion no longer counts.
+If no release matches `version = "*"`, Clutch tracks the branch. A missing
+explicit tag or an unmatched narrower range fails. For `commit`, Clutch
+must be able to trace the commit to a branch or tag it just fetched.
+It refuses a commit it can't verify, even if a previous source left it
+in the checkout's Git database. [Restore](#restoring-from-the-lockfile)
+still uses the locked commit.
+
 **The saved run summary and background log include file excerpts.** Check
 them for secrets before sharing. Clutch strips the username, password,
 query and fragment from HTTPS URLs, but paths and file contents can contain
@@ -323,7 +343,8 @@ or pass the script a JSON object to preserve the spelling, for example
 in place of all the `key=value` arguments.
 
 The preview lists up to 64 changed paths from the first 64 KiB of Git's
-change list. It looks for metadata first, then common build files such as
+change list. It looks for metadata first, including names that differ
+only in case such as `Clutch.lua`, then common build files such as
 `Makefile`, `build.sh` and `package.json`, then shell scripts. It tries up
 to six files, each at most 16 KiB per revision. For each, it shows the
 block between the unchanged beginning and end, with removed lines marked

@@ -240,8 +240,8 @@ You can also group specs in
 | `specs` | string or table | Declare additional top-level specs alongside this plugin |
 | `deactivate` | function | Run when the loader deactivates this plugin |
 | `optional` | boolean | Only applies if another spec also declares this plugin |
-| `branch` / `tag` / `commit` | string | Track a branch, or check out a tag or commit |
-| `version` | string or `false` | Select a release tag with a semver range such as `"^1.0"` or `"*"`. Use `false` to opt out of `defaults.version` |
+| `branch` / `tag` / `commit` | string | Track a branch, or check out a tag or commit. [Check and Update](docs/operations.md#previewing-one-update) require a commit reachable from the source's branches or tags |
+| `version` | string or `false` | Select an upstream release tag with a semver range such as `"^1.0"` or `"*"`. Use `false` to opt out of `defaults.version` |
 | `pin` | boolean | Never update |
 | `submodules` | boolean | Set up Git submodules (default `true`). A plugin with incomplete submodules waits for a successful update or restore before building or loading |
 | `build` | string, list, or function | Run a shell command, argument list or Lua function after install or a change of commit. The plugin doesn't load until its build has succeeded for the commit it's on (see [Build steps](docs/operations.md#build-steps)) |

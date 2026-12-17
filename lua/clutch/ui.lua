@@ -5,7 +5,6 @@ local Manage = require("clutch.manage")
 local Pane = require("clutch.pane")
 local Shell = require("clutch.manage.shell")
 local Platform = require("clutch.core.platform")
-local Util = require("clutch.core.util")
 
 ---@class ClutchUI
 local M = {}
@@ -309,7 +308,7 @@ end
 --- Only the local launcher chooses directories. A viewer started by hand could be talking
 --- to another machine, so it must never run Git on paths supplied by a server reply.
 ---@param plugin? string
----@return string?
+---@return {name: string, dir: string}[]?
 local function log_checkouts(plugin)
   local repos = Manage.log_repos({ plugins = plugin })
   for _, repo in ipairs(repos) do
@@ -317,7 +316,7 @@ local function log_checkouts(plugin)
       return nil
     end
   end
-  return (Util.json_encode(repos))
+  return repos
 end
 
 --- Show the viewer at its installation. A desktop chosen from a remote

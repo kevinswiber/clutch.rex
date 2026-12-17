@@ -648,32 +648,39 @@ function M.script_argv(cli, cmd, args, server, session)
     argv[#argv + 1] = session
   end
   argv[#argv + 1] = M.script_path()
-  if cmd == "check" and args and args.preview == true then
-    -- A script has no action schema. Rex reads plugin=1e3 as the number
-    -- 1000 and plugin=null as nil. Keep the user's exact selection.
+  -- A script has no action schema. Rex reads plugin=1e3 as the number
+  -- 1000 and drops plugin=null (all plugins). Keep names as JSON strings,
+  -- including in a report opened by a picker or the desktop session.
+  if args and (args.plugin ~= nil or args.preview == true) then
+    local request = cmd == "report" and Util.deepcopy(args)
+      or {
+        job = args.job,
+        job_state = args.job_state,
+        preview = args.preview,
+        force = args.force,
+        reload = args.reload,
+        dry_run = args.dry_run,
+        json = args.json,
+      }
+    request.cmd, request.config, request.plugin = cmd, Config.config_file, arg_value(args.plugin)
     argv[#argv + 1] = "--args"
-    argv[#argv + 1] = assert(Util.json_encode({
-      cmd = cmd,
-      config = Config.config_file,
-      job = args.job,
-      job_state = args.job_state,
-      plugin = args.plugin,
-      preview = true,
-    }))
-    return argv
-  end
-  argv[#argv + 1] = "cmd=" .. cmd
-  if Config.config_file then
-    argv[#argv + 1] = "config=" .. Config.config_file
-  end
-  local keys = Util.tbl_keys(args or {})
-  table.sort(keys)
-  for _, k in ipairs(keys) do
-    -- No keys without `args`.
-    ---@cast args -?
-    local v = arg_value(args[k])
-    if v ~= nil and k ~= "cmd" and k ~= "config" then
-      argv[#argv + 1] = k .. "=" .. v
+    argv[#argv + 1] = assert(Util.json_encode(request))
+  else
+    argv[#argv + 1] = "cmd=" .. cmd
+    if Config.config_file then
+      argv[#argv + 1] = "config=" .. Config.config_file
+    end
+    local keys = Util.tbl_keys(args or {})
+    table.sort(keys)
+    for _, k in ipairs(keys) do
+      -- No keys without `args`.
+      ---@cast args -?
+      -- Only the key=value form needs a separate encoding for this list.
+      -- In --args it is already an array in the enclosing JSON object.
+      local v = k == "checkouts" and assert(Util.json_encode(args[k])) or arg_value(args[k])
+      if v ~= nil and k ~= "cmd" and k ~= "config" then
+        argv[#argv + 1] = k .. "=" .. v
+      end
     end
   end
   -- Windows allows 32767 UTF-16 units. Budget twice the UTF-8 bytes for quoting,

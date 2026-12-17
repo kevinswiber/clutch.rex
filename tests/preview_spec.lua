@@ -81,7 +81,13 @@ T.test("shows changed scripts and metadata from fixed commits, leaves local chan
         end
       end
     end
-    if args[1] == "diff-tree" or args[1] == "cat-file" then
+    if
+      args[1] == "diff-tree"
+      or args[1] == "cat-file"
+      or args[1] == "rev-parse"
+      or args[1] == "show-ref"
+      or args[1] == "symbolic-ref"
+    then
       T.assert_eq(options.env.GIT_NO_LAZY_FETCH, "1")
       T.assert_eq(options.env.GIT_NO_REPLACE_OBJECTS, "1")
       T.assert_eq(options.env.GIT_ALLOW_PROTOCOL, "")

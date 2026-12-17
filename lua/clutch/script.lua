@@ -38,6 +38,7 @@ M.USAGE = table.concat({
   "                  state; plugin=NAME: that plugin's hooks, to read before approving them)",
   "options:",
   "  plugin=NAME     only these plugins (comma-separated)",
+  [[                  for numeric, boolean or null names use --args '{"cmd":"update","plugin":"null"}']],
   "  preview=true    check: compare commits for one installed, unpinned plugin",
   "  show_build=true check preview: show command arguments in foreground text only",
   "  force=true      update/restore/sync: discard local changes in plugin checkouts",
@@ -52,7 +53,7 @@ M.USAGE = table.concat({
   "                  watch: the run to follow",
   "  job_state=PATH  set by background runs: the state directory their id was reserved in",
   "  pane=true       watch, report: set by the floating pane the Plugins actions open",
-  "  keys=true       watch, report: set by that pane once its terminal delivers single keys",
+  "  keys=true       watch, report: read single keys on a terminal set up to deliver them",
 }, "\n")
 
 -- Commands that install missing plugins.
@@ -797,8 +798,13 @@ main = function(args, opts)
   -- the server has focused the layer. Repeating that focus is a no-op.
   -- Start the layer unfocused and let the viewer make the first transition
   -- once the picker has closed. Only the viewer waits, never the action.
-  if (cmd == "report" or cmd == "watch") and args.pane == true and args.defer_focus == true then
-    rex.sleep(0.3)
+  if (cmd == "report" or cmd == "watch") and args.pane == true then
+    if not Platform.windows and os.getenv("CLUTCH_PANE_KEYS") == "1" then
+      args.keys = true
+    end
+    if args.defer_focus == true then
+      rex.sleep(0.3)
+    end
   end
   if cmd == "desktop" then
     local request = assert(Util.json_decode(io.read("*a")))
@@ -814,6 +820,12 @@ main = function(args, opts)
   end
   if type(cmd) ~= "string" or not Job.COMMANDS[cmd] then
     out(M.USAGE)
+    return 2
+  end
+  -- A script called directly can receive a number in place of a name.
+  -- Stringifying it can select a different plugin (e.g. 1e3 becomes 1000).
+  if args.plugin ~= nil and (type(args.plugin) ~= "string" or not args.plugin:find("[^,%s]")) then
+    out("clutch.rex: expected a plugin name. Use --args with a JSON string for the name.")
     return 2
   end
 
