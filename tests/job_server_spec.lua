@@ -233,6 +233,7 @@ T.test("each background action passes its context to Job.start", function()
       clutch_clean = "clean",
       clutch_restore = "restore",
       clutch_check = "check",
+      clutch_revision = "revision",
       clutch_build = "build",
     }
     for name, cmd in pairs(long) do

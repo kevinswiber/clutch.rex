@@ -1,3 +1,4 @@
+local Approval = require("clutch.manage.approval")
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Native = require("clutch.core.native")
@@ -174,6 +175,11 @@ local function spec_shell_pref(plugin, sh)
   local pref = plugin.shell
   if type(pref) == "table" then
     pref = pref[sh]
+  end
+  -- A live path would follow the checkout after approval or revocation.
+  -- In review mode use the normal independent digest and snapshot policy.
+  if pref == true and Approval.required(plugin) then
+    return nil
   end
   if type(pref) == "boolean" then
     return pref

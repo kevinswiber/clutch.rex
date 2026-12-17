@@ -1,3 +1,4 @@
+local Approval = require("clutch.manage.approval")
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Handlers = require("clutch.core.handlers")
@@ -620,9 +621,44 @@ end
 function M.hold_back_unbuilt()
   local Builds = require("clutch.manage.builds")
   local held = Builds.hold_back()
+  if Approval.enabled() then
+    -- Decide before init or lazy registration, including when pkg.enabled
+    -- is false. A plugin must not initialize with a held dependency either.
+    for _, plugin in pairs(Config.plugins) do
+      if Approval.required(plugin) and not plugin._.held_back then
+        if not plugin._.installed then
+          plugin._.held_back = "Review and approve installation first"
+        else
+          local ok, err = Strict.check(plugin)
+          if not ok then
+            plugin._.held_back = err
+          end
+        end
+      end
+    end
+    local changed = true
+    while changed do
+      changed = false
+      for _, plugin in pairs(Config.plugins) do
+        if not plugin._.held_back then
+          for _, name in ipairs(plugin.dependencies or {}) do
+            local dep = Config.plugins[name]
+            if dep and dep._.held_back then
+              plugin._.held_back = "Dependency `" .. name .. "` is held back"
+              changed = true
+              break
+            end
+          end
+        end
+      end
+    end
+  end
   for _, plugin in ipairs(held) do
     local fix = plugin._.needs_build and ("Run Plugins: Sync or Plugins: Build, or `%s`"):format(Builds.build_command())
       or "Run Plugins: Update or Plugins: Restore to finish setting them up"
+    if Approval.required(plugin) then
+      fix = "Review the revision and build on this host"
+    end
     if plugin._.explicit_dependency_hold then
       fix = fix .. ". Its dependency policy also needs attention: " .. plugin._.explicit_dependency_hold
     end
@@ -637,13 +673,37 @@ end
 --- before every first read of a module or `plugin/*.lua` file from a plugin that is loaded or
 --- loading, so a plugin already running reads nothing new from it either.
 ---@param plugin table
+---@param seen? table
 ---@return boolean
-function M.held_back_now(plugin)
+function M.held_back_now(plugin, seen)
   if plugin._.held_back then
     return true
   end
+  if Approval.enabled() and plugin.dependencies then
+    -- A dependency can lose permission after the config load, including
+    -- while the parent waits for its first lazy action. Allow cycles.
+    seen = seen or {}
+    if seen[plugin] then
+      return false
+    end
+    seen[plugin] = true
+    for _, name in ipairs(plugin.dependencies) do
+      local dep = Config.plugins[name]
+      if dep and M.held_back_now(dep, seen) then
+        plugin._.held_back = "Dependency `" .. name .. "` is held back"
+        return true
+      end
+    end
+  end
   if not plugin._.installed or not plugin.dir or require("clutch.manage.builds").exempt(plugin) then
     return false
+  end
+  if Approval.required(plugin) then
+    local approved, why = Approval.active(plugin)
+    if not approved or (plugin._.revision_verified and plugin._.revision_verified ~= approved) then
+      plugin._.held_back = why or "The approved checkout moved. Reload before using it"
+      return true
+    end
   end
   local reason, detail = require("clutch.manage.git").incomplete_reason(plugin)
   if not reason then
@@ -658,7 +718,6 @@ end
 
 --- Run startup sequence: init hooks -> lazy triggers -> eager plugins in priority order.
 function M.startup()
-  M.record_config_chunk()
   M.install_package_loader()
   M.hold_back_unbuilt()
 
@@ -748,6 +807,9 @@ function M.reload(plugin)
   end
   if plugin._.explicit_dependency_hold then
     Util.log("warn", "Not reloading `" .. plugin.name .. "`: " .. plugin._.explicit_dependency_hold)
+    return
+  end
+  if Approval.enabled() and (M.held_back_now(plugin) or not Strict.check(plugin)) then
     return
   end
   local was_loaded = plugin._.loaded ~= nil

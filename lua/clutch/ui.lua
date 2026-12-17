@@ -77,6 +77,8 @@ local function plugin_subtitle(p)
     parts[#parts + 1] = "checkout stopped partway" .. held_note(p)
   elseif p.incomplete then
     parts[#parts + 1] = "checkout incomplete" .. held_note(p)
+  elseif p.revision_hold then
+    parts[#parts + 1] = "check revision" .. held_note(p)
   elseif p.needs_build then
     parts[#parts + 1] = "needs build" .. held_note(p)
   elseif p.dependency_hold or p.dependency_notes then
@@ -131,6 +133,8 @@ local function plugin_flag(p)
     return "not installed"
   elseif p.incomplete then
     return "incomplete"
+  elseif p.revision_hold then
+    return "check revision"
   elseif p.needs_build then
     return "needs build"
   elseif p.held_back then
@@ -230,6 +234,62 @@ function M.show_plugin_info(name, ctx)
   M.show_report("Plugin: " .. name, items, ctx)
 end
 
+-- The token comes from the chosen host's review log. Never fill it from
+-- "the latest review": another worker could have replaced that decision.
+local function revision_picker(p, ctx)
+  local items = {}
+  local function review(id, label)
+    items[#items + 1] =
+      { id = id, title = "Review " .. label, subtitle = "Saves selected file excerpts in the run log", icon = "branch" }
+  end
+  if p.installed then
+    review("current", "Installed Revision")
+    if not p.pin then
+      review("update", "Update")
+    end
+  else
+    review("install", "Install")
+  end
+  if p.locked_commit then
+    review("restore", "Restore")
+  end
+  items[#items + 1] = { id = "approve", title = "Approve Reviewed Revision…", icon = "tag" }
+  items[#items + 1] = { id = "skip", title = "Skip Reviewed Revision…", icon = "clock" }
+  items[#items + 1] = { id = "revoke", title = "Revoke All Revision Approvals…", icon = "gear" }
+  local choice = pick(ctx, "Revision Approval · " .. p.name, items)
+  if not choice then
+    return
+  end
+  local args = { plugin = p.name, action = choice }
+  if choice == "approve" or choice == "skip" then
+    local label = choice == "approve" and "Approve" or "Skip"
+    local token, reason, detail = rex.ui.input({
+      title = Host.title(ctx, label .. " reviewed revision of " .. p.name),
+      placeholder = "Paste the review token from this host",
+      confirm = label,
+    })
+    if token == nil and reason ~= "cancelled" then
+      error("Could not request the review token: " .. tostring(detail or reason), 0)
+    end
+    if not token or token == "" then
+      return
+    end
+    args.token = token
+  elseif choice == "revoke" then
+    if
+      pick(ctx, "Revoke all revision approvals for " .. p.name .. "?", {
+        { id = "cancel", title = "Keep Approvals", icon = "tag" },
+        { id = "confirm", title = "Revoke All and Reload", icon = "gear" },
+      }) ~= "confirm"
+    then
+      return
+    end
+  else
+    args.action, args.target = "review", choice
+  end
+  M.show_started("Plugins: Revision " .. p.name, Host.start(ctx, "revision", args), ctx)
+end
+
 --- What to do with one plugin. Details shows everything known about it (`M.report`); the rest
 --- start background runs, which need `ctx`, the context of the action showing this (see
 --- `Job.start`).
@@ -254,6 +314,14 @@ function M.show_plugin_detail(p, ctx)
     end
     items[#items + 1] = { id = "log", title = "View Recent Commits", icon = "clock" }
   elseif not p.local_plugin and not p.virtual then
+    if p.revision then
+      items[#items + 1] = {
+        id = "revision",
+        title = "Revision Approval…",
+        subtitle = p.revision_hold or "Review, approve, skip or revoke",
+        icon = "tag",
+      }
+    end
     if not p.installed then
       items[#items + 1] = { id = "install", title = "Install " .. p.name, icon = "plus" }
     else
@@ -292,6 +360,8 @@ function M.show_plugin_detail(p, ctx)
     M.report("status", { plugin = p.name }, ctx)
   elseif choice == "log" then
     M.report("log", { plugin = p.name }, ctx)
+  elseif choice == "revision" then
+    revision_picker(p, ctx)
   elseif choice == "preview" then
     M.show_started(
       "Plugins: Preview Update " .. p.name,

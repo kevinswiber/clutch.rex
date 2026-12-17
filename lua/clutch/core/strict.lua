@@ -1,4 +1,5 @@
 -- The spec reader and loader share the same lockfile, checkout and blob checks.
+local Approval = require("clutch.manage.approval")
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
@@ -13,6 +14,14 @@ local git = Git.read_objects
 ---@return boolean
 function M.enabled()
   return Config.options.security ~= nil and Config.options.security.strict_lockfile == true
+end
+
+function M.label(plugin)
+  return Approval.required(plugin) and "Revision approval" or "strict_lockfile"
+end
+
+local function commit_label(plugin)
+  return Approval.required(plugin) and "approved commit" or "locked commit"
 end
 
 --- The commit checked out in `dir`: read from `.git` without a process, or from git when the
@@ -33,11 +42,27 @@ end
 ---@return string? commit
 ---@return string? error
 local function locked_head(plugin)
+  local approved
+  if Approval.required(plugin) then
+    local err
+    approved, err = Approval.active(plugin)
+    if not approved then
+      plugin._.revision_hold = err
+      return nil, err
+    end
+    if plugin._.revision_verified and plugin._.revision_verified ~= approved then
+      return nil, "The approved checkout moved after setup. Reload before using it"
+    end
+    plugin._.revision_verified = approved
+    if not M.enabled() then
+      return approved
+    end
+  end
   local locked = Lock.get(plugin)
   if not locked or not Lock.check_entry(plugin.name, locked) then
     return nil, "strict_lockfile: plugin `" .. plugin.name .. "` has no valid locked commit in clutch-lock.json"
   end
-  local head = Platform.kind(Util.join(plugin.dir, ".git")) and head_of(plugin.dir) or nil
+  local head = approved or (Platform.kind(Util.join(plugin.dir, ".git")) and head_of(plugin.dir) or nil)
   if not head then
     return nil, "strict_lockfile: plugin `" .. plugin.name .. "` is not a valid git repository"
   end
@@ -54,15 +79,52 @@ local function locked_head(plugin)
   return head, nil
 end
 
+--- Check both tracked files and additional Lua that a module root could reach.
+--- This also verifies the result of a build before recording it as successful.
+function M.clean(plugin)
+  local label = M.label(plugin)
+  -- `git status` failing says nothing about the working tree: refuse rather than call it clean.
+  local tracked = git(plugin.dir, { "status", "--porcelain", "--untracked-files=no" })
+  if not tracked or not tracked.ok or tracked.truncated then
+    return false, label .. ": could not check the working tree of plugin `" .. plugin.name .. "`"
+  end
+  if Util.trim(tracked.stdout) ~= "" then
+    return false, label .. ": plugin `" .. plugin.name .. "` has uncommitted modifications"
+  end
+  if Approval.required(plugin) then
+    -- Git status can omit changed build inputs marked assume-unchanged
+    -- (lower-case indicator) or skip-worktree (S). Only H is an ordinary
+    -- cached file. Use NUL delimiters so a filename cannot hide a flag.
+    local index = git(plugin.dir, { "ls-files", "--cached", "-v", "-z" }, false, 1024 * 1024)
+    if not index or not index.ok or index.truncated or (index.stdout ~= "" and index.stdout:sub(-1) ~= "\0") then
+      return false, label .. ": could not check the Git index of plugin `" .. plugin.name .. "`"
+    end
+    for entry in index.stdout:gmatch("[^%z]+") do
+      if entry:sub(1, 2) ~= "H " then
+        return false, label .. ": check for assume-unchanged or skip-worktree entries in plugin `" .. plugin.name .. "`"
+      end
+    end
+  end
+  local lua =
+    git(plugin.dir, { "status", "--porcelain", "--untracked-files=all", "--ignored", "--", ":(glob,icase)**/*.lua" })
+  if not lua or not lua.ok or lua.truncated then
+    return false, label .. ": could not check the working tree of plugin `" .. plugin.name .. "`"
+  end
+  if Util.trim(lua.stdout) ~= "" then
+    return false, label .. ": plugin `" .. plugin.name .. "` has Lua files that are not in the " .. commit_label(plugin)
+  end
+  return true, nil
+end
+
 --- Verify lockfile integrity before loading when `security.strict_lockfile = true`: HEAD is the
 --- locked commit, no tracked file is modified, and no untracked or ignored `.lua` file (which a
---- module root, `plugin/`, could reach) is in the checkout. Two git processes. On success,
+--- module root, `plugin/`, could reach) is in the checkout. On success,
 --- records the verified commit in `plugin._.lock_verified` for `Strict.read`.
 ---@param plugin table
 ---@return boolean ok
 ---@return string? err
 local function check_strict_lockfile_uncached(plugin)
-  if not M.enabled() then
+  if not M.enabled() and not Approval.required(plugin) then
     return true, nil
   end
   if plugin._.is_local or plugin.virtual or not plugin.dir then
@@ -72,21 +134,9 @@ local function check_strict_lockfile_uncached(plugin)
   if not head then
     return false, err
   end
-  -- `git status` failing says nothing about the working tree: refuse rather than call it clean.
-  local tracked = git(plugin.dir, { "status", "--porcelain", "--untracked-files=no" })
-  if not tracked or not tracked.ok then
-    return false, "strict_lockfile: could not check the working tree of plugin `" .. plugin.name .. "`"
-  end
-  if Util.trim(tracked.stdout) ~= "" then
-    return false, "strict_lockfile: plugin `" .. plugin.name .. "` has uncommitted modifications"
-  end
-  local lua =
-    git(plugin.dir, { "status", "--porcelain", "--untracked-files=all", "--ignored", "--", ":(glob,icase)**/*.lua" })
-  if not lua or not lua.ok then
-    return false, "strict_lockfile: could not check the working tree of plugin `" .. plugin.name .. "`"
-  end
-  if Util.trim(lua.stdout) ~= "" then
-    return false, "strict_lockfile: plugin `" .. plugin.name .. "` has Lua files that are not in the locked commit"
+  local clean, why = M.clean(plugin)
+  if not clean then
+    return false, why
   end
   plugin._.lock_verified = head
   return true, nil
@@ -100,6 +150,9 @@ end
 local function reject(plugin, err)
   plugin._.lock_rejected = err
   plugin._.lock_verified = nil
+  if plugin._.revision_hold == err then
+    return false, err
+  end
   plugin._.error = err
   Util.log("error", err)
   return false, err
@@ -194,7 +247,7 @@ end
 ---@return string? err
 ---@return string? bytes the checked contents of `file`, when it was read
 function M.read(plugin, file, in_config_load, metadata, max_bytes)
-  if not M.enabled() or plugin._.is_local or plugin.virtual or not plugin.dir then
+  if (not M.enabled() and not Approval.required(plugin)) or plugin._.is_local or plugin.virtual or not plugin.dir then
     return true, nil
   end
   if plugin._.lock_rejected then
@@ -206,12 +259,13 @@ function M.read(plugin, file, in_config_load, metadata, max_bytes)
       return false, err
     end
   end
+  local label = M.label(plugin) .. ": "
   local verified = plugin._.lock_verified
   local head = head_of(plugin.dir)
   if head ~= verified then
     return reject(
       plugin,
-      ("strict_lockfile: plugin `%s` moved from %s to %s after it was verified"):format(
+      (label .. "plugin `%s` moved from %s to %s after it was verified"):format(
         plugin.name,
         tostring(verified):sub(1, 7),
         tostring(head):sub(1, 7)
@@ -221,27 +275,22 @@ function M.read(plugin, file, in_config_load, metadata, max_bytes)
   if in_config_load and in_config_load() then
     return true, nil
   end
+  local commit = commit_label(plugin)
   local prefix = plugin.dir .. "/"
   if file:sub(1, #prefix) ~= prefix then
-    return reject(plugin, "strict_lockfile: " .. file .. " is outside plugin `" .. plugin.name .. "`")
+    return reject(plugin, label .. file .. " is outside plugin `" .. plugin.name .. "`")
   end
   local rel = file:sub(#prefix + 1)
   local tree = metadata or locked_tree(plugin)
   if not tree then
-    return reject(plugin, "strict_lockfile: could not list the locked commit of plugin `" .. plugin.name .. "`")
+    return reject(plugin, label .. "could not list the " .. commit .. " of plugin `" .. plugin.name .. "`")
   end
   local entry = tree[rel]
   if not entry then
-    return reject(
-      plugin,
-      "strict_lockfile: " .. rel .. " in plugin `" .. plugin.name .. "` is not in the locked commit"
-    )
+    return reject(plugin, label .. rel .. " in plugin `" .. plugin.name .. "` is not in the " .. commit)
   end
   if entry.mode ~= "100644" and entry.mode ~= "100755" then
-    return reject(
-      plugin,
-      "strict_lockfile: " .. rel .. " in plugin `" .. plugin.name .. "` is not a regular file in the locked commit"
-    )
+    return reject(plugin, label .. rel .. " in plugin `" .. plugin.name .. "` is not a regular file in the " .. commit)
   end
   -- Read the file once; the caller compiles these bytes, so a change after this check can't run.
   if max_bytes then
@@ -250,25 +299,22 @@ function M.read(plugin, file, in_config_load, metadata, max_bytes)
     local result = git(plugin.dir, { "cat-file", "-s", entry.oid })
     local size = result and result.ok and tonumber(result.stdout)
     if not size or size < 0 then
-      return reject(plugin, "strict_lockfile: could not check the size of " .. file)
+      return reject(plugin, label .. "could not check the size of " .. file)
     end
     if size > max_bytes then
-      return reject(plugin, ("strict_lockfile: %s exceeds %d bytes in the locked commit"):format(file, max_bytes))
+      return reject(plugin, label .. ("%s exceeds %d bytes in the %s"):format(file, max_bytes, commit))
     end
   end
   local bytes, err = Fs.read_all(file, max_bytes)
   if max_bytes and not bytes then
-    return reject(plugin, "strict_lockfile: " .. tostring(err))
+    return reject(plugin, label .. tostring(err))
   end
   local blob = bytes and git(plugin.dir, { "cat-file", "blob", entry.oid })
   if not blob or not blob.ok then
-    return reject(plugin, "strict_lockfile: could not check " .. rel .. " in plugin `" .. plugin.name .. "`")
+    return reject(plugin, label .. "could not check " .. rel .. " in plugin `" .. plugin.name .. "`")
   end
   if blob.stdout ~= bytes then
-    return reject(
-      plugin,
-      "strict_lockfile: " .. rel .. " in plugin `" .. plugin.name .. "` differs from the locked commit"
-    )
+    return reject(plugin, label .. rel .. " in plugin `" .. plugin.name .. "` differs from the " .. commit)
   end
   return true, nil, bytes
 end
@@ -288,7 +334,15 @@ function M.metadata(plugin, files, policy)
   if not entries then
     local _, err = reject(
       plugin,
-      reason or ("strict_lockfile: could not list metadata in the locked commit of `" .. plugin.name .. "`")
+      reason
+        or (
+          M.label(plugin)
+          .. ": could not list metadata in the "
+          .. commit_label(plugin)
+          .. " of `"
+          .. plugin.name
+          .. "`"
+        )
     )
     return nil, nil, err
   end

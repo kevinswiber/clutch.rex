@@ -20,7 +20,7 @@ local function reveal(s)
   return (Pane.reveal((s:gsub("\\", "\\\\"):gsub("\t", "\\t"))))
 end
 
-local function host()
+function M.host()
   local bin = Process.which("hostname")
   local result = bin and Process.exec({ bin }, { timeout = 2 })
   local name = result and result.ok and Util.trim(result.stdout)
@@ -73,11 +73,16 @@ end
 
 -- Only ever read by object ID, never by a filename from a tree. Inspect the
 -- size first and also limit and verify the actual read.
-local function blob(dir, mode, oid)
+local function blob(dir, mode, oid, review)
   if mode == "000000" then
     return ""
   end
   local stat = Git.read_objects(dir, { "cat-file", "-s", oid }, false, 32)
+  if review and (not stat or not stat.ok) then
+    if Git.fetch_objects(review, { oid }) then
+      stat = Git.read_objects(dir, { "cat-file", "-s", oid }, false, 32)
+    end
+  end
   local size = stat and stat.ok and not stat.truncated and tonumber(stat.stdout)
   if not size then
     return nil, "blob unavailable"
@@ -176,7 +181,7 @@ local function priority(path)
   return 4
 end
 
-local function inspect(dir, entry, budget)
+local function inspect(dir, entry, budget, review)
   if entry.old_mode == "160000" or entry.new_mode == "160000" then
     return nil, "submodule contents unreviewed (" .. entry.old .. " -> " .. entry.new .. ")"
   end
@@ -196,11 +201,11 @@ local function inspect(dir, entry, budget)
     return nil, "file limit reached"
   end
   budget.files = budget.files - 1
-  local before, err = blob(dir, entry.old_mode, entry.old)
+  local before, err = blob(dir, entry.old_mode, entry.old, review)
   if not before then
     return nil, err
   end
-  local after, why = blob(dir, entry.new_mode, entry.new)
+  local after, why = blob(dir, entry.new_mode, entry.new, review)
   if not after then
     return nil, why
   end
@@ -210,7 +215,14 @@ local function inspect(dir, entry, budget)
   return difference(before, after, budget)
 end
 
-local function changes(dir, preview)
+-- Git knows the empty tree of each object format even in a fresh clone.
+-- A first review cannot rely on a previously unapproved baseline.
+local EMPTY = {
+  [40] = "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+  [64] = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+}
+
+local function changes(dir, preview, review)
   local raw = Git.read_objects(dir, {
     "diff-tree",
     "-r",
@@ -223,7 +235,7 @@ local function changes(dir, preview)
     "--no-textconv",
     "--ignore-submodules=none",
     "--no-color",
-    preview.current,
+    preview.from_empty and EMPTY[#preview.target] or preview.current,
     preview.target,
     "--",
   }, false, MAX_LIST)
@@ -268,10 +280,26 @@ local function changes(dir, preview)
   end
   local budget = { files = MAX_FILES, lines = MAX_LINES, bytes = MAX_TEXT }
   for _, entry in ipairs(preview.changes) do
-    entry.diff, entry.note = inspect(dir, entry, budget)
+    entry.diff, entry.note = inspect(dir, entry, budget, review)
+    if review and entry.note == "blob unavailable" then
+      return nil, "A selected file is unavailable from this source. No review was recorded"
+    end
     entry.priority = nil
   end
   return preview
+end
+
+function M.review(plugin, current, target, from_empty)
+  return changes(plugin.dir, {
+    name = plugin.name,
+    host = M.host(),
+    source = source(plugin.url),
+    build = M.build(plugin.build),
+    current = current,
+    target = target,
+    from_empty = from_empty or nil,
+    changes = {},
+  }, plugin)
 end
 
 function M.compare(plugin, ns)
@@ -286,7 +314,7 @@ function M.compare(plugin, ns)
   end
   local preview = {
     name = plugin.name,
-    host = host(),
+    host = M.host(),
     source = source(plugin.url),
     build = M.build(plugin.build),
     current = current,

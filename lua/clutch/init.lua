@@ -73,6 +73,8 @@ function M.setup(spec, opts)
   Config.setup(options)
   Config.config_file = (M._script and M._script.config) or config_file()
 
+  -- Metadata can need the config-load origin check before startup.
+  Loader.record_config_chunk()
   -- Parse specs, merge fragments, and scan installed state.
   Spec.load(Config.options.spec)
 
@@ -87,7 +89,9 @@ function M.setup(spec, opts)
 
   -- Optional install of missing plugins (off by default). Never waits on git: it starts a
   -- background run of bin/clutch.lua, which reloads the config when it's done.
-  local auto = Config.options.install.missing and os.getenv("REX_CLUTCH_NO_INSTALL") ~= "1"
+  local auto = Config.options.install.missing
+    and not Config.options.security.require_revision_approval
+    and os.getenv("REX_CLUTCH_NO_INSTALL") ~= "1"
   local installing = false
   if auto then
     installing = Job.install_missing().started
@@ -152,6 +156,7 @@ M.sync = Manage.sync
 M.clean = Manage.clean
 M.restore = Manage.restore
 M.check = Manage.check
+M.revision = Manage.revision
 M.build = Manage.build
 M.log = Manage.log
 M.status = Manage.status

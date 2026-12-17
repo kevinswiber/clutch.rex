@@ -49,6 +49,7 @@ M.MODULES = {
   "clutch.core.util",
   "clutch.core.win",
   "clutch.manage",
+  "clutch.manage.approval",
   "clutch.manage.builds",
   "clutch.manage.git",
   "clutch.manage.job",
@@ -57,6 +58,7 @@ M.MODULES = {
   "clutch.manage.oplock",
   "clutch.manage.preview",
   "clutch.manage.progress",
+  "clutch.manage.revision",
   "clutch.manage.runner",
   "clutch.manage.semver",
   "clutch.manage.shell",
@@ -129,6 +131,9 @@ end
 ---@return string? reason
 ---@return string? kind "location" or "dirty"
 function M.manageable(me)
+  if Config.options.security.require_revision_approval then
+    return false, "Manage clutch.rex separately while revision approval is enabled", "location"
+  end
   local ok, reason = M.in_place(me)
   if not ok then
     return false, reason, "location"

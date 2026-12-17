@@ -10,7 +10,9 @@
 -- clutch.rex tracked builds, or the state file was deleted) is assumed built at the commit it
 -- is on: the next operation records that, so nothing stops loading after an upgrade.
 --
--- Config-load queries read files directly. Adoption runs only during management operations.
+-- Only opt-in revision checks need the local Git fallback at config load.
+-- Adoption runs only during management operations and never grants approval.
+local Approval = require("clutch.manage.approval")
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
@@ -19,7 +21,9 @@ local Util = require("clutch.core.util")
 
 ---@class ClutchBuildRecord
 ---@field commit? string
----@field build? string fingerprint of the `build` spec; absent when the plugin declared none
+---@field build? string display fingerprint of the build outside approval mode
+---@field build_id? string typed build digest for recognizing the same build after opting out
+---@field approval? string exact revision and typed build identity when consent is required
 ---@field ok boolean
 ---@field time? integer
 ---@field error? string
@@ -217,13 +221,16 @@ end
 ---@param err? any
 ---@return boolean saved
 ---@return string? err
-function M.record(plugin, commit, ok, err)
+---@param approval? string
+function M.record(plugin, commit, ok, err, approval)
   M.load()
   M._attempted[plugin.name] = true
   local before = M.records[plugin.name]
   M.records[plugin.name] = {
     commit = commit,
-    build = M.fingerprint(plugin.build),
+    build = not approval and M.fingerprint(plugin.build) or nil,
+    build_id = approval and Approval.build_id(plugin.build) or nil,
+    approval = approval,
     ok = ok == true,
     time = os.time(),
     error = not ok and short_error(err) or nil,
@@ -251,7 +258,7 @@ function M.pending(plugin, commit)
   local before = M.records[plugin.name]
   M.records[plugin.name] = {
     commit = commit,
-    build = M.fingerprint(plugin.build),
+    build = not Approval.required(plugin) and M.fingerprint(plugin.build) or nil,
     ok = false,
     pending = true,
     time = os.time(),
@@ -306,13 +313,27 @@ function M.needs_build(plugin, commit, records, installed)
       return M._read_error, nil
     end
   end
+  if Approval.required(plugin) then
+    commit = commit or Git.current_commit(plugin.dir)
+    local ok, reason, id = Approval.check(plugin, commit)
+    if not ok then
+      return reason, rec
+    end
+    return Approval.needs_build(rec, id, commit), rec
+  end
   if not rec then
     return nil, nil
   end
   if rec.pending then
     return "the build has not run yet", rec
   end
-  if rec.build ~= fp then
+  -- Approval mode saves a digest in place of the command. On opt-out,
+  -- compare the original typed digest before checking success and HEAD.
+  if rec.approval and rec.build == nil then
+    if not rec.build_id or rec.build_id ~= Approval.build_id(plugin.build) then
+      return M.STEP_CHANGED, rec
+    end
+  elseif rec.build ~= fp then
     return M.STEP_CHANGED, rec
   end
   if rec.ok == false then
@@ -338,7 +359,13 @@ function M.adopt()
   end
   local changed = false
   for _, plugin in pairs(Config.plugins) do
-    if plugin._.installed and not M.exempt(plugin) and plugin.dir and not M.records[plugin.name] then
+    if
+      plugin._.installed
+      and not M.exempt(plugin)
+      and plugin.dir
+      and not M.records[plugin.name]
+      and not Approval.required(plugin)
+    then
       local commit = Git.current_commit(plugin.dir)
       if commit then
         M.records[plugin.name] = {

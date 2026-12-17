@@ -3699,6 +3699,60 @@ and may miss inputs to a build. Check runs without the operation lock.
 The next Update can resolve another commit. Neither the preview nor
 the lockfile records consent.
 
-**Revisit if** we add approval before activation. That would require a
-separate decision bound to the host, plugin, source, commit and build,
-and a fresh check under the operation lock before applying it.
+**Follow-up.** The optional grant in decision 43 reuses this comparison.
+Preview remains available without recording any decision.
+
+## 43. Require a separate decision for an exact plugin revision and build
+
+**Goal.** Let people review a plugin before it can supply metadata, load
+code or run a build. A script can change even when the command that calls
+it stays the same. Keep the ordinary workflow for users who trust future
+updates.
+
+**Decision.** Default `security.require_revision_approval` to false.
+When enabled, hold managed Git installations until the user grants the
+specific combination of installation, plugin name, configured source,
+full commit, submodule policy and typed build steps. Length-prefix the
+values and hash them with SHA-256. A shell string and a list of arguments
+can have the same display text. A Lua function's captured values have no
+reliable identity, so refuse these builds. Earlier grants allow a rollback.
+
+A new host operation handles one named plugin. Under the operation lock,
+review committed objects before checkout. Clone missing repositories
+without a checkout or submodules. An explicit review may ask the selected
+source for missing blobs by object ID. Resolve again under the lock to
+approve the report. Require its token, including for Skip, so a later
+review cannot silently stand in for the one the user saw. Consume the
+token and write any grant in the same guarded rename. Keep the record
+separate from pins, jobs, builds and shell trust. A missing, corrupt or
+unreadable record grants nothing.
+
+Check the resolved target on every application, including forced discard,
+Restore and Sync. Require a clean checkout and the matching grant before
+Build. Record a pending build before running it, check again between
+steps and after success, and bind the successful build to that grant.
+Keep the typed build hash so the same build still counts after opt-out.
+Refuse index entries with `assume-unchanged` or `skip-worktree`, which
+let a changed build script pass a normal Git status check.
+Startup and worker spec capture check permission before using metadata.
+Use the strict checkout and module checks from decision 24. Recheck
+eligibility at lazy activation and before reading more plugin modules.
+Only reuse a verified origin during the synchronous config load. Spawning
+Git for each module and each dependency can exhaust Rex's time limit.
+Require a separate digest for managed shell hooks even under `shell = true`.
+
+**Considered.** Adopting old pins would silently grant permission for
+code that may never have been reviewed. Applying a moving selector with
+the user's last approved commit would hide newer changes. Instead, refuse
+the new commit and let the user review it or explicitly choose an earlier
+approved one.
+
+**Trade-offs.** Enabling the policy on an existing installation can hold
+every managed plugin at once. Checking the working tree at startup costs
+local Git calls. Review and approval can each need a temporary clone.
+The policy assumes that the user's config, state, local tools and machine
+are trusted. Approved code retains its usual privileges. A reload cannot
+recall code already running. See [the migration steps](operations.md#approving-plugin-revisions).
+
+**Revisit if** Rex provides a way to run approved plugins with fewer
+privileges, or installations need portable grants across hosts.

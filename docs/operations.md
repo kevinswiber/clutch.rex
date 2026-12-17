@@ -9,7 +9,7 @@
 | Run a script and wait for its exit code | [From a terminal](#from-a-terminal) · [Time limits](#time-limits) |
 | Update or roll back | [Plugin updates](#keeping-plugins-up-to-date) · [Lockfile](#restoring-from-the-lockfile) · [Updating clutch.rex](#updating-clutchrex) |
 | Fix a plugin that won't load | [Build steps](#build-steps) · [Interrupted checkouts](#interrupted-checkouts) · [Invalid pins](#invalid-lockfile-entries) |
-| Review what runs on your machine | [Preview Update](#previewing-one-update) · [Shell hooks](#shell-hooks) · [Security](#security) |
+| Review what runs on your machine | [Preview Update](#previewing-one-update) · [Revision approval](#approving-plugin-revisions) · [Shell hooks](#shell-hooks) · [Security](#security) |
 | Find a checkout, log or snapshot | [Where files live](#where-files-live) · [Letter case in names](#letter-case-in-names) |
 
 ## Commands
@@ -23,6 +23,7 @@
 | **Plugins: Update** ¹ | `rex do clutch_update --json` | Fetch and update non-pinned plugins, then clutch.rex itself |
 | **Plugins: Update clutch.rex** ¹ | `rex do clutch_self_update --json` | Update only clutch.rex (see [Updating clutch.rex](#updating-clutchrex)) |
 | **Plugins: Check for Updates** ¹ | `rex do clutch_check --json` | Check remotes without modifying checkouts |
+| **Manage a Plugin… → Revision Approval…** ¹ | `rex do clutch_revision plugin=NAME action=review target=update --json` | [Review, approve, skip or revoke](#approving-plugin-revisions) on the selected host |
 | **Manage a Plugin… → Preview Update** ¹ | `rex do clutch_check plugin=NAME preview=true --json` | [Compare one plugin's commits](#previewing-one-update) and save selected file excerpts |
 | **Plugins: Clean Unused** ¹ | `rex do clutch_clean dry_run=true --json` | Remove unused plugin directories. The CLI example previews the list without deleting anything |
 | **Plugins: Restore from Lockfile** ¹ | `rex do clutch_restore --json` | Check out exact commits from `clutch-lock.json` |
@@ -210,9 +211,10 @@ rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=report report=she
 
 | Argument | What it does |
 | --- | --- |
-| `cmd=` | Choose `sync`, `install`, `update`, `self-update`, `clean`, `restore`, `build`, `check`, `status`, `verify`, or `health`. Use `watch` or `report` for the [pane viewers](#the-floating-pane) |
+| `cmd=` | Choose `sync`, `install`, `update`, `self-update`, `clean`, `restore`, `build`, `check`, `revision`, `status`, `verify`, or `health`. Use `watch` or `report` for the [pane viewers](#the-floating-pane) |
+| `action=review target=update` | With `cmd=revision plugin=NAME`, [review one revision](#approving-plugin-revisions). Use a separate command to approve, skip or revoke |
 | `preview=true` | With `cmd=check plugin=NAME`, [preview one update](#previewing-one-update) |
-| `show_build=true` | Include the configured command and arguments in a preview printed as foreground text |
+| `show_build=true` | Include the configured command and arguments in a preview or revision review printed as foreground text |
 | `plugin=NAME` | Select one plugin or a comma-separated list for install, update, sync, restore, check, verify, or build. A named build runs even if current. **Clean covers the whole plugin root**. Sync skips cleanup with [explicit dependencies](#requiring-explicit-dependencies) |
 | `force=true` | With `update`, `restore`, or `sync`, [discard tracked edits](#forced-updates-and-restores). With `build`, rebuild even if the last build succeeded |
 | `dry_run=true` | With `clean`, list what would be removed |
@@ -417,6 +419,151 @@ stopped before checkout. Check the file at the proposed commit in the
 source repository. A build can read other files or run other programs.
 Inspect those separately.
 
+### Approving plugin revisions
+
+By default, Update can apply future revisions and run their builds.
+To decide about each revision on each host, add this option to your
+existing setup and reload Rex.
+
+```lua
+require("clutch").setup(plugins, {
+  security = { require_revision_approval = true },
+})
+```
+
+**Plan for the first reload.** Clutch holds back every managed Git plugin
+that has no matching approval, including plugins you already use. It skips
+their metadata, `init` functions, lazy handlers and modules. A plugin that
+depends on a held plugin also waits. Your lockfile, successful builds and
+commit signatures never grant permission. Review existing installations
+first, then any newly discovered dependencies. If you want to choose every
+dependency yourself, also enable [explicit dependencies](#requiring-explicit-dependencies).
+
+**If you use shell hooks**, run `rex do clutch_shell action=sync --json`
+on each host after enabling the option. Check for errors before opening a
+new shell. This replaces earlier loaders that may still point into live
+checkouts. For managed plugins, `shell = true` now requires the separate
+[hook review and approval](#shell-hooks) for each digest. Revoking revision
+approval leaves separately approved shell snapshots in place. Revoke them
+through **Plugins: Shell Hooks**. Already running shells and code already
+loaded in Rex can keep running.
+
+**To turn approval off**, set `security.require_revision_approval = false`
+and reload. Future updates and builds no longer wait for a decision. A
+successful build still counts for the same command and revision. Run Build
+for pending or failed steps. Your old grants remain on this host unless
+you revoke them before turning the option off. If you use `shell = true`,
+sync the shell loaders again to resume automatic hook loading.
+
+#### Review and decide
+
+1. Open **Plugins: Manage… → Manage a Plugin…** on the host that will run
+   the plugin. Choose the plugin, then **Revision Approval…** and the review
+   that matches your next operation.
+2. Check the host, source, full commit IDs, build kind, build hash and
+   selected file changes. The report ends with a token. **Review alone
+   grants no permission.**
+3. Return to **Revision Approval…** on that host. Paste the token into
+   **Approve Reviewed Revision…** or **Skip Reviewed Revision…**. Skip
+   forgets this pending review. Earlier approvals remain valid.
+4. Run the operation separately. Approval can reload Rex and activate an
+   already installed revision if it needs no further work. Check **Plugins:
+   Status** or **Verify Integrity** if a plugin is still held.
+
+| Review | What it selects | After approval |
+| --- | --- | --- |
+| Review Install | A missing plugin's install target, including the pin when `security.lockfile_install` applies | Run Install |
+| Review Installed Revision | The installed commit and current build spec, including after enabling approval or editing the command | Run Build if needed, then reload |
+| Review Update | The configured branch, release, tag or commit of an installed, unpinned plugin | Run Update |
+| Review Restore | The lockfile commit, including for a missing plugin | Run Restore from Lockfile |
+
+For example, from the repository root on the chosen host, replace
+`panes.rex` with your plugin's name. Read the first command's output before
+running either of the next two commands. Replace `TOKEN` with the full
+token from that report.
+
+```fish
+rex do bin/clutch.lua cmd=revision plugin=panes.rex action=review target=update show_build=true
+rex do bin/clutch.lua cmd=revision plugin=panes.rex action=approve token=TOKEN
+rex do bin/clutch.lua cmd=update plugin=panes.rex
+```
+
+Other targets are `current`, `install` and `restore`. Use `action=skip token=TOKEN`
+to dismiss the report or `action=revoke` to clear all approvals and pending
+reviews for this plugin. For names like `null` or `1e3`, pass
+[all arguments as JSON](#from-a-terminal). The Lua API is
+`clutch.revision({ plugin = "panes.rex", action = "review", target = "update" })`.
+Use its `token` with the same plugin and `action = "approve"` or `"skip"`.
+
+A review uses the [Preview Update limits](#previewing-one-update). It saves
+file excerpts and the token in the run summary and background log. Keep
+them private. Only foreground text with `show_build=true` prints configured
+arguments. The build hash distinguishes shell text, argument lists, their
+boundaries and step order. Review the command in your config as well.
+A report can omit large files, binary data, submodule contents and other
+inputs. Read the full revision separately if the excerpts leave doubts.
+
+For a first review, a changed source, the current commit or an unapproved
+baseline, the comparison starts at an empty tree. A missing plugin requires
+a temporary clone without checkout. With a partial clone, review can
+request missing selected blobs from the chosen source. An unavailable
+selected blob stops the review. A review never checks out the candidate,
+executes its Lua metadata or runs its build.
+
+#### When something changes
+
+- A new review for this plugin replaces the preceding token. Approval
+  resolves the target again. If the installed commit, source, proposed
+  commit or command changed, review again. A different target after
+  approval also requires its own grant. To choose an earlier reviewed
+  target explicitly, set `commit` to its full ID while it remains reachable,
+  or restore an approved pin.
+- A pending or skipped update leaves the previous checkout available
+  while its source and build still match. A fetch can refresh tracking refs
+  and tags. Even a forced operation must have approval before discarding
+  edits or moving the checkout. A failed checkout can still require
+  [repair](#interrupted-checkouts).
+- Changing or removing a build command requires a new decision. Use shell
+  text or an argument list. Clutch refuses Lua build callbacks because it
+  cannot identify their captured values. A named or forced Build still
+  needs approval. A failed or interrupted build keeps the plugin held.
+  Fix the cause and run Build again.
+- Leave tracked files unchanged and keep extra Lua files, even ignored
+  ones, outside the checkout. Move generated Lua aside, save any edits
+  and repair tracked files before retrying. Plugins that need to load Lua
+  from submodules or generate it inside the checkout are unsupported.
+  Check `git ls-files -v` in the plugin directory for `assume-unchanged`
+  or `skip-worktree` flags. Git can hide edits to those files, so Clutch
+  refuses these checkouts, including sparse checkouts with skipped files.
+  It also stops if the index listing exceeds 1 MiB.
+- Sync can apply existing approvals. It never grants one and leaves
+  removal to a separate **Clean Unused** after a reload with complete
+  metadata. Automatic `install.missing` jobs and management of clutch.rex's
+  own checkout are disabled in this mode.
+
+#### Where approval applies
+
+Clutch keeps a private record per plugin under `state_dir/revisions/`.
+Each grant covers the installation, exact plugin name, configured URL,
+full commit ID, submodule setting and build command. Keep `state_dir`
+private to one host. Copying it to identical paths copies approval history
+and installation identifiers. The hostname is a display hint. Earlier
+grants let you roll back. Revoke all for a fresh start or to recover from
+an unreadable or full record. Each record and each encoded approval input
+has a 16 KiB limit.
+
+This option controls which revisions Clutch uses. Approved code and build
+commands still run with your privileges. You trust the local machine,
+configuration, Git and its filters, executables, Clutch itself and any
+native helper. Local directories, development checkouts, symlinks and
+virtual plugins are outside the revision policy. Like
+[strict lockfile checks](#lockfile-integrity), verification adds local Git
+work at config load. Metadata and later module reads use checked bytes.
+During config load, module reads rely on the verified origin, commit and
+working tree checks. Clutch still checks the current commit, grant and
+build record for each new module. Outside config load it checks the origin
+again too. If you enable both options, the pin must match.
+
 ### Restoring from the lockfile
 
 Commit `clutch-lock.json` with your config. **Plugins: Restore from Lockfile**
@@ -424,6 +571,9 @@ installs missing plugins and checks out the locked commits, verifying signatures
 first where required. Restore uses the pinned commit even if
 `security.lockfile_install = false` or the spec URL has changed. If the clone
 lacks that commit, Restore fails for that plugin.
+With [revision approval](#approving-plugin-revisions), the commit needs a
+grant and a recorded URL must match the spec. An installed checkout must
+also have the expected origin.
 
 An unreadable commit in a configured checkout leaves the existing pin in place.
 This lets you retry after a failed clone without losing the version you wanted.
@@ -574,7 +724,7 @@ Add `plugin=NAME` to rebuild one plugin, even if it is current. Add
 `force=true` without a name to rebuild all plugins with a build step.
 **Plugins: Sync** finishes pending builds after installing, cleaning when permitted and
 updating. With `install.missing = true`, config load can start a background
-build once all plugins are installed.
+build once all plugins are installed. [Revision approval](#approving-plugin-revisions) disables this automation.
 
 Build local plugins (`dir`, `dev`, or a symlink in the plugin root) yourself.
 clutch.rex skips build tracking for them. The manager itself has no build step.
@@ -584,6 +734,11 @@ clutch.rex skips build tracking for them. The manager itself has no build step.
 The local file `~/.local/state/rex/clutch/builds.json` stores each build's
 commit, spec, time, result and any error. Keep this file on the machine where
 you built the plugins. Share `clutch-lock.json` across machines.
+
+With [revision approval](#approving-plugin-revisions), Clutch records the
+grant digest in place of the command, and **a missing record always
+requires Build** for a managed plugin with a build step. The older-install
+rules below apply with revision approval off.
 
 - **No record.** Existing installs from before build tracking count as built at
   their current commit. Install, Update, Restore, Clean, Sync or Build records
@@ -647,6 +802,9 @@ and the previous loaders stay in place. Approval, revocation and loader
 generation use the same [operation lock](#one-operation-at-a-time) as updates.
 
 ### Trusting future changes
+
+These shortcuts apply to managed Git plugins only when
+[revision approval](#approving-plugin-revisions) is off.
 
 Set `shell = true` to trust all of a plugin's current and future hooks, or
 `shell = { powershell = true }` for its PowerShell hooks alone. These settings
@@ -857,7 +1015,7 @@ See [Windows paths](windows.md#files-and-builds) for the Windows defaults.
 | `~/.local/share/rex/clutch/<name>/` | Installed plugins |
 | `~/.local/share/rex/clutch/shell/` | Generated shell hook loaders, and snapshots of approved hooks under `hooks/` |
 | `~/.config/rex/clutch-lock.json` | Lockfile |
-| `~/.local/state/rex/clutch/` | Shell hook approvals and other state |
+| `~/.local/state/rex/clutch/` | Shell hook and revision approvals and other state |
 | `~/.local/state/rex/clutch/shell-reviewed/` | SHA-256 digests of the last review, used to check that the hooks you approve match what you read |
 | `~/.local/state/rex/clutch/builds.json` | Which commit each plugin's `build` last ran for, and whether it worked |
 | `~/.local/state/rex/clutch/config-load/` | Digests of loaded plugins and registrations, kept so older Rex servers notice key changes. Safe to delete |
@@ -881,7 +1039,7 @@ If you change only the case, the result depends on the filesystem.
 - **Case-insensitive** filesystems, the usual macOS and Windows defaults, keep
   the same directory and commit. Run **Plugins: Install** to write the new
   spelling to the lockfile. With `security.strict_lockfile`, the plugin stays
-  unloaded until that entry exists. Builds and shell approvals also use the
+  unloaded until that entry exists. Builds, revision grants and shell approvals also use the
   exact spelling, so expect a new build and fresh approval requests.
 
 Clean keeps a differently capitalized directory if there's no exact match

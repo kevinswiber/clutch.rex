@@ -53,6 +53,7 @@ M.TITLES = {
   restore = "Restore from Lockfile",
   build = "Build",
   check = "Check for Updates",
+  revision = "Revision Approval",
   status = "Status",
   verify = "Verify Integrity",
   health = "Health Check",

@@ -1,3 +1,4 @@
+local Approval = require("clutch.manage.approval")
 local Config = require("clutch.core.config")
 local Explicit = require("clutch.core.explicit")
 local Fs = require("clutch.core.fs")
@@ -1190,13 +1191,13 @@ end
 local function read_package(plugin, files, guarded)
   -- Match update_state's classification before it has scanned the plugin root.
   local prefix = Platform.fold(Config.options.root .. "/")
-  if Strict.enabled() and Platform.fold(plugin.dir:sub(1, #prefix)) == prefix then
+  if (Strict.enabled() or Approval.enabled()) and Platform.fold(plugin.dir:sub(1, #prefix)) == prefix then
     plugin._.is_local = Fs.is_symlink(plugin.dir)
   end
-  if Strict.enabled() and not plugin._.is_local then
+  if (Strict.enabled() or Approval.enabled()) and not plugin._.is_local then
     for _, name in ipairs(files) do
       if not is_safe_rel_path(name) or Util.norm(name) ~= name then
-        return nil, nil, "strict_lockfile: expected a plain relative metadata filename in pkg.files"
+        return nil, nil, Strict.label(plugin) .. ": expected a plain relative metadata filename in pkg.files"
       end
     end
     return Strict.metadata(plugin, files, file_policy)
@@ -1221,7 +1222,7 @@ function Spec:load_package(plugin, files, probe_only)
   local guarded = self.guard_metadata
   local function unavailable(message)
     self.metadata_inputs = nil -- no pruning until the next parse, so release the saved bytes
-    if not probe_only and Strict.enabled() and not plugin._.is_local then
+    if not probe_only and (Strict.enabled() or Approval.enabled()) and not plugin._.is_local then
       plugin._.pkg_unavailable = true
     end
     if self.explicit_plugins then
@@ -1344,6 +1345,7 @@ function M.refresh_shell()
       local supplier = assert(fresh:add_fragment({ name = plugin.name, url = plugin.url }))
       -- This scratch pass never calls rebuild(), which normally sets the source.
       supplier.dir, supplier.url = plugin.dir, plugin.url
+      supplier.build, supplier.submodules = plugin.build, plugin.submodules
       if Config.spec.explicit_plugins then
         Explicit.begin(fresh, fold_name)
         for name, other in pairs(Config.spec.explicit_plugins) do
@@ -1372,7 +1374,7 @@ function Spec:load_pkg_specs()
   end
   local explicit = Config.options.security.explicit_dependencies == true
   local json = Config.options.pkg.format ~= "lua"
-  self.guard_metadata = Strict.enabled() or explicit or json
+  self.guard_metadata = Strict.enabled() or Approval.enabled() or explicit or json
   if explicit then
     Explicit.begin(self, fold_name)
   end

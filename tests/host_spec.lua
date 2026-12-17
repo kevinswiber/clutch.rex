@@ -118,6 +118,14 @@ local function fixture(fn, ui)
       end,
     },
     ui = {
+      input = function(prompt)
+        check(not remote, "the desktop must own the review token input")
+        f.input = prompt
+        if not f.token then
+          return nil, "cancelled"
+        end
+        return f.token
+      end,
       pick = function(menu)
         check(not remote, "the desktop must own pickers")
         f.menus[#f.menus + 1] = menu
@@ -453,6 +461,59 @@ T.test("nested management, dry runs, picker fallback and reload use only the sel
     end)
     f.run("clutch", { "remote", "reload" })
     eq(f.menus[#f.menus].items[1].subtitle, "reload failed")
+  end)
+end)
+
+T.test("revision reviews and explicit decisions go only to the chosen host", function()
+  fixture(function(f)
+    f.replace(Manage, "status", function()
+      f.on_host()
+      return { plugins = { { name = "null", installed = true, revision = true } }, to_clean = {} }
+    end)
+    f.run("clutch_revision", { "remote", "plugin:null", "revision", "update" })
+    local review = f.jobs[1]
+    eq(review.cmd, "revision")
+    eq(review.args.target, "update")
+    eq(review.args.action, "review")
+    eq(review.args.plugin, "null")
+    check(review.remote)
+    eq(review.ctx.listener, listener)
+    eq(f.calls[#f.calls - 1].host_op, "revision")
+    f.run("clutch_revision", { "remote", "plugin:null", "revision", "approve" })
+    eq(#f.jobs, 1, "cancelled token prompt")
+    check(f.input.title:find("ubuntu", 1, true))
+    f.token = string.rep("a", 64)
+    for _, action in ipairs({ "approve", "skip" }) do
+      f.run("clutch_revision", { "remote", "plugin:null", "revision", action })
+      local job = f.jobs[#f.jobs]
+      eq(job.args.plugin, "null")
+      eq(job.args.action, action)
+      eq(job.args.token, f.token)
+      eq(job.ctx.listener, listener)
+      check(job.remote)
+    end
+    f.run("clutch_revision", { "remote", "plugin:null", "revision", "revoke", "cancel" })
+    eq(#f.jobs, 3)
+    f.run("clutch_revision", { "remote", "plugin:null", "revision", "revoke", "confirm" })
+    eq(f.jobs[4].args.action, "revoke")
+    check(f.jobs[4].remote)
+  end)
+end)
+
+T.test("a host without revision support gets no fallback operation", function()
+  fixture(function(f)
+    local ok, err = pcall(f.run, "clutch_revision", {
+      function()
+        f.respond(function(args)
+          eq(args.host_op, "revision")
+          return nil, "Invalid Clutch host operation"
+        end)
+        return "remote"
+      end,
+    }, { plugin = "one", action = "approve", token = string.rep("a", 64) })
+    check(not ok and tostring(err):find("Invalid Clutch host operation"), err)
+    eq(#f.calls, 2)
+    eq(#f.jobs, 0)
   end)
 end)
 

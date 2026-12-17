@@ -466,7 +466,7 @@ function M.rev_parse(dir, ref)
   return nil
 end
 
---- Resolve a checked-out commit during management work. Config loading uses `head_commit`.
+--- Resolve HEAD for management work and explicit revision checks. Ordinary startup uses `head_commit`.
 --- The Git fallback is local and bounded, including in a partial clone.
 ---@param dir string
 ---@return string?
@@ -708,15 +708,18 @@ end
 
 --- Build git clone argv for a plugin (used both synchronously and by the parallel runner).
 ---@param plugin table
+---@param unpopulated? boolean fetch the trees for review without running a checkout
 ---@return string[]
-function M.clone_argv(plugin)
+function M.clone_argv(plugin, unpopulated)
   local argv = { M.bin() }
   Util.list_extend(argv, M.safe_flags())
   argv[#argv + 1] = "clone"
-  if Config.options.git.filter ~= false then
+  if unpopulated then
+    Util.list_extend(argv, { "--no-checkout", "--no-recurse-submodules" })
+  elseif Config.options.git.filter ~= false then
     argv[#argv + 1] = "--filter=blob:none"
   end
-  if plugin.submodules ~= false then
+  if not unpopulated and plugin.submodules ~= false then
     argv[#argv + 1] = "--recurse-submodules"
   end
   if type(plugin.branch) == "string" and plugin.branch ~= "" then
@@ -1019,6 +1022,17 @@ function M.fetch_checkout_objects(plugin, commit)
       return false, "Invalid missing object ID in the proposed checkout"
     end
     missing[#missing + 1] = oid
+  end
+  return M.fetch_objects(plugin, missing)
+end
+
+--- Fetch only literal object IDs from the requested source. Never let an
+--- offline comparison implicitly fetch a missing blob from another remote.
+function M.fetch_objects(plugin, missing)
+  for _, oid in ipairs(missing) do
+    if not M.is_full_sha(oid) then
+      return false, "Invalid object ID"
+    end
   end
   for _, range in ipairs(M.arg_ranges(missing)) do
     local args = {
