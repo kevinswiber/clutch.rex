@@ -96,7 +96,9 @@ function M.fields_of(classes, name)
     for field, info in pairs(class.fields) do
       fields[field] = fields[field] or info
     end
-    class = class.parent and classes[class.parent]
+    -- Not `class = class.parent and ...`, which leaves `class` as it is in Rex 1.0.1 (AGENTS.md).
+    local parent = class.parent
+    class = parent and classes[parent]
   end
   return fields
 end
