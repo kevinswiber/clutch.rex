@@ -3334,7 +3334,7 @@ answers `command -v test` with the word `test`, so the shell cannot be asked.
 `Process.which("test")` and `Process.which("mkdir")` find the system's own tools
 in `/bin`, then `/usr/bin`, and nowhere else: a `test` or `mkdir` from `PATH` or a
 home directory is not the system's, and `/bin` first keeps the tool every other
-system already used. `test` cannot be checked with itself, so each candidate is
+system already used. `test` cannot be checked with itself, so each readable candidate is
 run on a question with a known answer (`-d /`); one that is missing, cannot be
 started, or answers wrongly is passed over. `mkdir` is checked for executable
 permission with the `test` that was found, or, with no `test` at all, by whether a
@@ -3344,8 +3344,9 @@ and both ways `Fs` creates directories go through these. Which `mkdir` it is, an
 whether it can be trusted to create a directory for exactly one caller, is still
 decision 29's question, asked of whichever `mkdir` was found.
 
-What is found is kept for the Lua state, so finding `test` costs one process where
-`/bin/test` runs and two on Alpine, and none after that; the checks themselves
+What is found is kept for the Lua state, so finding `test` costs one process on
+Alpine too. Checking the file first avoids a Rex config warning for launching
+a missing program, but skips execute-only files. After discovery, the checks themselves
 still start one `test` per question, as before. Not finding one is not kept, as
 with `Fs.mkdir_command`, so a probe that failed once does not disable the checks
 for the rest of the state. If `test` is unavailable, a lookup for another tool

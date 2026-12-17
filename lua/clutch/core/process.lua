@@ -573,7 +573,7 @@ end
 
 --- Find a system tool (`SYSTEM_TOOLS`) in `/bin`, then `/usr/bin`, and nowhere else:
 --- `extra_paths` are for other tools, and a system tool is never taken from one.
---- `test` cannot be checked with itself, so each candidate is run on a
+--- `test` cannot be checked with itself, so each readable candidate is run on a
 --- question with a known answer (`-d /`): one that is missing, cannot be started, or
 --- answers wrongly is passed over, which a check that it is merely there would miss.
 --- The shell is never asked: its built-in `test` answers `command -v test` with the
@@ -590,10 +590,13 @@ local function which_system_tool(name)
   local candidates = { "/bin/" .. name, "/usr/bin/" .. name }
   if name == "test" then
     for _, path in ipairs(candidates) do
-      local res = M.exec({ path, "-d", "/" }, { timeout = 2 })
-      if res and res.ok then
-        bin_cache[name] = path
-        return path
+      -- Rex reports failed launches as config warnings even when we handle the error.
+      if Platform.kind(path) == "file" then
+        local res = M.exec({ path, "-d", "/" }, { timeout = 2 })
+        if res and res.ok then
+          bin_cache[name] = path
+          return path
+        end
       end
     end
     return nil
