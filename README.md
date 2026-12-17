@@ -224,7 +224,7 @@ You can also group specs in
 | `[1]` | string | `"owner/repo"` (GitHub), a Git URL, an absolute path, or a path starting with `~/` or `./` |
 | `import` | string or function | Load specs from a module or directory such as `"plugins"`. A function that returns specs also needs a `name` |
 | `name` | string | Directory name under the plugin root. Defaults to the repo name. Letters, digits, `.`, `_`, `-`. Two plugins can't have names that differ only in letter case |
-| `url` | string | Git URL, if not given as `[1]`. When a repository moves, [Update honors the checkout's tracking mappings](docs/operations.md#keeping-plugins-up-to-date) |
+| `url` | string | Git URL, if not given as `[1]`. When a repository moves, [Update honors the checkout's tracking mappings](docs/operations.md#keeping-plugins-up-to-date) and checks for conflicting ref paths before checkout |
 | `dir` | string | Use a local directory instead of cloning |
 | `dev` | boolean | Use your local copy under `dev.path` instead of the remote |
 | `virtual` | boolean | A spec with no code, for grouping `settings`, `modes`, and `keys` |

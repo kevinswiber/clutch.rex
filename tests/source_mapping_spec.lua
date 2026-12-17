@@ -70,6 +70,28 @@ T.test("moving an unchanged repository preserves pull requests and branch exclus
   eq(tracking(p), before)
 end)
 
+T.test("moving a repository leaves unrelated packed refs that differ only in case alone", function()
+  local repo, p = install("packed")
+  local first = repo.head()
+  TestGit.run(p.dir, { "config", "core.ignorecase", "true" })
+  -- Packing the first spelling frees the loose path on insensitive volumes.
+  for _, name in ipairs({ "V1", "v1" }) do
+    TestGit.run(p.dir, { "update-ref", "refs/tags/" .. name, first })
+    TestGit.run(p.dir, { "update-ref", "refs/remotes/kept/" .. name, first })
+    TestGit.run(p.dir, { "pack-refs", "--all" })
+  end
+  local function kept()
+    local args = { "for-each-ref", "--format=%(refname)", "refs/tags/V1", "refs/tags/v1", "refs/remotes/kept/" }
+    return (TestGit.run(p.dir, args):gsub("\r\n", "\n"))
+  end
+  local before = kept()
+  eq(before, "refs/remotes/kept/V1\nrefs/remotes/kept/v1\nrefs/tags/V1\nrefs/tags/v1")
+  TestGit.run(repo.work, { "tag", "incoming" })
+  move(repo, p, first)
+  eq(kept(), before)
+  eq(TestGit.run(p.dir, { "rev-parse", "refs/tags/incoming" }), first)
+end)
+
 T.test("a source switch refreshes and prunes mapped refs while checking out an excluded branch", function()
   local repo, p = install("changed")
   pull_requests(p)

@@ -308,6 +308,12 @@ still select an excluded branch in the spec. Use full destinations such as
 `refs/heads/main`. If Clutch can't safely translate the mappings or they
 are too long for the command line, it stops before checkout.
 
+If two tracking refs would need the same path as both a file and a
+directory, such as `origin/pr` and `origin/pr/1`, Update names the conflict
+before it discards edits, checks out files or publishes tags. A ref that
+Git will prune can give way to the other. If both must stay, give the
+pull requests a separate destination in `remote.origin.fetch` and retry.
+
 A branch in use by another worktree stops the switch before Clutch discards edits.
 When a checkout is needed, Clutch waits for it to succeed before changing
 `origin`. If Git refuses the checkout, the old source and pin stay in place.

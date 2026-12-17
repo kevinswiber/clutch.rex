@@ -1056,9 +1056,61 @@ function M.branch_available(dir, branch)
   return false, ("Branch %s is already checked out in another worktree"):format(branch)
 end
 
--- A dry-run fetch detects a moved tag but never tries to create its ref.
--- Git cannot keep both a tag and a directory of tags at the same path.
-local function check_tag_paths(dir, ns)
+-- A refspec has at most one '*'. Return the text it matched, or the
+-- empty string for an exact match. Ref names can contain Lua metacharacters.
+local function ref_capture(pattern, ref)
+  local star = pattern:find("*", 1, true)
+  if not star then
+    return pattern == ref and "" or nil
+  end
+  local last = #ref - (#pattern - star)
+  if
+    last >= star - 1
+    and ref:sub(1, star - 1) == pattern:sub(1, star - 1)
+    and ref:sub(last + 1) == pattern:sub(star + 1)
+  then
+    return ref:sub(star, last)
+  end
+end
+
+local function mapped_ref(from, to, ref)
+  local capture = ref_capture(from, ref)
+  if capture then
+    return (to:gsub("%*", function()
+      return capture
+    end))
+  end
+end
+
+-- A dry-run fetch detects a moved tag and two sources for one destination,
+-- but never tries to create a ref under another ref. Each surviving name
+-- maps to whether the import will write it. A pair of case variants can
+-- already coexist in packed-refs without either needing a loose file.
+local function check_ref_paths(writes, kind, ignore_case)
+  local function conflict(a, b)
+    return false, ("Conflicting %s names %s and %s. Resolve the conflict before updating"):format(kind, a, b)
+  end
+  local paths = {}
+  for name, changed in pairs(writes) do
+    local path = ignore_case and name:lower() or name
+    local other = paths[path]
+    if other and (changed or writes[other]) then
+      return conflict(other, name)
+    end
+    paths[path] = name
+  end
+  for path, name in pairs(paths) do
+    for slash in path:gmatch("()/") do
+      local parent = paths[path:sub(1, slash - 1)]
+      if parent and (writes[parent] or writes[name]) then
+        return conflict(parent, name)
+      end
+    end
+  end
+  return true
+end
+
+local function check_tag_paths(dir, ns, ignore_case)
   local incoming = list_refs(dir, ns .. "tags/")
   if not incoming then
     return false, "Could not list the fetched tags"
@@ -1070,19 +1122,88 @@ local function check_tag_paths(dir, ns)
   if not existing then
     return false, "Could not list the local tags"
   end
-  local tags = {}
-  for _, tag in ipairs(Util.list_extend(existing, incoming)) do
-    tags[tag] = true
+  local writes = {}
+  for _, tag in ipairs(incoming) do
+    writes[tag] = true
   end
-  for tag in pairs(tags) do
-    for slash in tag:gmatch("()/") do
-      local parent = tag:sub(1, slash - 1)
-      if tags[parent] then
-        return false, ("Conflicting tag names %s and %s. Resolve the conflict before updating"):format(parent, tag)
+  -- The non-forcing tag fetch refuses moved tags in its dry run.
+  for _, tag in ipairs(existing) do
+    writes[tag] = false
+  end
+  return check_ref_paths(writes, "tag", ignore_case)
+end
+
+-- Project the local fetch into refs/remotes/ without publishing anything.
+-- A stale mapped ref may make room for a child (or vice versa). Git keeps
+-- symbolic refs and refs outside the mapping, including excluded sources.
+local function check_tracking_paths(dir, source, ignore_case)
+  if #source.tracking == 0 then
+    return true
+  end
+  local mappings, exclusions = {}, {}
+  for _, spec in ipairs(source.tracking) do
+    local _, from, to = spec:match(TRACKING_MAPPING)
+    if from then
+      mappings[#mappings + 1] = { from = from, to = to }
+    else
+      exclusions[#exclusions + 1] = spec:sub(2)
+    end
+  end
+  local function excluded(ref)
+    for _, pattern in ipairs(exclusions) do
+      if ref_capture(pattern, ref) then
+        return true
+      end
+    end
+    return false
+  end
+
+  local function prunable(ref)
+    local mapped = false
+    for _, m in ipairs(mappings) do
+      local from = mapped_ref(m.to, m.from, ref)
+      if from then
+        if excluded(from) then
+          return false
+        end
+        mapped = true
+      end
+    end
+    return mapped
+  end
+
+  local prefix = source.ns .. (#source.extra == 0 and "heads/" or "tracking/")
+  local format = "--format=%(refname)%09%(objectname)%09%(symref)"
+  local refs = M.read_objects(dir, { "for-each-ref", format, prefix, "refs/remotes/" })
+  if not refs or not refs.ok or refs.truncated then
+    return false, "Could not list tracking refs before changing sources"
+  end
+  local incoming, existing, writes = {}, {}, {}
+  for line in refs.stdout:gmatch("[^\r\n]+") do
+    local ref, oid, target = line:match("^([^\t]+)\t(%x+)\t(.*)$")
+    if not ref or not M.is_full_sha(oid) then
+      return false, "Could not read a tracking ref before changing sources"
+    end
+    if ref:sub(1, #prefix) == prefix then
+      if not excluded(ref) then
+        for _, m in ipairs(mappings) do
+          local dest = mapped_ref(m.from, m.to, ref)
+          if dest then
+            incoming[dest] = oid
+          end
+        end
+      end
+    else
+      existing[ref] = oid
+      if target ~= "" or not prunable(ref) then
+        writes[ref] = false
       end
     end
   end
-  return true
+  for dest, oid in pairs(incoming) do
+    writes[dest] = existing[dest] ~= oid
+  end
+  return check_ref_paths(writes, "tracking ref", ignore_case)
 end
 
 --- Check for conflicting refs before checkout. Publish only after success.
@@ -1094,7 +1215,16 @@ end
 ---@return string? err
 function M.adopt_source(plugin, source, dry_run)
   if dry_run then
-    local ok, err = check_tag_paths(plugin.dir, source.ns)
+    local config = M.read_objects(plugin.dir, { "config", "--bool", "--get", "core.ignorecase" })
+    if not config or config.truncated or (not config.ok and config.code ~= 1) then
+      return false, "Could not read core.ignorecase before changing sources"
+    end
+    local ignore_case = Util.trim(config.stdout) == "true"
+    local ok, err = check_tag_paths(plugin.dir, source.ns, ignore_case)
+    if not ok then
+      return false, err
+    end
+    ok, err = check_tracking_paths(plugin.dir, source, ignore_case)
     if not ok then
       return false, err
     end
@@ -2217,23 +2347,6 @@ local function write_mark(mark)
   return true, nil
 end
 
--- A refspec has at most one '*'. Return the text it matched, or the
--- empty string for an exact match. Ref names can contain Lua metacharacters.
-local function ref_capture(pattern, ref)
-  local star = pattern:find("*", 1, true)
-  if not star then
-    return pattern == ref and "" or nil
-  end
-  local last = #ref - (#pattern - star)
-  if
-    last >= star - 1
-    and ref:sub(1, star - 1) == pattern:sub(1, star - 1)
-    and ref:sub(last + 1) == pattern:sub(star + 1)
-  then
-    return ref:sub(star, last)
-  end
-end
-
 -- Only set origin/<branch> as the upstream if every mapping to that
 -- destination names the selected branch. Unrelated mappings don't matter.
 local function tracks_branch(dir, branch, upstream)
@@ -2248,11 +2361,8 @@ local function tracks_branch(dir, branch, upstream)
       return false
     end
     local src, dst = spec:match("^%+?([^:]+):(.+)$")
-    local capture = dst and ref_capture(dst, upstream)
-    if capture then
-      local source = src:gsub("%*", function()
-        return capture
-      end)
+    local source = dst and mapped_ref(dst, src, upstream)
+    if source then
       if source ~= wanted then
         return false
       end

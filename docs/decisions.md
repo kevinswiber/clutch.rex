@@ -913,12 +913,21 @@ On a source change, Update fetches by URL and checks the target and any
 required signature. Check [linked worktrees](https://git-scm.com/docs/git-worktree)
 before risking local edits. A branch can become busy after that check,
 and `read-tree --dry-run` cannot predict every checkout refusal. Test the
-ref imports with `--dry-run`. Also compare tag paths because a dry run
-misses conflicts such as `v1` and `v1/beta`. Wait for checkout to succeed
-and HEAD to match the target before publishing the refs. Import tags
-without pruning or forcing them, then refresh and prune the tracking
-refs and set `origin`. Check both imports even when HEAD stays at the same
-commit so a tracking conflict can stop the switch before tags are added.
+ref imports with `--dry-run`. A dry run never creates the refs, so it can
+miss a tag such as `v1` blocking `v1/beta`, or a branch mapped to `origin/pr`
+blocking a pull request mapped to `origin/pr/1`. Check the resulting paths
+before checkout or forced discard. Respect `core.ignorecase` when comparing
+paths. Keep all local tags, but count only tracking refs that survive
+pruning, including symbolic, unmapped and excluded refs. This allows a
+stale parent to give way to a new child or vice versa. Report a conflict
+only if the import would write one of the refs. Git can already store
+both `V1` and `v1` in `packed-refs` on a case-insensitive volume.
+
+Wait for checkout to succeed and HEAD to match the target before
+publishing the refs. Import tags without pruning or forcing them, then
+refresh and prune the tracking refs and set `origin`. Check both imports
+even when HEAD stays at the same commit so a tracking conflict can stop
+the switch before tags are added.
 
 Use the checkout's `remote.origin.fetch` for that local import. Pruning all
 of `origin/*` against just the fetched heads could delete a live pull
