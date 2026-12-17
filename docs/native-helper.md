@@ -56,8 +56,8 @@ account's rights, like `git` does, and `strict_lockfile` doesn't cover it.
 | A SHA-256 | `shasum`, `sha256sum` or `certutil` | `hash.sha256` |
 | The operation lock | `flock`, `lockf`, perl or `cmd` | `lock` |
 | Whether a run's process is alive | `sh` and `ps`, or Windows PowerShell | `proc.alive` |
-| A background run on Windows | `cmd`, in a visible console on [older Rex builds](windows.md#console-windows) | `run`, with no console |
-| `git` or `rex` started by the server on Windows | started directly, with a console window each on older Rex builds | `exec`, with no console |
+| A background run on Windows | `cmd`, in a visible console on [some Rex builds](windows.md#console-windows) | `run`, with no console |
+| `git` or `rex` started by the server on Windows | started directly, with a console window each on some Rex builds | `exec`, with no console |
 
 A [job launcher](writing-plugins.md#detached-job-launchers) that a plugin registers, such as
 windowless.rex, comes before `run`. With a helper you don't need one.

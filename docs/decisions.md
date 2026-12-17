@@ -2561,7 +2561,7 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   directory after loading the config and reporting in. A failed launch or config load
   leaves cleanup to a later run. Reservation and launch still opened two windows.
   Starting the worker from the pane instead lost a run when the pane closed immediately,
-  so the server keeps launching it independently. Newer Rex builds open neither window (see
+  so the server keeps launching it independently. Snapshots 3365 and 3383 open neither (see
   the entry on console programs below).
 - Windows opens the same floating panes by default. Rex starts the viewer directly in a
   terminal layer with line input. Unix uses this mode too if `stty` fails. Printing the whole
@@ -3194,9 +3194,10 @@ record. A wrapper that dies without launching or reporting leaves an unconfirmed
 run. Retrying could start a second operation. Automatic installation keeps the
 built-in path because it precedes plugin startup.
 
-Since snapshot 3365 or a little earlier, Rex starts detached commands without a window
-(decision 28), so hiding one no longer needs a launcher there. The API stays for older
-builds and for launchers that do something else.
+Snapshot 3317 still opens a window for a detached command, and snapshots 3365 and 3383 don't
+(decision 28), so hiding one needs no launcher on those two. Other builds in between and
+since weren't checked. The API stays for builds that open windows and for launchers that do
+something else.
 
 **Revisit if** that fix is in stable and no plugin registers a launcher for another reason.
 

@@ -178,10 +178,11 @@ Run** reopens the log.
 
 ## Console windows
 
-Recent Rex builds start console programs without a window, so none of the windows below
-open. Snapshot 3365 has the fix, with or without a native helper. Snapshot 3317 and
-preview.3 don't. The rest of this section is for builds without it. `rex server status`
-shows the version of the server your terminal uses. Rex for Windows can run another.
+Snapshots 3365 and 3383 of Rex start console programs without a window, so none of the
+windows below open there, with or without a native helper. Preview.3 and the snapshots we
+checked up to 3317 still open them. We haven't checked newer previews or any stable release.
+The rest of this section is for builds that open windows. `rex server status` shows the
+version of the server your terminal uses. Rex for Windows can run another.
 
 **Plugins: Install**, **Plugins: Sync**, and other background operations can open
 two console windows. The first may flash briefly while Clutch reserves a run
