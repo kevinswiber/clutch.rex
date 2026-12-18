@@ -78,7 +78,8 @@ T.test("records builds; a failed build at a new commit holds the plugin back unt
   local text = Script.format("status", clutch.status())
   T.assert_true(text:find("not loaded, needs build: the last build failed", 1, true), text)
   text = Script.format("build", clutch.build({ plugins = "nope" }))
-  T.assert_true(text:find("nothing to do", 1, true), text)
+  T.assert_true(text:find("nope: Unknown plugin", 1, true), text)
+  T.assert_true(Script.format("build", { built = {} }):find("nothing to do", 1, true))
 
   -- Fixed upstream: sync updates and builds, and the plugin loads again.
   local good = repo.commit("broken", nil)

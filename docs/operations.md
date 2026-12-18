@@ -222,6 +222,16 @@ rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=report report=she
 | `reload=false` | Don't reload the Rex config after a change |
 | `config=PATH` | Read specs from this Rex config file. Defaults to `REX_CONFIG` or `init.lua` in [Rex's config directory](#where-files-live) |
 
+**Selecting plugins.** Install, Update, Sync, Restore, Check, Verify and
+Build match names without regard to letter case. Repeating a name selects
+it once. An unknown name stops the whole request, including Sync's cleanup
+step. Check for `invalid_selection` in the result and correct the list
+before retrying. Omit the filter to select all plugins. A valid Sync can
+still clean unused directories across the root. Use Update for a single
+checkout when you want to avoid cleanup. Install and Build reject a list
+that includes `clutch.rex` itself. The `clutch_verify` action accepts one
+plugin name. Use `bin/clutch.lua` with `cmd=verify` for a list.
+
 **Names that look like numbers, booleans or `null`.** The picker and
 the named Clutch actions preserve the spelling when they start a job.
 When calling `bin/clutch.lua` directly, pass all arguments as JSON with
