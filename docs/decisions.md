@@ -859,6 +859,49 @@ fetch for every selector. A custom [fetch mapping](https://git-scm.com/docs/git-
 can put the tip of a different branch at `origin/release`. Only the fetched
 `refs/heads/release` can supply the commit for `branch = "release"`.
 
+Revisited 2026-12-17 for ordinary tag imports. An unchanged source could
+publish a Unicode tag onto an equivalent local path before checking it.
+Ordinary Update now stages its configured fetch mappings as well as its
+selector refs. It checks the projected paths on the checkout's ref volume,
+then imports from that snapshot locally. Automatic tag imports do not prune
+local-only tags. Explicit mappings keep their force flags, exclusions and
+pruning behavior. Empty fetch refmaps prevent Git from opportunistically
+publishing tracking refs during the private fetch. This adds local Git
+commands to ordinary updates and retains the existing second fetch when
+exclusions would hide selector refs. It avoids an unguarded second remote
+fetch between the spelling check and tag publication.
+
+Git can resolve `release` to a tag and `release/next` to a branch. During
+an ordinary Update with an unchanged URL, give each distinct exact shorthand
+source a numbered ref so those paths cannot collide. The first fetch keeps
+fully qualified sources under their original names so an exact mapping and
+a wildcard mapping can still agree on the same source and destination.
+The separate fetch for excluded exact sources numbers every such source.
+
+When replaying those mappings, resolve `tags/release` as `refs/tags/release`
+if it exists, even when there is also a tag named `tags/release`. Apply the
+same rule to `heads/`. Git may resolve a shorthand outside those namespaces.
+When its destination overlaps another mapping, give Git both mappings under
+a separate private prefix in the same fetch. That lets Git reject distinct
+sources even at the same commit. This can temporarily duplicate a matching
+wildcard's refs. Never replay those extra refs. Only reuse a staged ref for
+matching sources and objects. A tag that moves between the two fetches for
+an exclusion can also report a conflict. Retry after the tag settles.
+
+The replay keeps Git's prior distinction for `pruneTags` configuration.
+The former explicit tracking fetch ignored it, while the configured-fetch
+fallback honored it. Exclusions stay as patterns rather than expanding the
+command line with every matching ref. Excluded custom wildcard sources stay
+filtered during network fetches. An excluded exact custom source is fetched
+individually for the local replay, since Git needs it present before applying
+its negative refspec. This can transfer that one source's objects. Heads and
+tags already have the complete selector snapshot. An excluded tag remains
+available for selecting a revision. Its automatic import cannot conflict
+with a branch explicitly mapped to that local tag. Git prunes an excluded
+exact destination but preserves exclusions under wildcard mappings, so the
+preflight models both behaviors. Unqualified wildcard destinations are refused
+because Git otherwise ignores their expanded names as invalid local refs.
+
 Choose the branch name before fetching. Without `origin/HEAD` or a local
 branch, fetching a new `origin/main` can change the fallback from `master`
 to `main`. Read symbolic refs by full name because importing a tag named
