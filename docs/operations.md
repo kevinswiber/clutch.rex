@@ -472,7 +472,7 @@ sync the shell loaders again to resume automatic hook loading.
    run the plugin. New installs and installed plugins awaiting approval
    come first. For an existing plugin such as `native.rex`, choose
    **Review installed · native.rex**.
-2. Check the host, source, full commits, submodules, build kind, build
+2. Check the host, source, full commits, submodules, build type, build
    hash and selected file changes. Check the command in your Rex config.
    **Review alone grants no permission.**
 3. Press `a` to **Approve**. Wait for the confirmation, check the exact
@@ -491,13 +491,23 @@ review and keeps earlier approvals. You can review it again later. Pressing
 `q` before deciding leaves the review pending. Closing a pane while a job
 runs leaves it running. **Plugins: Last Background Run** is read-only.
 
+For an approved, unpinned plugin, choose **Check for changes** to see
+what Update would select. If the installed revision, source and approval
+match, Clutch shows **Up to date · Already approved** and keeps any pending
+review intact. **Build succeeded** means the build ran successfully for
+that exact revision and approval. For **Build required**, run **Plugins: Build**.
+**Command with arguments** describes a program and its argument list.
+
+To inspect the installed revision again, choose **Review Installed Revision**
+under **Revision Approval…**.
+
 For another target or to **Revoke All Revision Approvals…**, open
 **Plugins: Manage… → Manage a Plugin…**, select the plugin, then choose
 **Revision Approval…**. If the review pane is unavailable or read-only, read that
 review's log and paste its token into **Approve with Review Token…** or
-**Skip with Review Token…** there on the same host. A later review for
-that plugin replaces the token. If your connection changes or the result
-is unclear, check **Plugins: Status** before trying again. Switching panes
+**Skip with Review Token…** there on the same host. A later review that
+issues a token replaces the previous one. If your connection changes or
+the result is unclear, check **Plugins: Status** before trying again. Switching panes
 while a job runs leaves its result intact. If Clutch cannot confirm the
 current state, it shows what finished and offers no further actions.
 
@@ -505,7 +515,7 @@ current state, it shows what finished and offers no further actions.
 | --- | --- | --- |
 | Review Install | A missing plugin's install target, including the pin when `security.lockfile_install` applies | Run Install |
 | Review Installed Revision | The installed commit and current build spec, including after enabling approval or editing the command | Build if prompted. Clutch reloads after changes |
-| Review Update | The configured branch, release, tag or commit of an installed, unpinned plugin | Run Update |
+| Check for changes | The configured branch, release, tag or commit of an installed, unpinned plugin | Run Update if a change is available |
 | Review Restore | The lockfile commit, including for a missing plugin | Run Restore from Lockfile |
 
 **Approving a proposed revision leaves the checkout alone.** A later
@@ -515,7 +525,8 @@ the operation.
 
 For example, from the repository root on the chosen host, replace
 `panes.rex` with your plugin's name. Read the first command's output before
-running either of the next two commands. Replace `TOKEN` with the full
+running either of the next two commands. Stop if the report says
+**Up to date**. Otherwise replace `TOKEN` with the full
 token from that report.
 
 ```fish
@@ -529,7 +540,8 @@ to dismiss the report or `action=revoke` to clear all approvals and pending
 reviews for this plugin. For names like `null` or `1e3`, pass
 [all arguments as JSON](#from-a-terminal). The Lua API is
 `clutch.revision({ plugin = "panes.rex", action = "review", target = "update" })`.
-Use its `token` with the same plugin and `action = "approve"` or `"skip"`.
+If `preview.up_to_date` is true, there is no decision or token. Otherwise
+use the returned `token` with the same plugin and `action = "approve"` or `"skip"`.
 
 A review uses the [Preview Update limits](#previewing-one-update). It saves
 file excerpts and the token in the run summary and background log. Keep
@@ -539,16 +551,18 @@ boundaries and step order. Review the command in your config as well.
 A report can omit large files, binary data, submodule contents and other
 inputs. Read the full revision separately if the excerpts leave doubts.
 
-For a first review, a changed source, the current commit or an unapproved
-baseline, the comparison starts at an empty tree. A missing plugin requires
-a temporary clone without checkout. With a partial clone, review can
+For a first review, a changed source, an explicit review of the installed
+revision or an unapproved baseline, the comparison starts at an empty tree.
+Changing the build command can require approval even at the same commit.
+A missing plugin requires a temporary clone without checkout.
+With a partial clone, review can
 request missing selected blobs from the chosen source. An unavailable
 selected blob stops the review. A review never checks out the candidate,
 executes its Lua metadata or runs its build.
 
 #### When something changes
 
-- A new review for this plugin replaces the preceding token. Approval
+- A new decision for this plugin requires its own review token. Approval
   resolves the target again. If the installed commit, source, proposed
   commit or command changed, review again. A different target after
   approval also requires its own grant. To choose an earlier reviewed

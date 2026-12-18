@@ -110,6 +110,43 @@ local function viewer(input)
   end, st
 end
 
+T.test("an unchanged check is read-only on both interactive and manual clients", function()
+  local result = Util.deepcopy(data)
+  result.target = "update"
+  local p = result.preview
+  p.up_to_date, p.from_empty, p.changes = true, nil, {}
+  p.build, p.build_status = "argv", "succeeded"
+  local bytes = assert(Util.json_encode(result))
+  for _, eligible in ipairs({ true, false }) do
+    local o, e, calls, output, st = viewer({ "a", "approve", "B", "s", "q" })
+    e.owns = function()
+      return eligible
+    end
+    if eligible then
+      o.keys = true
+      local keys = { "a", "y", "B", "q" }
+      e.key = function()
+        return table.remove(keys, 1)
+      end
+    end
+    o.review = result.target
+    st.review.body, st.review.token = bytes, Approval.pane_token(o.job, nonce, bytes)
+    eq(Review.main(o, e), 0, output())
+    eq(#calls, 0)
+    check(output():find("Up to date · Already approved · Build succeeded", 1, true), output())
+    for _, absent in ipairs({ "[a] Approve", "Skip this review", "token", "argv", "proposed" }) do
+      check(not output():find(absent, 1, true), output())
+    end
+  end
+  p.up_to_date, p.build_status = nil, nil
+  local text = table.concat(Pane.layout(Script.review_lines(p), 96), "\n")
+  check(text:find("Command with arguments", 1, true), text)
+  check(not text:find(Pane.YELLOW, 1, true), text)
+  p.up_to_date, p.build_status = true, "required"
+  text = table.concat(Pane.layout(Script.review_lines(p), 96), "\n")
+  check(text:find(Pane.YELLOW .. "build", 1, true), text)
+end)
+
 T.test("Enter, Back, Close, EOF and type-ahead leave the review pending", function()
   for _, lines in ipairs({ { "", "approve", "q" }, { "a", "n", "q" }, { "a", "", "q" }, { "a" }, {} }) do
     local o, e, calls = viewer(lines)

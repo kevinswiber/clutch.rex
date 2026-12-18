@@ -290,7 +290,7 @@ local function changes(dir, preview, review)
 end
 
 function M.review(plugin, current, target, from_empty)
-  return changes(plugin.dir, {
+  local preview = {
     name = plugin.name,
     host = M.host(),
     source = source(plugin.url),
@@ -299,7 +299,12 @@ function M.review(plugin, current, target, from_empty)
     target = target,
     from_empty = from_empty or nil,
     changes = {},
-  }, plugin)
+  }
+  if current == target and not from_empty then
+    preview.up_to_date = true
+    return preview
+  end
+  return changes(plugin.dir, preview, plugin)
 end
 
 function M.compare(plugin, ns)

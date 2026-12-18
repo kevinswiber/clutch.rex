@@ -3751,6 +3751,12 @@ token and write any grant in the same guarded rename. Keep the record
 separate from pins, jobs, builds and shell trust. A missing, corrupt or
 unreadable record grants nothing.
 
+Check for changes resolves the proposed update before asking for a
+decision. If the complete checkout already has that commit and origin
+and the exact grant still matches, report the result without replacing
+a pending review. Report build success only for that grant and commit.
+An explicit review of the installed revision still starts at an empty tree.
+
 Keep ordinary run viewers read-only. A dedicated review pane follows
 one job through a successful launcher exit. Bind its token to the exact
 serialized review and job ID. Preserve spaces in wrapped source excerpts.

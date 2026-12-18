@@ -45,14 +45,25 @@ function M.decode(st, request)
   then
     return nil
   end
-  data.token = token
+  if p.up_to_date then
+    if data.target ~= "update" or p.current ~= p.target or p.from_empty then
+      return nil
+    end
+  else
+    data.token = token
+  end
   return data
 end
 
 local function decide(view, data, keys, manual_job)
   local p = data.preview
   local title = targets[data.target] .. " · " .. p.name .. " · " .. p.host
-  local items = require("clutch.script").review_lines(p)
+  local Script = require("clutch.script")
+  local items = Script.review_lines(p)
+  if p.up_to_date then
+    view({ title = "Check for changes · " .. p.name .. " · " .. p.host, items = items })
+    return nil
+  end
   if p.build ~= "none" then
     table.insert(
       items,
@@ -87,7 +98,7 @@ local function decide(view, data, keys, manual_job)
         { text = p.name .. " on " .. p.host .. " · " .. targets[data.target], style = "bold" },
         { text = p.source, literal = true },
         p.target,
-        "Build: " .. p.build,
+        "Build type: " .. Script.build_label(p.build),
         "Build hash: " .. p.build_id,
         "Submodules: " .. (p.submodules and "enabled" or "disabled"),
         "",

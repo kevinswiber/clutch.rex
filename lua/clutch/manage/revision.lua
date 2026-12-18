@@ -113,8 +113,10 @@ local function candidate(plugin, kind, compare, stage, check_job)
       return nil, "Could not identify the proposed commit"
     end
     if compare then
+      -- An explicit review of the installed revision still shows the full tree.
+      -- Only an update check can finish without asking for a decision.
       local full = not current
-        or current == commit
+        or (current == commit and (kind ~= "update" or Git.incomplete_reason(plugin) ~= nil))
         or not Git.origin_matches(plugin)
         or not Approval.check(plugin, current)
       return Preview.review(repo, current, commit, full)
@@ -140,11 +142,11 @@ local function candidate(plugin, kind, compare, stage, check_job)
     return with_update(plugin, check_job, inspect)
   end
   if not Git.origin_matches(plugin) then
-    return nil, "The installed origin differs from the configured source. Review Update first"
+    return nil, "The installed origin differs from the configured source. Choose Check for changes first"
   end
   if kind == "current" then
     if Git.incomplete_reason(plugin) then
-      return nil, "Review Update or Restore to repair this unfinished checkout"
+      return nil, "Choose Check for changes or Review Restore to repair this unfinished checkout"
     end
     return inspect(plugin, current)
   end
@@ -189,8 +191,8 @@ function M.run(opts, stage, check_job, run_build)
       return fail(reason)
     end
     local token, err, display = Approval.review(plugin, opts.target, preview, opts.job)
-    if not token then
-      return fail(err)
+    if err or (not token and not preview.up_to_date) then
+      return fail(err or "Could not record the review")
     end
     summary.preview, summary.token = preview, token
     summary.display = display

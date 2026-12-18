@@ -437,12 +437,33 @@ end
 
 local STATUSES = { A = "added", D = "deleted", M = "modified", T = "type" }
 
+-- Keep the machine-readable build kinds and the approval digest unchanged.
+function M.build_label(kind)
+  return (kind:gsub("argv", "Command with arguments"))
+end
+
 local function show_preview(lines, p)
   add(lines, "preview", p.name .. " on " .. p.host)
+  if p.up_to_date then
+    local status = "Up to date · Already approved"
+    if p.build_status == "succeeded" then
+      status = status .. " · Build succeeded"
+    end
+    add(lines, "status", status)
+    if p.build_status == "required" then
+      add(lines, "build", "Build required. Run Plugins: Build.")
+    elseif p.build_status == "unknown" then
+      add(lines, "build", "Build status unavailable. Check Plugins: Status.")
+    end
+    add(lines, "source", p.source)
+    add(lines, "current", p.current)
+    add(lines, "scope", "Committed revision only. Local edits excluded.")
+    return
+  end
   add(lines, "source", p.source)
   add(lines, "current", p.current or "not installed")
   add(lines, "proposed", p.target)
-  add(lines, "build", p.build)
+  add(lines, "build type", M.build_label(p.build))
   if p.build_id then
     add(lines, "build hash", p.build_id)
     add(lines, "submodules", p.submodules and "enabled" or "disabled")
@@ -496,15 +517,21 @@ function formatters.revision(lines, res)
   end
   if res.preview then
     show_preview(lines, res.preview)
-    add(lines, "review", res.target .. " on " .. res.host .. ". No permission granted.")
-    add(lines, "token", res.token)
-    add(lines, "next", "Use Approve or Skip with this token on the same host. Approval does not run the operation.")
+    if res.token then
+      add(lines, "review", res.target .. " on " .. res.host .. ". No permission granted.")
+      add(lines, "token", res.token)
+      add(lines, "next", "Use Approve or Skip with this token on the same host. Approval does not run the operation.")
+    end
   elseif res.saved then
     local actions = { approve = "approved", skip = "skipped", revoke = "revoked" }
     add(lines, actions[res.action], res.name .. " on " .. res.host .. (res.commit and (" " .. res.commit) or ""))
     if res.action == "approve" then
       if res.target == "current" then
-        add(lines, "build", res.needs_build and ("Run Plugins: Build for " .. res.name) or "No build needed")
+        if res.needs_build then
+          add(lines, "build", "Run Plugins: Build for " .. res.name)
+        else
+          add(lines, "status", "No build needed")
+        end
       else
         local operation = ({ install = "Install", update = "Update", restore = "Restore" })[res.target]
         add(lines, "next", "Run " .. operation .. " separately. It resolves the target again and requires approval.")

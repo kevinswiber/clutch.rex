@@ -507,6 +507,12 @@ T.test("revision reviews and explicit decisions go only to the chosen host", fun
     manual("revoke", "confirm")
     eq(f.jobs[4].args.action, "revoke")
     check(f.jobs[4].remote)
+    manual(function(menu)
+      eq(menu.items[2].title, "Check for changes")
+      return menu.items[2].id
+    end)
+    eq(f.jobs[5].args.target, "update")
+    check(f.jobs[5].remote)
   end)
 end)
 
@@ -542,7 +548,7 @@ T.test("review queue prioritizes pending decisions and only offers a bound Build
         eq(menu.items[1].title, "Review installed · held")
         eq(menu.items[2].title, "Review install · new")
         eq(menu.items[3].title, "Build approved revision · built")
-        eq(menu.items[4].title, "Review update · active")
+        eq(menu.items[4].title, "Check for changes · active")
         return menu.items[3].id
       end,
     })

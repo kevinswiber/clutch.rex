@@ -257,7 +257,7 @@ function M.show_revisions(ctx, status)
       elseif p.needs_build and p.revision_grant and p.has_build then
         action, label, rank = "build", "Build approved revision", 2
       elseif not p.pin then
-        target, label = "update", "Review update"
+        target, label = "update", "Check for changes"
       end
       local id = action .. ":" .. p.name
       by_id[id] = {
@@ -304,20 +304,20 @@ end
 -- from the latest run, which might be a different review.
 local function revision_picker(p, ctx)
   local items = {}
-  local function review(id, label)
+  local function review(id, title)
     items[#items + 1] =
-      { id = id, title = "Review " .. label, subtitle = "Saves selected file excerpts in the run log", icon = "branch" }
+      { id = id, title = title, subtitle = "Saves selected file excerpts in the run log", icon = "branch" }
   end
   if p.installed then
-    review("current", "Installed Revision")
+    review("current", "Review Installed Revision")
     if not p.pin then
-      review("update", "Update")
+      review("update", "Check for changes")
     end
   else
-    review("install", "Install")
+    review("install", "Review Install")
   end
   if p.locked_commit then
-    review("restore", "Restore")
+    review("restore", "Review Restore")
   end
   items[#items + 1] = { id = "approve", title = "Approve with Review Token…", icon = "tag" }
   items[#items + 1] = { id = "skip", title = "Skip with Review Token…", icon = "clock" }
@@ -588,7 +588,7 @@ function M.show_started(title, res, ctx, args)
     lines[#lines + 1] = {
       title = "Started in the background",
       subtitle = res.review_site
-          and "Use this run's log and Revision Approval… in Plugins: Manage for a manual decision."
+          and "Check this run's log. If it has a token, use Revision Approval… in Plugins: Manage for a manual decision."
         or "Rex reloads its config when plugins change. Results: Plugins: Last Background Run",
       icon = "clock",
     }

@@ -253,6 +253,7 @@ function M.pane_token(job, nonce, body)
   return Sha.hex(fields("pane-v1", job, nonce, body))
 end
 
+--- An up-to-date report returns neither a decision token nor an error.
 function M.review(plugin, target, preview, job)
   local record, reason, missing = read(plugin)
   if missing then
@@ -266,6 +267,22 @@ function M.review(plugin, target, preview, job)
   end
   preview.build_id = build
   preview.submodules = plugin.submodules ~= false
+  if preview.up_to_date then
+    -- HEAD was read before the fetch. Check it and the grant again now.
+    if not record.grants[id] or Git.current_commit(plugin.dir) ~= preview.target then
+      return nil, "The checkout or approval changed. Check for changes again"
+    end
+    if plugin.build then
+      local records = require("clutch.manage.builds").read_disk()
+      if not records then
+        preview.build_status = "unknown"
+      elseif M.needs_build(records[plugin.name], id, preview.target) then
+        preview.build_status = "required"
+      else
+        preview.build_status = "succeeded"
+      end
+    end
+  end
   local bound = expected(id, target, preview.current)
   local token = Sha.hex(fields(bound, Git.check_ns(), tostring(os.clock())))
   local display
@@ -277,6 +294,11 @@ function M.review(plugin, target, preview, job)
     end
     display = { body = body, nonce = token, token = bound_token }
     token = bound_token
+  end
+  if preview.up_to_date then
+    -- The pane still verifies its job and exact bytes. No usable decision
+    -- token is issued, and an earlier pending review stays intact.
+    return nil, nil, display
   end
   record.review = { target = target, token = token, expected = bound }
   local saved, err = write(plugin, record)

@@ -80,6 +80,9 @@ else
       eq(TestGit.run(dir, { "rev-parse", "HEAD" }), one.head())
       eq(Util.trim(assert(Fs.read_file(Util.join(dir, "ok.txt")))), "private-argument")
       check(not Fs.present(Util.join(opts.root, "1e3")))
+      local same = run(0, "clutch_revision", "null", "action=review", "target=update")
+      check(same:find("Up to date · Already approved · Build succeeded", 1, true), same)
+      check(not same:find("token", 1, true) and not same:find("private-argument", 1, true), same)
 
       -- Two installed checkouts awaiting review. Use the real rex.invoke
       -- connection, detached workers and reloads. Supply only the terminal

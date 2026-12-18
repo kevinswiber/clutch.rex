@@ -343,8 +343,10 @@ uses the lockfile currently on disk, so restore a previous copy first to roll ba
 
 To review each update first, set `security = { require_revision_approval = true }`
 in your setup options. This also holds existing installs until you review them.
-Open **Plugins: Review Plugin Revisions…** and choose a plugin. Read the
-changes, then **Approve** and confirm, **Skip this review**, or **Close**.
+Open **Plugins: Review Plugin Revisions…** and choose a plugin. For an
+approved, unpinned plugin, **Check for changes** shows whether there's
+anything to review. If prompted, read the changes, then **Approve** and
+confirm, **Skip this review**, or **Close**.
 You can build an approved checkout or review the next plugin in the same
 pane. For a proposed revision, run Install, Update or Restore separately.
 See [migration and rollback](docs/operations.md#approving-plugin-revisions)
