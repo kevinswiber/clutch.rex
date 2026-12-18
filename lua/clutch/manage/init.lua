@@ -656,6 +656,12 @@ end
 local function with_update_target(plugin, refs, apply, fetched, err)
   local function resolve()
     if not fetched then
+      -- A conflict in the private mirror names the configured destination
+      -- after this fetch's temporary prefix.
+      if refs.ordinary and refs.ordinary.verify_prefix and type(err) == "string" then
+        local prefix = refs.ordinary.verify_prefix:gsub("([^%w])", "%%%1")
+        err = err:gsub(prefix, "")
+      end
       return nil, err or "Fetch failed"
     end
     if refs.separate then
