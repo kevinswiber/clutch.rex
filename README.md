@@ -180,9 +180,14 @@ and reload.
 
 ### From a terminal
 
-Actions such as `clutch_install` start a background run. Use `rex do clutch_job --json`
-to check the latest run. To wait for the result in a terminal or script, run
-`bin/clutch.lua` directly. This example uses the default macOS and Linux paths.
+Actions such as `clutch_install` start a background run. Save the returned
+ID. `rex do clutch_job --json` shows the latest run and its log, which can
+belong to a later command. The [agent guide](docs/agent-workflow.md) shows
+how to follow one run, select a literal plugin name and verify an update
+with a person reviewing it.
+
+To wait for the result in a terminal or script, run `bin/clutch.lua`
+directly. This example uses the default macOS and Linux paths.
 
 ```sh
 rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=install
