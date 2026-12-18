@@ -350,7 +350,7 @@ function M.main(o, env, refocus)
       -- Other keys are read and dropped, so none is left over for the prompt at the end.
       local k = key()
       while k ~= nil do
-        if k == "q" or k == "Q" or k == "\3" then
+        if k == "q" or k == "Q" or k == "\3" or (o.follow and k == "esc") then
           erase()
           write(Pane.SHOW_CURSOR)
           Pane.navigate_back(o)

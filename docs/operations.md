@@ -475,10 +475,11 @@ sync the shell loaders again to resume automatic hook loading.
 2. Check the host, source, full commits, submodules, build kind, build
    hash and selected file changes. Check the command in your Rex config.
    **Review alone grants no permission.**
-3. Press `a` to **Approve**. Check the confirmation for this exact revision
-   and press `y`. On Windows or with line input, press Enter after each
-   command and type `approve` to confirm. Use `n` to go back. **Approval
-   can reload Rex and activate installed code immediately.**
+3. Press `a` to **Approve**. Wait for the confirmation, check the exact
+   revision and press `y`. On Windows or with line input, press Enter after
+   each command and type `approve` to confirm. Enter each choice separately.
+   The pane ignores text the terminal marks as a paste. Use `n` to go back.
+   **Approval can reload Rex and activate installed code immediately.**
 4. If the pane says **Build required**, press `B` to build this plugin.
    A previous build from before you enabled approval needs to run once
    under the new grant. Otherwise look for **Active**, **Ready on demand**

@@ -395,6 +395,27 @@ end
 ---@field style? "bold"|"dim"|"red"|"green"|"yellow" for the whole line
 ---@field label? "bold"|"dim"|"red"|"green"|"yellow"|"plain" for the label of a summary line (default: by what it says)
 ---@field indent? integer how far wrapped lines are indented (default: `M.indent_of`)
+---@field literal? boolean preserve every space within the text column
+
+-- Source text is data. Word wrapping would drop spaces on either
+-- side of a break, including spaces inside a quoted string. Keep
+-- continuations out of the column reserved for the review's labels.
+local function literal_rows(text, width, indent)
+  local rows, start, pos, used = {}, 1, 1, 0
+  width = math.max(8, width)
+  local prefix = ""
+  local gutter = string.rep(" ", math.min(indent, math.floor(width / 2)))
+  while pos <= #text do
+    local bytes, columns = char_at(text, pos)
+    if used + columns > width then
+      rows[#rows + 1] = prefix .. text:sub(start, pos - 1)
+      prefix, start, used = gutter, pos, #gutter
+    end
+    pos, used = pos + bytes, used + columns
+  end
+  rows[#rows + 1] = prefix .. text:sub(start)
+  return rows
+end
 
 --- The screen rows that show `items`, cleaned, wrapped to `width` columns, and colored.
 ---@param items (string|ClutchPaneItem)[]
@@ -405,7 +426,8 @@ function M.layout(items, width)
   for _, item in ipairs(items) do
     local it = type(item) == "table" and item or { text = item }
     local text = M.clean(tostring(it.text))
-    for i, piece in ipairs(M.wrap(text, width, it.indent or M.indent_of(text))) do
+    local wrap = it.literal and literal_rows or M.wrap
+    for i, piece in ipairs(wrap(text, width, it.indent or M.indent_of(text))) do
       if it.style and STYLES[it.style] then
         piece = piece == "" and piece or (STYLES[it.style] .. piece .. RESET)
       elseif i == 1 and it.label ~= "plain" then
@@ -543,6 +565,103 @@ local SEQUENCES = {
 --- The keys `M.read_key` names that come from an escape sequence: arrows, paging keys, and the
 --- wheel where the terminal sends it as arrows. They scroll; they never close a view.
 local SCROLL_KEYS = { up = true, down = true, home = true, ["end"] = true, pgup = true, pgdn = true, other = true }
+
+-- One reader for the entire decision pane, including waits for workers.
+-- A nonblocking poll can end anywhere in a cursor key or paste marker.
+-- Never turn the trailing B of a Down arrow into an independent Build.
+function M.review_input(env, keys)
+  local e = M.env(env)
+  local input = setmetatable({}, { __index = env })
+  local clock = env.clock or os.clock
+  local sequence, escaped_at, form, paste
+  local tail, after_c2 = 0, false
+  local function feed(c)
+    -- A continuation byte in ordinary UTF-8 can look like CSI or SS3.
+    -- Keep counting across polls, including inside a bracketed paste.
+    local byte = c:byte()
+    local continuation = tail > 0 and byte >= 128 and byte < 192
+    -- Only C2 9B and C2 8F encode the actual C1 controls in UTF-8.
+    local encoded = continuation and after_c2
+    after_c2 = byte == 194
+    if continuation then
+      tail = tail - 1
+    elseif byte >= 194 and byte <= 244 then
+      tail = char_at(c, 1) - 1
+    else
+      tail = 0
+    end
+    if c == ESC then
+      sequence, escaped_at = ESC, clock()
+    elseif (not continuation or encoded) and (c == "\155" or c == "\143") then
+      sequence = c == "\155" and "[" or "O"
+      form = encoded and "utf8" or "byte"
+    elseif sequence == ESC then
+      if c == "[" or c == "O" then
+        sequence, form = c, "escape"
+      else
+        sequence = nil
+        if not paste then
+          return "esc"
+        end
+      end
+    elseif sequence then
+      -- CSI and SS3 end at a final byte. Bound storage, never the
+      -- number of bytes consumed. Linux console F-keys start ESC [[.
+      if byte >= 64 and byte <= 126 and not (sequence == "[" and c == "[") then
+        local code = sequence .. c
+        sequence = nil
+        if paste then
+          -- Only the same form of CSI can terminate this paste.
+          if code == "[201~" and form == paste then
+            paste = nil
+          end
+        elseif code == "[200~" then
+          paste = form
+        else
+          return SEQUENCES[code:sub(2)] or "other"
+        end
+      elseif #sequence < 10 then
+        sequence = sequence .. c
+      end
+    elseif not paste and byte < 128 then
+      return c
+    end
+    return "other"
+  end
+
+  if keys then
+    input.key = function()
+      local c = e.key()
+      if c then
+        return feed(c)
+      end
+      -- A bare Escape can only close the pane. Once the introducer
+      -- arrives, keep waiting for the last byte without a deadline.
+      if sequence == ESC and not paste and clock() - escaped_at >= 0.2 then
+        sequence = nil
+        return "esc"
+      end
+      return nil
+    end
+  else
+    input.wait = function()
+      local line = e.wait()
+      if line and (paste or line:find("[\27\155\143]")) then
+        for i = 1, #line do
+          feed(line:sub(i, i))
+        end
+        -- A paste can span lines. A key or paste delimiter cannot.
+        sequence, tail, after_c2 = nil, 0, false
+        return "other" -- ignore the whole line, including either delimiter
+      end
+      return line
+    end
+  end
+  e.write(ESC .. "[?2004h")
+  return input, function()
+    e.write(ESC .. "[?2004l")
+  end
+end
 
 --- The next key: a character, or the name of a key that sends an escape sequence ("up",
 --- "pgdn", ..., "other" for one this doesn't know, "esc" for Escape itself). Nil when nothing
@@ -989,18 +1108,15 @@ function M.view(v, o, env, refocus)
   while true do
     local k = M.read_key(e.key, e.sleep)
     local moved = false
+    local count, choice = 0, nil
     while k ~= nil do
+      count = count + 1
       if k == "q" or k == "Q" or k == "esc" or k == "\3" then
         write(leave_screen() .. M.SHOW_CURSOR)
         return true
       end
-      if offered and not moved and v.choices and v.choices[k] then
-        if resized() then
-          moved = true
-        else
-          write(leave_screen() .. M.SHOW_CURSOR)
-          return true, v.choices[k]
-        end
+      if offered and v.choices and v.choices[k] then
+        choice = v.choices[k]
       elseif scrolls then
         local to = scrolled(k, top, page, last)
         if to then
@@ -1013,6 +1129,15 @@ function M.view(v, o, env, refocus)
         return true
       end
       k = M.read_key(e.key, e.sleep)
+    end
+    -- A choice must be an isolated key. Never take one letter of a
+    -- burst of text, even when a terminal omits the paste delimiters.
+    if count == 1 and choice then
+      if not resized() then
+        write(leave_screen() .. M.SHOW_CURSOR)
+        return true, choice
+      end
+      moved = true
     end
     if e.now() - size_at >= M.SIZE_SECONDS then
       size_at = e.now()

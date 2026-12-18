@@ -14,6 +14,7 @@ local Fs = require("clutch.core.fs")
 local Job = require("clutch.manage.job")
 local Pane = require("clutch.pane")
 local Review = require("clutch.review")
+local Script = require("clutch.script")
 local Util = require("clutch.core.util")
 local Watch = require("clutch.watch")
 local T = require("helpers.build").new("review_pane")
@@ -93,7 +94,7 @@ local function viewer(input)
           state = "finished",
           ok = true,
           reloaded = true,
-          action = calls[1].action,
+          action = calls[#calls].action,
         }
     end,
     invoke = function(action, args)
@@ -136,9 +137,9 @@ T.test("only fresh keys on separate screens submit the worker's exact decision",
       sleep(dt)
       stage = stage + 1
       if stage == 1 then
-        keys = { "a", "y" }
-      elseif stage == 2 and fresh then
-        keys = { "y" }
+        keys = { "a" }
+      elseif stage == 2 then
+        keys = fresh and { "y" } or { "y", "e", "s" }
       else
         keys = { "q" }
       end
@@ -152,6 +153,175 @@ T.test("only fresh keys on separate screens submit the worker's exact decision",
       eq(calls[1].plugin, "null")
       eq(calls[1].site, "local")
     end
+  end
+end)
+
+-- A nonblocking read can return nil between any two bytes, including
+-- during the job before a fresh screen. Each chunk is a separate poll.
+local function keys_in(chunks, during_job)
+  local o, e, calls, out = viewer({})
+  o.keys = true
+  local pending = ""
+  e.key = function()
+    if pending ~= "" then
+      local k = pending:sub(1, 1)
+      pending = pending:sub(2)
+      return k
+    end
+  end
+  local sleep, invoke, watch = e.sleep, e.invoke, e.watch
+  e.sleep = function(dt)
+    sleep(dt)
+    pending = table.remove(chunks, 1) or "q"
+  end
+  e.watch = function(a, input)
+    if during_job and a.id == "decision" then
+      pending = during_job
+      while input.key() do
+      end
+    end
+    return watch(a)
+  end
+  e.invoke = function(name, args)
+    if name == "clutch_status" then
+      return {
+        review_site = o.site,
+        plugins = {
+          {
+            name = "null",
+            installed = true,
+            full_commit = sha,
+            revision_grant = grant,
+            has_build = true,
+            needs_build = #calls == 1 and "pending" or nil,
+          },
+        },
+      }
+    end
+    return invoke(name, args)
+  end
+  eq(Review.main(o, e), 0, out())
+  local actions = {}
+  for _, call in ipairs(calls) do
+    actions[#actions + 1] = call.action
+  end
+  return table.concat(actions, ","), out()
+end
+
+T.test("Down arrow tails never start a build, even across a worker boundary", function()
+  local intros = { "\27[", "\27O", "\155", "\143", "\194\155", "\194\143", "\27[[", "\27[1;5", "\27[1234567890;" }
+  for _, intro in ipairs(intros) do
+    eq(keys_in({ "a", "y", intro .. "B" }), "approve")
+    eq(keys_in({ "a", "y", intro, "B" }), "approve")
+    eq(keys_in({ "a", "y", "B" }, intro), "approve")
+  end
+  eq(keys_in({ "a", "y", "\27", "[", "B" }), "approve")
+  eq(keys_in({ "a", "y", "\27[", "B", "B" }), "approve,build", "a later intentional key still works")
+end)
+
+T.test("a command must be the only key in its input batch", function()
+  eq(keys_in({ "ay", "y" }), "")
+  eq(keys_in({ "a", "yes" }), "")
+  eq(keys_in({ "a", "y", "Build" }), "approve")
+  eq(keys_in({ "skip" }), "")
+  eq(keys_in({ "a", "n", "s" }), "skip")
+end)
+
+T.test("ignore bracketed paste through partial reads, screen changes and line breaks", function()
+  local first, last = "\27[200~", "\27[201~"
+  eq(keys_in({ first .. "ma", "ybe" .. last }), "")
+  eq(keys_in({ "\155200~", "a", "y", "\155201~" }), "")
+  eq(keys_in({ "a", first, "y", last }), "")
+  eq(keys_in({ "a", "y", "B", last }, first), "approve")
+  eq(keys_in({ "a", "y", "00~", "B", last }, "\27[2"), "approve")
+  local text = first .. "maybe\nBs" .. last
+  local chunks = {}
+  for i = 1, #text do
+    chunks[i] = text:sub(i, i)
+  end
+  local actions, out = keys_in(chunks)
+  eq(actions, "")
+  check(out:find("\27[?2004h", 1, true) and out:find("\27[?2004l", 1, true))
+  eq(keys_in({ first, "a", last, "a", "y", "B" }), "approve,build")
+  local o, e, calls = viewer({ first, "a", "approve", last, "q" })
+  eq(Review.main(o, e), 0)
+  eq(#calls, 0)
+  o, e, calls = viewer({ "a", first, "approve", last, "approve", "q" })
+  eq(Review.main(o, e), 0)
+  eq(#calls, 1)
+  eq(calls[1].action, "approve")
+end)
+
+T.test("UTF-8 continuation bytes cannot end a paste or eat the next choice", function()
+  local first, last = "\27[200~", "\27[201~"
+  eq(keys_in({ first .. "Û201~", "a", "y", last }), "")
+  eq(keys_in({ "a", "y", first .. "𝄛201~", "B", last }), "approve")
+  eq(keys_in({ first, "\155201~", "a", "y", last }), "")
+  eq(keys_in({ "\155200~", last, "a", "y", "\155201~" }), "")
+  eq(keys_in({ first .. "\194\155201~", "a", "y", last }), "")
+  eq(keys_in({ "\194", "\155200~", "a", "y", "\194\155201~" }), "")
+  eq(keys_in({ "\194\155200~", "\155201~", "a", "y", "\194\155201~", "s" }), "skip")
+  eq(keys_in({ "\155200~", "\194\155201~", "a", "y", "\155201~", "s" }), "skip")
+  local text, chunks = first .. "ě201~ay" .. last, {}
+  for i = 1, #text do
+    chunks[i] = text:sub(i, i)
+  end
+  eq(keys_in(chunks), "")
+  eq(keys_in({ "ś", "a", "y" }), "approve")
+  eq(keys_in({ "Ï", "a", "👏", "y" }), "approve")
+  local o, e, calls = viewer({ first .. "Û201~", "a", "approve", last, "q" })
+  eq(Review.main(o, e), 0)
+  eq(#calls, 0)
+end)
+
+T.test("a line break ends a partial key but keeps a paste in progress", function()
+  for _, fragment in ipairs({ "ś", "👏", "\27", "\27[", "\27O", "\27[200" }) do
+    local o, e, calls = viewer({ "a", fragment, "approve", "q" })
+    eq(Review.main(o, e), 0)
+    eq(#calls, 1)
+    eq(calls[1].action, "approve")
+  end
+end)
+
+T.test("source whitespace survives wrapping in the review pane", function()
+  local function rows(s)
+    local p = Util.deepcopy(data.preview)
+    p.changes[1].diff = { first = 1, lines = { "+ " .. s } }
+    local items = Script.review_lines(p)
+    local wrapped = Pane.layout({ items[#items] }, 29)
+    local parts = {}
+    for i, line in ipairs(wrapped) do
+      eq(line:sub(1, 13), (" "):rep(13))
+      parts[i] = line:sub(14)
+    end
+    return table.concat(parts)
+  end
+  local one, three = 'return "alpha bravo and more text"', 'return "alpha   bravo and more text"'
+  check(rows(one) ~= rows(three))
+  check(rows(three):find(three, 1, true))
+  local wide = "  東京   " .. ("字 "):rep(11) .. "  "
+  local wrapped = Pane.layout({ { text = wide, literal = true, indent = 0 } }, 9)
+  eq(table.concat(wrapped), wide)
+  for _, line in ipairs(wrapped) do
+    check(Pane.width(line) <= 9)
+  end
+end)
+
+T.test("wrapped file names and source stay out of the review's label column", function()
+  local p = Util.deepcopy(data.preview)
+  local label = "  added      README.md"
+  p.changes[1].path = ("p"):rep(16) .. label
+  p.changes[1].diff = { first = 1, lines = { "+ " .. (" "):rep(14) .. label } }
+  local items = Script.review_lines(p)
+  for _, i in ipairs({ #items - 2, #items }) do
+    local rows = Pane.layout({ items[i] }, 29)
+    check(#rows > 1)
+    local parts = { rows[1] }
+    for row = 2, #rows do
+      eq(rows[row]:sub(1, 13), (" "):rep(13))
+      parts[row] = rows[row]:sub(14)
+    end
+    eq(table.concat(parts), items[i].text)
   end
 end)
 

@@ -483,7 +483,11 @@ end
 function M.review_lines(preview)
   local lines = {}
   show_preview(lines, preview)
-  return lines
+  local items = {}
+  for i, line in ipairs(lines) do
+    items[i] = { text = line, literal = true, indent = 13 } -- the text column in add()
+  end
+  return items
 end
 
 function formatters.revision(lines, res)

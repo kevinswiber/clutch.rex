@@ -85,7 +85,7 @@ local function decide(view, data, keys, manual_job)
       title = "Approve this revision?",
       items = {
         { text = p.name .. " on " .. p.host .. " · " .. targets[data.target], style = "bold" },
-        p.source,
+        { text = p.source, literal = true },
         p.target,
         "Build: " .. p.build,
         "Build hash: " .. p.build_id,
@@ -275,15 +275,16 @@ local function run(o, env, view, refocus)
 end
 
 function M.main(o, env)
-  env = env or {}
+  local input, finish = Pane.review_input(env or {}, o.keys)
   local dismissed = false
-  local refocus = Pane.focuser(o.pane, Pane.env(env).focus)
+  local refocus = Pane.focuser(o.pane, Pane.env(input).focus)
   local function view(v)
-    local closed, choice = Pane.view(v, o, env, refocus)
+    local closed, choice = Pane.view(v, o, input, refocus)
     dismissed = closed and not choice
     return choice
   end
-  local ok, result = pcall(run, o, env, view, refocus)
+  local ok, result = pcall(run, o, input, view, refocus)
+  finish()
   if not ok then
     view({
       title = "Plugin review stopped",

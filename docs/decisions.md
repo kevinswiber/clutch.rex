@@ -3753,11 +3753,14 @@ unreadable record grants nothing.
 
 Keep ordinary run viewers read-only. A dedicated review pane follows
 one job through a successful launcher exit. Bind its token to the exact
-serialized review and job ID. Display only that review and confirm on a
-separate screen. Ignore queued choices when entering a screen. Before
-starting another job, verify the server instance and the original app's
-ownership of the focused pane. Recheck the installation in the worker. Closing the
-pane never cancels a job. Skip consumes a pending token and retains grants.
+serialized review and job ID. Preserve spaces in wrapped source excerpts.
+Confirm on a separate screen. Ignore queued choices when entering a
+screen and accept only a single command at a time. Track terminal key
+sequences and bracketed pastes across reads, screens and job waits so
+their contents cannot become choices. Before starting another job,
+verify the server instance and the original app's ownership of the
+focused pane. Recheck the installation in the worker. Closing the pane
+never cancels a job. Skip consumes a pending token and retains grants.
 
 After approval, read the selected server's status following reload even
 if focus moved. Keep the completed job's result if status is unavailable
