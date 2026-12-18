@@ -895,7 +895,9 @@ command line with every matching ref. Excluded custom wildcard sources stay
 filtered during network fetches. An excluded exact custom source is fetched
 individually for the local replay, since Git needs it present before applying
 its negative refspec. This can transfer that one source's objects. Heads and
-tags already have the complete selector snapshot. Git prunes an excluded
+tags already have the complete selector snapshot. An excluded tag remains
+available for selecting a revision. Its automatic import cannot conflict
+with a branch explicitly mapped to that local tag. Git prunes an excluded
 exact destination but preserves exclusions under wildcard mappings, so the
 preflight models both behaviors. Unqualified wildcard destinations are refused
 because Git otherwise ignores their expanded names as invalid local refs.
