@@ -1030,11 +1030,34 @@ end
 
 --- Swap a staged checkout in for the live clutch.rex. The live one is renamed aside first and
 --- renamed back if the swap fails; `Me.recover` handles a run that dies between the renames.
+--- A staged version that needs a newer Rex than this server (`Me.check_requirement`) is removed
+--- instead, and nothing else changes.
 ---@param me table
 ---@param staged table
+---@param list "updated"|"restored"
 ---@return boolean ok
 ---@return string? err
 local function swap_me(me, staged, list)
+  -- Update and Restore both stop here, after staging and before the swap, when the new version
+  -- needs a newer Rex: it is read from the staged commit's objects, none of which run
+  -- (decision 44).
+  local rok, rerr = Me.check_requirement(staged.dir, list == "restored" and "restore" or "update")
+  if not rok then
+    -- Fenced like the removal after a failed swap: a run that lost the lock stops here.
+    Oplock.ensure()
+    local removed, rmerr = Fs.rm_rf(staged.dir)
+    if not removed then
+      -- An old Rex holds back every Update, and each one stages a clone. The next run's sweep
+      -- tries this one again, but a removal that keeps failing leaves one more each time, so
+      -- the summary says it.
+      rerr = ("%s (the staged copy %s could not be removed: %s)"):format(
+        tostring(rerr),
+        staged.dir,
+        tostring(rmerr or "no reason given")
+      )
+    end
+    return false, rerr
+  end
   -- Every module is in memory before the files change, so this run never mixes versions.
   Me.preload()
   -- Fenced before each rename and the removal: an owner that lost the lock halfway leaves the

@@ -336,6 +336,12 @@ the named conflict and retry. A refused import preserves local edits and the pin
 Review the lockfile diff before committing it. **Plugins: Restore from Lockfile**
 uses the lockfile currently on disk, so restore a previous copy first to roll back.
 
+A new clutch.rex can need a newer Rex than the server that runs the update.
+Update and Restore then keep the clutch.rex you have and report which Rex the new
+one needs. Upgrade Rex and run them again. Until you can, [pin clutch.rex](docs/operations.md#updating-clutchrex)
+so that Update and Check for Updates leave it alone. Restore ignores the pin and
+follows the lockfile, so restore from one that pins an older clutch.rex instead.
+
 - [Update or pin clutch.rex itself](docs/operations.md#updating-clutchrex)
 - [Retry a failed build](docs/operations.md#build-steps)
 - [Review shell hooks](docs/operations.md#shell-hooks)
