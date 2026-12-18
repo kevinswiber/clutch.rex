@@ -871,6 +871,13 @@ commands to ordinary updates and retains the existing second fetch when
 exclusions would hide selector refs. It avoids an unguarded second remote
 fetch between the spelling check and tag publication.
 
+Git can resolve `release` to a tag and `release/next` to a branch. During
+an ordinary Update with an unchanged URL, give each distinct exact shorthand
+source a numbered ref so those paths cannot collide. The first fetch keeps
+fully qualified sources under their original names so an exact mapping and
+a wildcard mapping can still agree on the same source and destination.
+The separate fetch for excluded exact sources numbers every such source.
+
 The replay keeps Git's prior distinction for `pruneTags` configuration.
 The former explicit tracking fetch ignored it, while the configured-fetch
 fallback honored it. Exclusions stay as patterns rather than expanding the
