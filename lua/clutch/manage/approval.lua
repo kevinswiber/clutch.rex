@@ -268,8 +268,13 @@ function M.review(plugin, target, preview, job)
   preview.build_id = build
   preview.submodules = plugin.submodules ~= false
   if preview.up_to_date then
-    -- HEAD was read before the fetch. Check it and the grant again now.
-    if not record.grants[id] or Git.current_commit(plugin.dir) ~= preview.target then
+    -- Recheck the grant and checkout after fetching and removing private refs.
+    if
+      not record.grants[id]
+      or Git.current_commit(plugin.dir) ~= preview.target
+      or Git.incomplete_reason(plugin)
+      or not Git.origin_matches(plugin)
+    then
       return nil, "The checkout or approval changed. Check for changes again"
     end
     if plugin.build then
