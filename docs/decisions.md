@@ -2792,6 +2792,14 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   by the Windows service, runs in session 0, where no window reaches the desktop, so seeing
   none there proves nothing. Newer preview builds and stable weren't checked. What we do
   about it is in decision 41.
+  **Rex 1.1.0-preview.1** (checked 2026-12-18; commit 02a71f8d, API revision 57). The same
+  check on Windows 11 ARM64, with stable 1.0.1 as the control. Each build had a private server
+  started without a console (a second run confirmed it: `AttachConsole` on the server's PID
+  failed). Under the preview each program had a console without a window: through
+  `rex.exec`, `rex.exec.start`, a detached command, a child of `cmd`, and a command run during
+  config load. Under 1.0.1 each had a console window of its own, so the stable release still
+  opens them. The servers ran in session 0, so only the program's own report counts. Children
+  of `git` and a visible desktop weren't checked on these builds.
 - Decision 34 adds a PowerShell loader alongside zsh, bash and fish.
 - Windows now has a separate bootstrap with an inline reload (decision 33).
 - Not checked: a Windows in another language (the texts for a missing file are learned at
@@ -3398,7 +3406,12 @@ Snapshot 3317 still opens a window for a detached command, and snapshots 3365 an
 since weren't checked. The API stays for builds that open windows and for launchers that do
 something else.
 
-**Revisit if** that fix is in stable and no plugin registers a launcher for another reason.
+On Rex 1.1.0-preview.1 a detached command opens no window either (2026-12-18, decision 28),
+so a launcher isn't needed for that there. The API stays when 1.1 is stable too: windowless.rex
+checks for it before calling it, and removing it gains nothing.
+
+**Revisit if** no plugin registers a launcher any more. Until 2026-12-18 this named the fix
+reaching stable. The paragraph above considers that case, and the API stays.
 
 ## 37. Choose the plugin installation when the focused session is remote
 
@@ -3665,7 +3678,28 @@ way follows every use.
   either. What `run` still adds is the PID recorded before the worker reports in (decision
   33). clutch.rex stops using them first, and native.rex drops them in a later release. A
   helper that leaves a mode out of `hello` is already handled: clutch.rex starts the command
-  itself. `lock` and the operations of `serve` stay.
+  itself. `lock` and the operations of `serve` stay. (2026-12-18: this no longer holds. Both
+  stay, as the next entry says.)
+- **`exec` stays after the window fix reaches stable** (2026-12-18). Rex 1.1.0-preview.1 has
+  the fix (decision 28), so the check that "Revisit if" asked for before dropping the prefix
+  was made on it, on Windows 11 ARM64 with stable 1.0.1 as the control: does Rex end a
+  command's children on a timeout, as the job object does? It doesn't. A grandchild kept
+  running after a `rex.exec` timeout, after `kill()` on a `rex.exec.start` handle, and after
+  the action ended, on both builds. While the grandchild held the command's output (`cmd`
+  running `ping` with its output in a file), `rex.exec` with `timeout = 2` didn't return at
+  all, and the action ran into the 30-second limit. Through the helper's `exec` the whole tree
+  ended and the call returned at 2 seconds, on both builds. On macOS, 1.1.0-preview.1 and
+  snapshot 3416 leave the grandchild running too, but the call returns about a second late
+  instead of not at all. So the prefix stays on every build. On a build with the fix the job
+  object is its reason: when a timeout or a kill makes Rex end the helper, what the command
+  started ends too, and a `rex.exec` with a timeout returns at that timeout. What a command
+  leaves running when it ends by itself stays, with or without the prefix. Background runs
+  don't get the prefix (`rex do` has a console), so it doesn't cover their fetches and clones.
+  How `rex.exec` under `rex do` behaves when a timed-out `git` leaves `ssh` or a credential
+  helper running wasn't checked.
+  `run` stays too, for the PID it records before the worker reports in (decision 33). What can
+  go once 1.1 is stable is only the Windows guide's advice to install a helper or a launcher to
+  hide windows.
 
 **What it saves** (milliseconds each through the library, without and with the
 Go helper; macOS and Windows 11 on the same Mac, Windows and Ubuntu 26.04 in
@@ -3699,9 +3733,11 @@ user's rights and `strict_lockfile` doesn't cover it. Under a standalone Lua the
 is none, because only Rex can write to a running command.
 
 **Revisit if** Rex gains a filesystem API or lets a command outlive an action
-while staying connected, or if keeping both ways costs more than it saves. Drop the `exec`
-prefix once the console window fix is in stable, after checking that Rex ends a command's
-children on a timeout as the helper's job object does.
+while staying connected, or if keeping both ways costs more than it saves. Look at the `exec`
+prefix again when a Rex build with the console window fix ends a command's descendants when a
+timeout or a kill ends the command, and returns from `rex.exec` at its timeout while a
+descendant holds the command's output, as the helper's job object does. Drop the prefix only
+when every Windows build clutch.rex supports does both, since it isn't chosen by build.
 
 ## 42. Preview one update by comparing committed Git objects
 
