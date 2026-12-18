@@ -582,6 +582,13 @@ function formatters.check(lines, res)
 end
 
 function formatters.status(lines, res)
+  if res.runtime_observed == false then
+    add(
+      lines,
+      "scope",
+      "Checkout and spec only. Check activation on the intended server with rex do clutch_status --json."
+    )
+  end
   for _, p in ipairs(res.plugins or {}) do
     local state = p.error and ("ERROR " .. p.error)
       or (not p.installed and "not installed")

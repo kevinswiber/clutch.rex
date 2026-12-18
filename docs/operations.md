@@ -182,6 +182,35 @@ alongside an update because it only fetches into temporary Git refs.
   `\x1b`, `\x0d`, `\u{202e}` and `\u{200b}`. Read any remaining lines in the
   file before [approving a hook](#shell-hooks).
 
+#### Is the plugin active?
+
+Ask the intended running server with `rex do clutch_status --json`. After
+startup, `status_source` is `runtime` and `runtime_observed` is true.
+Check the plugin's `activation` field.
+
+| Value | What the running config observed |
+| --- | --- |
+| `active` | Clutch loaded the plugin. |
+| `on_demand` | Startup set up a lazy plugin. Its next load still has to pass the usual checks. |
+| `disabled` | The plugin condition was false. Entries disabled in the spec appear separately in `disabled`. |
+| `held` | A hold prevents further loading. Code loaded earlier can still be running. |
+| `failed` | Clutch recorded an error for the plugin. |
+| `unknown` | Clutch could not establish a runtime state. |
+
+`full_commit` describes the checkout **now**. With revision approval,
+`runtime_commit` gives the commit that Clutch verified in this runtime
+when available. After a failed reload the previous config can still be
+active. Check the reload result and compare both commits before attributing
+activation to the new revision. Without approval, and for local plugins,
+virtual plugins and Clutch itself, `runtime_commit` is absent. In that
+case `active` cannot identify which commit ran. Check the reload result.
+
+The foreground script's `cmd=status` captures the spec without starting
+plugins. It reports `status_source=spec`, `runtime_observed=false` and
+`activation=unknown`. The older `loaded` and `held_back` fields remain
+for compatibility. They describe the Lua state that produced the answer.
+An older script with no observation flag cannot confirm server activation.
+
 ### From a terminal
 
 Use `rex do clutch_install --json` to start a background install. To wait for

@@ -3,6 +3,7 @@ local Builds = require("clutch.manage.builds")
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
+local Loader = require("clutch.core.loader")
 local Lock = require("clutch.manage.lock")
 local Me = require("clutch.manage.me")
 local Native = require("clutch.core.native")
@@ -2015,6 +2016,26 @@ function M.log(opts)
   return (Git.logs(M.log_repos(opts), opts and opts.limit))
 end
 
+-- Only a completed startup can tell us what the runtime did. A worker
+-- stops at spec capture. A disk rescan can never tell us which code ran.
+local function activation(plugin)
+  local state = plugin._
+  if not Loader._started then
+    return "unknown"
+  elseif state.held_back or state.explicit_dependency_hold then
+    return "held"
+  elseif state.error then
+    return "failed"
+  elseif state.loaded or state.me then
+    return "active"
+  elseif state.cond == false then
+    return "disabled"
+  elseif state.on_demand then
+    return "on_demand"
+  end
+  return "unknown"
+end
+
 -- Read the decision again for each report. The running server may still
 -- remember an earlier refusal, or have loaded before permission was revoked.
 local function revision_hold(plugin)
@@ -2058,6 +2079,11 @@ function M.status()
       installed = plugin._.installed == true,
       -- Why the plugin's directory is unusable (a dangling symlink), or nil.
       broken = plugin._.broken,
+      -- Keep the legacy booleans. The commit below was verified by this
+      -- runtime and can differ from the checkout after a failed reload.
+      activation = activation(plugin),
+      runtime_commit = Loader._started and (plugin._.loaded or plugin._.on_demand) and plugin._.revision_verified
+        or nil,
       loaded = plugin._.loaded ~= nil,
       load_time_ms = plugin._.loaded and plugin._.loaded.time or nil,
       load_reason = plugin._.loaded and plugin._.loaded.reason or nil,
@@ -2117,6 +2143,7 @@ function M.status()
       dir = me.dir,
       url = me.url,
       installed = me._.installed == true,
+      activation = activation(me),
       loaded = true,
       lazy = false,
       local_plugin = false,
@@ -2147,6 +2174,8 @@ function M.status()
 
   return {
     version = Config.version,
+    status_source = Loader._started and "runtime" or "spec",
+    runtime_observed = Loader._started,
     review_site = Approval.enabled() and Approval.site() or nil,
     root = Config.options.root,
     lockfile = Config.options.lockfile,

@@ -83,6 +83,8 @@ local function plugin_subtitle(p)
     parts[#parts + 1] = "needs build" .. held_note(p)
   elseif p.dependency_hold or p.dependency_notes then
     parts[#parts + 1] = "check dependencies" .. held_note(p)
+  elseif p.runtime_commit and p.full_commit and p.runtime_commit ~= p.full_commit then
+    parts[#parts + 1] = "check reload · verified commit differs" .. held_note(p)
   elseif p.held_back then
     -- Still held back by the running config, though its checkout and build are fine now.
     parts[#parts + 1] = "held back until the config reloads" .. held_note(p)

@@ -779,6 +779,28 @@ T.test("report: status is one table of every plugin, problems first", function()
   assert_eq(view.headline, nil)
 end)
 
+T.test("status warns when a running config verified a different commit than the checkout", function()
+  local p = plugin("sample", { loaded = true, full_commit = ("a"):rep(40), runtime_commit = ("b"):rep(40) })
+  local response = { plugins = { p } }
+  local text, view = lines("status", response)
+  has(text, "check reload")
+  assert_eq(view.mark, "warn")
+  text, view = lines("status", response, { plugin = p.name })
+  has(text, p.runtime_commit)
+  assert_eq(view.mark, "warn")
+  p.held_back = true
+  text, view = lines("status", response)
+  has(text, "held back")
+  has(text, "loaded, but reads no more of its modules")
+  has(text, "verified a different commit")
+  assert_eq(view.mark, "warn")
+  p.held_back = false
+  p.runtime_commit = p.full_commit
+  text, view = lines("status", response, { plugin = p.name })
+  assert_eq(text:find("different from the checkout", 1, true), nil)
+  assert_eq(view.mark, nil)
+end)
+
 T.test("report: status of one plugin says everything known about it", function()
   local res = status_of_everything()
   local text, view = lines("status", res, { plugin = "alpha" })
@@ -1692,6 +1714,7 @@ T.test("ui: without a pane the reports are pickers", function()
           plugin("a", { lazy = true, held_back = true }),
           plugin("b", { loaded = true, held_back = true, incomplete = "x", checkout_incomplete = true }),
           plugin("c", { held_back = true, needs_build = "the build has not run yet" }),
+          plugin("d", { loaded = true, held_back = true, full_commit = ("a"):rep(40), runtime_commit = ("b"):rep(40) }),
         },
         disabled = {},
         to_clean = {},
@@ -1704,6 +1727,8 @@ T.test("ui: without a pane the reports are pickers", function()
     assert_eq(rows[1].subtitle, "held back until the config reloads, not loaded")
     assert_eq(rows[2].subtitle, "checkout stopped partway, reads no more modules")
     assert_eq(rows[3].subtitle, "needs build, not loaded")
+    has(rows[4].subtitle, "reads no more modules")
+    has(rows[4].subtitle, "check reload")
 
     -- Shell hooks: the line each shell needs; one plugin's hooks: its files (not their text).
     UI.report("shell")
