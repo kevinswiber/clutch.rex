@@ -28,7 +28,7 @@
 | **Plugins: Clean Unused** ¹ | `rex do clutch_clean dry_run=true --json` | Remove unused plugin directories. The CLI example previews the list without deleting anything |
 | **Plugins: Restore from Lockfile** ¹ | `rex do clutch_restore --json` | Check out exact commits from `clutch-lock.json` |
 | **Plugins: Build** ¹ | `rex do clutch_build --json` | Run pending builds. Add `force=true` to rebuild all |
-| **Plugins: Last Background Run** | `rex do clutch_job --json` | Follow a background run or read its result in [the floating pane](#the-floating-pane) |
+| **Plugins: Last Background Run** | `rex do clutch_job --json` | Read the latest run and log. Add `id=ID` for [one structured result](#tracking-one-background-run) |
 | **Plugins: Log** ² | `rex do clutch_log plugin=panes.rex --json` | Show recent commits for one plugin or omit `plugin` for all. Set `limit=N` for the number of commits per plugin |
 | **Plugins: Health Check** ² | `rex do clutch_health --json` | Diagnose git, specs, dirty repos, lockfile drift |
 | **Plugins: Verify Integrity** ² | `rex do clutch_verify --json` | Verify lockfile SHAs, allowed URLs, dirty trees, and signatures |
@@ -168,6 +168,42 @@ the chosen host.
 it gives the lock path. Wait for that operation to finish, then run yours
 again. A check started directly with `rex do bin/clutch.lua cmd=check` can run
 alongside an update because it only fetches into temporary Git refs.
+
+### Tracking one background run
+
+Use the same server for launch and polling. Save the returned `id` and
+`site` when `started=true`. A successful launch only means Rex started
+the background process. Replace `ID` with that run's exact ID.
+
+```fish
+rex do clutch_check plugin=sample.rex --json
+rex do clutch_job id=ID --json
+```
+
+Match the returned `id`, `cmd`, `plugin` and `site` to the request. Compare
+plugin names without regard to case. A revision worker can return the
+configured spelling. For revision decisions also check `action` and
+`target` where present. `selection` reports the requested scope (`named`
+or `all`) for operations that support a plugin filter.
+
+The site identifies the configured plugin root and state directory.
+Paths can coincide across hosts. A worker that fails to load its config
+reports failure without a site. Treat that run as failed and its
+installation as unverified.
+
+| State | How to interpret the result |
+| --- | --- |
+| `started`, `running`, `reloading`, `exiting` | Still waiting for a result. Poll with a timeout. `unconfirmed=true` means the worker has yet to report in after a minute. |
+| `finished` | For a background run require `terminal=true`, `ok=true` and `exit_code=0`. `operation_ok` covers the operation itself. `changed` can be true even on failure. If `reload=true`, check `reloaded` too. |
+| `exited` | The launcher recorded an exit before the worker saved a final result. Check `phase` and `exit_code`. Inspect the installation before retrying. |
+| `invalid`, `unavailable` | Check the ID. A run can be missing, pruned or unreadable. Never substitute the latest run. |
+
+The ID lookup omits logs, paths, diagnostics, review text and tokens.
+Use `job=ID` as an alias for `id=ID`, or omit both for the usual last
+run **including its log**. Older versions can ignore the ID. Treat an
+unexpected result as private and unconfirmed. Clutch normally keeps the
+last 20 completed runs. A recorded foreground command has
+`background=false` and no launcher exit code.
 
 ### Diagnosing a plugin
 

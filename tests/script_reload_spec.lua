@@ -231,6 +231,16 @@ T.test("a failed reload exits 1, is recorded in the run's status, and shows in L
     T.assert_eq(code, 0)
     T.assert_eq(T.last_job().cmd, "check")
     T.assert_true(T.last_job().id ~= last.id, "the check is the latest run")
+    local first = Job.result(last.id)
+    T.assert_eq(first.id, last.id)
+    T.assert_eq(first.operation_ok, true)
+    T.assert_eq(first.changed, true)
+    T.assert_eq(first.reload, true)
+    T.assert_eq(first.reloaded, false)
+    T.assert_eq(first.ok, false)
+    T.assert_eq(first.terminal, true)
+    T.assert_eq(first.reload_error, nil)
+    T.assert_eq(first.exit_code, nil) -- foreground run
     T.assert_eq(#noted, 1)
     T.assert_eq(#cleared, 1)
     T.assert_eq(#Fs.list_dir(Job.claims_dir()), 0, "no claim is left")
@@ -350,7 +360,12 @@ T.test("a reload in flight shows as pending, not as a finished success", functio
     print = function() end,
     reload = function()
       -- What Last Background Run shows if the run is killed during the reload call.
-      during = Job.last()
+      during = assert(Job.last())
+      local pending = Job.result(during.id)
+      T.assert_eq(pending.state, "reloading")
+      T.assert_eq(pending.operation_ok, true)
+      T.assert_eq(pending.terminal, false)
+      T.assert_eq(pending.ok, nil)
       return { reloaded = true }
     end,
   })
@@ -445,6 +460,10 @@ T.test("a Windows worker prunes in the launcher's state directory without republ
   with_patched(require("clutch.core.config").options, "state_dir", launcher, function()
     T.assert_eq(T.last_job().id, latest.id)
     T.assert_eq(Job.run(first.id).state, "finished")
+    local actual = Job.result(first.id)
+    T.assert_true(first.site and actual.site and actual.site ~= first.site, "the worker used another installation")
+    T.assert_eq(actual.state, "exiting")
+    T.assert_eq(actual.terminal, false) -- no real launcher here to write the exit
   end)
 end)
 
