@@ -1626,14 +1626,17 @@ function M.publish_ordinary(plugin, plan)
   local import_tags = false
   for ref, oid in pairs(refs) do
     local tag = ref:match("^" .. ns:gsub("([^%w])", "%%%1") .. "tags/(.+)$")
-    if tag then
-      local dest = "refs/tags/" .. tag
+    local dest = tag and "refs/tags/" .. tag
+    if dest and excluded(dest) then
+      -- The selector fetch includes excluded tags. Omit their automatic
+      -- imports without reserving the destination against other sources.
       for _, pattern in ipairs(other) do
         if ref_capture(pattern, dest) then
           tags[#tags + 1] = "^" .. ref
           break
         end
       end
+    elseif dest then
       local mapped = false
       for _, mapping in ipairs(plan.mappings) do
         local from = mapped_ref(mapping.to, mapping.from, dest)
@@ -1650,7 +1653,7 @@ function M.publish_ordinary(plugin, plan)
           end
         end
       end
-      if not excluded(dest) and not mapped then
+      if not mapped then
         incoming[dest] = oid
         import_tags = true
       end

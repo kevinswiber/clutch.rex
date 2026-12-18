@@ -61,6 +61,36 @@ T.test("tag exclusions preserve local tags and omit new excluded tags", function
   eq(Git.read_objects(dir, { "show-ref", "--verify", "--quiet", "refs/tags/keep/new" }).ok, false)
 end)
 
+local function map_over_excluded_tag(name, exclusion)
+  local repo, dir, p = fixture(name)
+  local first = repo.head()
+  TestGit.run(repo.work, { "tag", "release" })
+  TestGit.run(repo.work, { "tag", "keep" })
+  local latest = repo.commit("build.sh", "echo main\n")
+  TestGit.run(dir, { "config", "--add", "remote.origin.fetch", "+refs/heads/main:refs/tags/release" })
+  local conflict = clutch.update({ plugins = p.name })
+  eq(#conflict.failed, 1, Util.inspect(conflict))
+  check(conflict.failed[1].error:find("Conflicting fetch mappings for refs/tags/release", 1, true))
+  eq(TestGit.run(dir, { "rev-parse", "HEAD" }), first)
+  eq(Git.read_objects(dir, { "show-ref", "--verify", "--quiet", "refs/tags/release" }).ok, false)
+
+  TestGit.run(dir, { "config", "--add", "remote.origin.fetch", exclusion })
+  local result = clutch.update({ plugins = p.name })
+  eq(#result.failed, 0, Util.inspect(result))
+  eq(TestGit.run(dir, { "rev-parse", "refs/tags/release" }), latest)
+  eq(TestGit.run(dir, { "rev-parse", "refs/tags/keep" }), first)
+  eq(TestGit.run(dir, { "rev-parse", "HEAD" }), latest)
+  eq(TestGit.run(dir, { "for-each-ref", "--format=%(refname)", Git.CHECK_ROOT }), "")
+end
+
+T.test("an excluded automatic tag leaves its destination available to a branch", function()
+  map_over_excluded_tag("excluded_auto", "^refs/tags/release")
+end)
+
+T.test("a wildcard spanning the tag prefix also leaves the explicit mapping intact", function()
+  map_over_excluded_tag("excluded_auto_wild", "^*/release")
+end)
+
 T.test("pruneTags keeps local-only tags with ordinary explicit tracking mappings", function()
   local repo, dir, p = fixture("prune_tags")
   TestGit.run(dir, { "tag", "local-only" })
