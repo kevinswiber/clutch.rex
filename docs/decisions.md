@@ -3408,7 +3408,7 @@ In Rex for Mac and Windows the desktop loads the palette action even when a
 remote pane has focus. Both machines can have their own plugin configurations.
 Focus tells us where the session lives. It cannot tell us which plugins the
 user wants to change. Ask once at the start of a palette or key action by
-default (`ui.host = "ask"`). Users who always want the focused pane's
+default (`ui.host = "ask"`). Users who always want the focused session's
 installation can set `ui.host = "current"` on the desktop. This skips only
 the host question. It follows the same probe, identity checks and failure
 path as confirming the session host. An unknown value warns and asks.
@@ -3451,6 +3451,45 @@ and closed with `q`.
 needs support on both hosts. An unavailable viewer falls back to a picker on
 the same target, with the existing limits on reading long reports and hook
 text. Revisit if Rex supplies a native host choice for configuration actions.
+
+**Blocks on another host (2026-12-18, #79).** Rex 1.1 lets a session hold a
+block that runs on another of the server's hosts (`rex split --host`,
+`session.new_block{host = ...}`). We measured it on `1.0.2-snapshot.3416` with
+two scratch servers and a `unix://` socket as the host's endpoint, then
+repeated the main checks on a second pair:
+- An action's `ctx` is the same for a local block and a host block:
+  `block_id`, `client_id`, `origin` and `session_id`. There is no
+  `ctx.server`, and nothing names the host. Of the calls we looked at, only
+  `session.describe_block`, `list_blocks` and `view` carry it (`host`,
+  `host_id`).
+- Inside the action, `rex.call`, `rex.exec`, `rex.session.*` and a layer
+  opened with `rex.session.new_layer` all act on the session's server. Of the
+  calls we tried, only block methods (`rex.block(id):call(...)`) reached the
+  host.
+- `rex.server(HOST)` raises without a relaying client, and `rex.servers()` is
+  empty. The only way we found to reach the far side is running
+  `rex -S ENDPOINT` through `rex.exec`. Its action then sees a ctx with no
+  session and a new client ID on every connection. The probe and identity checks above cannot hold there:
+  the host doesn't know the session and block IDs, and the client ID check
+  fails across connections.
+
+Keep the behavior we had. A pane whose block runs on another host manages the
+installation of the server that owns the session. The session, its keymap,
+the palette and the actions belong to that server, and so do the commands and
+viewers an action starts. Nothing in `ctx` says the block is elsewhere, so
+asking would cost a `describe_block` call on every action. The remote
+protocol above cannot be pointed at a block's host. The wrapper in
+`actions.lua` decides by `ctx.server` alone. `tests/host_spec.lua` checks that
+such a pane asks nothing, looks nothing up and acts only on this installation.
+
+This gives up managing the block's host from that pane: its plugins, and the
+shell hooks its shell loads. To manage them, open a session on that host, or
+answer the host question from a pane of a session that lives there. As in any
+local pane, pickers and viewers name no host. We have not measured what Rex
+for Mac or Rex for Windows sends for such a block.
+
+**Revisit if** Rex names a block's host in `ctx`, or gives an action a way to
+reach a block's host with an identity it can check.
 
 ## 38. Reuse a desktop session for viewers opened from a remote pane
 

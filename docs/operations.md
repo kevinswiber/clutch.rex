@@ -52,7 +52,7 @@ callers get the data directly. `clutch_clean dry_run=true` is also a report.
 The host choice applies to Clutch’s own commands. Other plugins decide
 [where their features run](../README.md#local-and-remote-plugins).
 
-With an **ubuntu** pane focused in Rex for Mac, **Plugins: Sync** offers
+With an **ubuntu** session focused in Rex for Mac, **Plugins: Sync** offers
 two choices by default. **ubuntu** is selected first. Press Enter to confirm
 or Esc to cancel. The counts include clutch.rex itself.
 
@@ -61,13 +61,19 @@ or Esc to cancel. The counts include clutch.rex itself.
 | **ubuntu** | Ubuntu's plugin directory, lockfile and config | A floating pane in the Ubuntu session, or a picker if the pane is unavailable |
 | **This Mac** (**This PC** on Windows) | The desktop's plugin directory, lockfile and config | A floating pane in the desktop's **Clutch** session, or a picker if the pane is unavailable |
 
-#### Always use the focused pane's server
+From a pane that a local session runs on another host
+(`rex split --host ubuntu`), Clutch asks nothing and manages the plugins of
+the server that owns the session. To manage Ubuntu's plugins and the shell
+hooks its shell loads, open a session on Ubuntu.
+
+#### Always use the focused session's server
 
 To skip the host question, set `ui.host` to `"current"` in the desktop's
-existing `setup` options. With Ubuntu focused, **Plugins: Sync** now runs on
-Ubuntu. Focus a Mac pane to sync the Mac. If Clutch can't reach a compatible
-installation on Ubuntu, the command stops. Other menus and confirmations
-still appear.
+existing `setup` options. Clutch then manages the plugins of the server that
+owns the focused session. With an Ubuntu session focused, **Plugins: Sync**
+now runs on Ubuntu. In a Mac session it syncs the Mac, even from a pane that
+runs on Ubuntu. If Clutch can't reach a compatible installation on Ubuntu,
+the command stops. Other menus and confirmations still appear.
 
 ```lua
 ui = { host = "current" },
