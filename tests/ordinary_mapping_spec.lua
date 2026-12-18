@@ -6,6 +6,7 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 
 local Config = require("clutch.core.config")
 local Git = require("clutch.manage.git")
+local Lock = require("clutch.manage.lock")
 local TestGit = require("helpers.git")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
@@ -25,6 +26,9 @@ T.test("fetch destination shorthand ignores colliding local tags and source type
   TestGit.run(repo.work, { "tag", "v1" })
   local latest = repo.commit("build.sh", "echo changed\n")
   for _, mapping in ipairs({
+    -- Git accepts duplicate shorthand and overlapping full mappings.
+    "+main:mirror",
+    "+refs/heads/main:refs/remotes/origin/main",
     "+main:mirror",
     "+refs/tags/v1:stable",
     "+main:tags/nightly",
@@ -37,10 +41,41 @@ T.test("fetch destination shorthand ignores colliding local tags and source type
   eq(#result.failed, 0, Util.inspect(result))
   eq(TestGit.run(dir, { "rev-parse", "refs/tags/mirror" }), first)
   eq(TestGit.run(dir, { "rev-parse", "refs/heads/mirror" }), latest)
+  eq(TestGit.run(dir, { "rev-parse", "refs/remotes/origin/main" }), latest)
   eq(TestGit.run(dir, { "rev-parse", "refs/heads/stable" }), first)
   eq(TestGit.run(dir, { "rev-parse", "refs/tags/nightly" }), latest)
   eq(TestGit.run(dir, { "rev-parse", "refs/heads/second" }), latest)
   eq(TestGit.run(dir, { "rev-parse", "refs/remotes/upstream/main" }), latest)
+end)
+
+T.test("shorthand tag and branch sources can share a path prefix", function()
+  local repo, dir, p = fixture("short_sources")
+  local release = repo.head()
+  TestGit.run(repo.work, { "tag", "release" })
+  local upcoming = repo.commit("build.sh", "echo next\n")
+  TestGit.run(repo.work, { "branch", "release/next" })
+  local latest = repo.commit("build.sh", "echo main\n")
+  TestGit.run(dir, { "config", "remote.origin.fetch", "+release:refs/remotes/origin/stable" })
+  TestGit.run(dir, { "config", "--add", "remote.origin.fetch", "+release/next:refs/remotes/origin/next" })
+  local result = clutch.update({ plugins = p.name })
+  eq(#result.failed, 0, Util.inspect(result))
+  eq(TestGit.run(dir, { "rev-parse", "refs/remotes/origin/stable" }), release)
+  eq(TestGit.run(dir, { "rev-parse", "refs/remotes/origin/next" }), upcoming)
+  eq(TestGit.run(dir, { "rev-parse", "refs/tags/release" }), release)
+  eq(TestGit.run(dir, { "rev-parse", "HEAD" }), latest)
+  eq(assert(Lock.get(p)).commit, latest)
+  eq(TestGit.run(dir, { "for-each-ref", "--format=%(refname)", Git.CHECK_ROOT }), "")
+
+  -- The separate fetch for excluded exact sources needs the same isolation.
+  -- Plain Git 2.54 fetch --prune origin drops both destinations and keeps the tag.
+  TestGit.run(dir, { "config", "--add", "remote.origin.fetch", "^release*" })
+  local excluded = clutch.update({ plugins = p.name })
+  eq(#excluded.failed, 0, Util.inspect(excluded))
+  for _, name in ipairs({ "stable", "next" }) do
+    eq(Git.read_objects(dir, { "show-ref", "--verify", "--quiet", "refs/remotes/origin/" .. name }).ok, false)
+  end
+  eq(TestGit.run(dir, { "rev-parse", "refs/tags/release" }), release)
+  eq(TestGit.run(dir, { "for-each-ref", "--format=%(refname)", Git.CHECK_ROOT }), "")
 end)
 
 T.test("unqualified wildcard destinations fail before fetching or changing files", function()

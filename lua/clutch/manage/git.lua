@@ -797,8 +797,8 @@ local DEFAULT_MAPPING = "+refs/heads/*:refs/remotes/origin/*"
 local TRACKING_MAPPING = "^(%+?)([^:]+):(refs/remotes/[^:]+)$"
 local MAX_REFSPEC_BYTES = 8192
 
---- Stage ordinary fetch sources before publishing any refs. Their own
---- names keep custom destinations out of target resolution.
+--- Stage ordinary fetch sources away from both their public destinations
+--- and the heads and tags used for target resolution.
 function M.ordinary_refspecs(dir, ns)
   local mappings, err = fetch_mappings(dir)
   if not mappings then
@@ -826,6 +826,7 @@ function M.ordinary_refspecs(dir, ns)
     return nil, "The remote.origin.fetch mappings are too long to update safely"
   end
   local plan = { ns = ns, fetch = {}, mappings = {}, exclusions = {}, extra = {}, exact = {} }
+  local shorthand = {}
   for spec in mappings:gmatch("[^%z]+") do
     if spec:sub(1, 1) == "^" then
       plan.exclusions[#plan.exclusions + 1] = spec:sub(2)
@@ -853,6 +854,13 @@ function M.ordinary_refspecs(dir, ns)
           end
         end
         local staged = ns .. "mapped/" .. from
+        -- Git can resolve "release" to a tag and "release/next" to a
+        -- branch. Keep exact shorthand sources out of the shared tree,
+        -- reusing one ref when the same source is mapped more than once.
+        if not from:match("^refs/") and not from:find("*", 1, true) then
+          shorthand[from] = shorthand[from] or (ns .. "short/" .. (#plan.mappings + 1))
+          staged = shorthand[from]
+        end
         plan.fetch[#plan.fetch + 1] = "+" .. from .. ":" .. staged
         plan.mappings[#plan.mappings + 1] = { from = from, to = to, staged = staged, force = force }
       end
@@ -863,10 +871,11 @@ function M.ordinary_refspecs(dir, ns)
       not mapping.from:find("*", 1, true)
       and not mapping.from:match("^refs/heads/")
       and not mapping.from:match("^refs/tags/")
+      and not plan.exact[mapping.from]
     then
       for _, pattern in ipairs(plan.exclusions) do
         if ref_capture(pattern, mapping.from) then
-          local staged = ns .. "excluded/" .. mapping.from
+          local staged = ns .. "excluded/" .. (#plan.extra + 1)
           plan.extra[#plan.extra + 1] = "+" .. mapping.from .. ":" .. staged
           plan.exact[mapping.from] = staged
           break
