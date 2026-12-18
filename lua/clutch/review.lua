@@ -4,6 +4,7 @@ local Approval = require("clutch.manage.approval")
 local Git = require("clutch.manage.git")
 local Job = require("clutch.manage.job")
 local Pane = require("clutch.pane")
+local Preview = require("clutch.manage.preview")
 local Spec = require("clutch.core.spec")
 local Util = require("clutch.core.util")
 local Watch = require("clutch.watch")
@@ -19,6 +20,69 @@ function M.proposal_label(p)
     return "Last approved " .. a.commit:sub(1, 12) .. " · Run " .. targets[a.target] .. " separately",
       targets[a.target]
   end
+end
+
+-- Use the same actionable rows in the picker and after each decision.
+-- One plugin can have both a deferred build and a proposed update.
+function M.tasks(plugins, include_optional)
+  local rows, counts = {}, { reviews = 0, builds = 0, approved = 0 }
+  local function add(p, kind, target, label, rank, hint)
+    rows[#rows + 1] = { plugin = p, kind = kind, target = target, label = label, rank = rank, hint = hint }
+    if kind ~= "optional" then
+      counts[kind] = counts[kind] + 1
+    end
+  end
+  for _, p in ipairs(plugins) do
+    if p.revision and not (p.local_plugin or p.dev or p.virtual or p.me) then
+      local before = #rows
+      local hint, operation = M.proposal_label(p)
+      if not p.installed and not hint then
+        add(p, "reviews", "install", "Review install", 1)
+      elseif p.installed and p.needs_approval then
+        add(p, "reviews", "current", "Review installed", 1)
+      elseif
+        p.installed
+        and p.needs_build
+        and p.revision_grant
+        and p.has_build
+        and not p.revision_hold
+        and not p.incomplete
+      then
+        add(p, "builds", nil, "Build approved revision", 2)
+      end
+      if hint then
+        add(p, "approved", p.approved_proposal.target, "Recheck " .. operation, 3, hint)
+      end
+      if include_optional and before == #rows then
+        if p.pin then
+          add(p, "optional", "current", "Review installed", 4)
+        else
+          add(p, "optional", "update", "Check for changes", 4)
+        end
+      end
+    end
+  end
+  table.sort(rows, function(a, b)
+    if a.rank ~= b.rank then
+      return a.rank < b.rank
+    end
+    return a.plugin.name < b.plugin.name
+  end)
+  return rows, counts
+end
+
+function M.task_summary(counts, reviews_in_detail)
+  local parts = {}
+  if counts.reviews > 0 and not reviews_in_detail then
+    parts[#parts + 1] = tostring(counts.reviews) .. " to review"
+  end
+  if counts.approved > 0 then
+    parts[#parts + 1] = tostring(counts.approved) .. " approved to apply"
+  end
+  if counts.builds > 0 then
+    parts[#parts + 1] = tostring(counts.builds) .. " to build"
+  end
+  return #parts > 0 and table.concat(parts, " · ") or nil
 end
 
 local function same_name(a, b)
@@ -173,7 +237,151 @@ function M.outcome(data, action, plugin, changed, unavailable)
   return prefix .. "Check Plugins: Status for loading details."
 end
 
-local function run(o, env, view, refocus)
+-- A number selects a task to inspect. Only an explicitly labelled review or
+-- Build can start a worker. Never derive a decision token from status.
+local function task_view(view, task, host)
+  local p = task.plugin
+  local build = task.kind == "builds"
+  local items = { task.label .. " · " .. p.name }
+  if type(p.url) == "string" then
+    items[#items + 1] = { text = Preview.source(p.url), literal = true }
+  end
+  if build then
+    items[#items + 1] = p.full_commit
+    items[#items + 1] = "Run the configured build for this approved checkout and reload if it changes."
+  elseif task.hint then
+    items[#items + 1] = p.approved_proposal.commit
+    items[#items + 1] = task.hint .. " in Plugins: Manage → Manage a Plugin."
+  end
+  if not build then
+    items[#items + 1] = "A new review can replace a pending decision. It never applies the change."
+  end
+  return view({
+    title = "Remaining tasks · " .. host,
+    items = items,
+    prompt = (build and "[B] Build " or "[r] " .. task.label .. " · ") .. p.name .. "   [t] Tasks   [q] Close",
+    choices = { [build and "B" or "r"] = "start", t = "back" },
+    confirm = true,
+  })
+end
+
+local function matching_task(tasks, previous)
+  local p = previous.plugin
+  for _, task in ipairs(tasks) do
+    local other = task.plugin
+    if
+      task.kind == previous.kind
+      and task.target == previous.target
+      and other.name == p.name
+      and other.url == p.url
+      and other.full_commit == p.full_commit
+      and other.revision_grant == p.revision_grant
+      and (not task.hint or other.approved_proposal.commit == p.approved_proposal.commit)
+    then
+      return task
+    end
+  end
+end
+
+-- Keep the completed result even if a reload, disconnect or focus change
+-- prevents a follow-up. Page numbers and shortcuts refer to this snapshot.
+local function remaining(view, snapshot, seen, data, action, changed)
+  local plugin = data.preview.name
+  local host = data.preview.host
+  -- Focus can move while a worker runs. Display the result to the owner
+  -- and require focus again for details and for any follow-up job.
+  local state = snapshot(true)
+  local outcome, build = M.outcome(data, action, state.by_name[plugin], changed, not state.available)
+  local title = plugin .. " · " .. host
+  local function result()
+    return { data.preview.target, "", { text = Pane.reveal(outcome), style = "bold" } }
+  end
+  local function stop()
+    view({ title = title, items = result(), headline = "Tasks changed or unavailable. Reopen Plugin Revisions." })
+  end
+  if not state.owned then
+    stop()
+    return
+  end
+  local tasks = state.tasks
+  local next_task, current_build
+  for _, task in ipairs(tasks) do
+    if task.kind == "reviews" and not seen[Spec.fold_name(task.plugin.name)] then
+      if not next_task or (next_task.target == "install" and task.target == "current") then
+        next_task = task
+      end
+    elseif task.kind == "builds" and task.plugin.name == plugin and build then
+      current_build = task
+    end
+  end
+  local first, size = 1, 5
+  while true do
+    local items, choices, buttons = result(), {}, {}
+    items[#items + 1] = ""
+    items[#items + 1] = #tasks > 0 and "Remaining · " .. M.task_summary(state.counts) or "No remaining revision tasks."
+    if current_build then
+      choices.B = "build"
+      buttons[#buttons + 1] = "[B] Build " .. plugin
+    end
+    if next_task then
+      choices.n = "next"
+      local label = next_task.target == "install" and "Review install" or "Review next"
+      buttons[#buttons + 1] = "[n] " .. label .. " · " .. next_task.plugin.name
+    end
+    local last = math.min(first + size - 1, #tasks)
+    for i = first, last do
+      local task = tasks[i]
+      local key = tostring(i - first + 1)
+      choices[key] = key
+      items[#items + 1] = "[" .. key .. "] " .. task.label .. " · " .. task.plugin.name
+    end
+    if last >= first then
+      buttons[#buttons + 1] = (last == first and "[1]" or "[1–" .. tostring(last - first + 1) .. "]") .. " Details"
+    end
+    if first > 1 then
+      choices.p = "previous"
+      buttons[#buttons + 1] = "[p] Previous"
+    end
+    if last < #tasks then
+      choices.m = "more"
+      buttons[#buttons + 1] = "[m] More"
+    end
+    buttons[#buttons + 1] = "[q] Close"
+    local choice = view({ title = title, items = items, prompt = table.concat(buttons, "   "), choices = choices })
+    if not choice then
+      return
+    elseif choice == "more" then
+      first = first + size
+    elseif choice == "previous" then
+      first = first - size
+    else
+      local task = choice == "build" and current_build
+        or choice == "next" and next_task
+        or tasks[first + tonumber(choice) - 1]
+      if tonumber(choice) then
+        local fresh = snapshot()
+        if not fresh.owned or not matching_task(fresh.tasks, task) then
+          stop()
+          return
+        end
+        choice = task_view(view, task, host)
+        if not choice then
+          return
+        end
+      end
+      if choice ~= "back" then
+        local fresh = snapshot()
+        if not fresh.owned or not matching_task(fresh.tasks, task) then
+          stop()
+          return
+        end
+        return task, { title = title, items = result(), next_task = task.label .. " · " .. task.plugin.name }
+      end
+    end
+  end
+end
+
+local function run(o, env, view, refocus, stopped)
   local seen = {}
   local owns = env.owns or Pane.owns_viewer
   -- Moving to another pane during a job doesn't undo its result. Status
@@ -185,6 +393,22 @@ local function run(o, env, view, refocus)
         return status.plugins
       end
     end
+  end
+  local function snapshot(allow_unfocused)
+    local state = { by_name = {} }
+    local ok, plugins = pcall(read_status)
+    if ok and plugins then
+      for _, p in ipairs(plugins) do
+        state.by_name[p.name] = p
+      end
+      state.available = true
+      local checked, owned = pcall(owns, o.back_client, o.instance, allow_unfocused)
+      if checked and owned then
+        state.tasks, state.counts = M.tasks(plugins)
+        state.owned = true
+      end
+    end
+    return state
   end
   local function watch(id, blocked)
     return (env.watch or Watch.main)({
@@ -198,9 +422,9 @@ local function run(o, env, view, refocus)
       desktop_record = o.desktop_record,
     }, env, refocus)
   end
-  local function start(action, data)
+  local function submit(action, data)
     if not owns(o.back_client, o.instance) then
-      error("The Rex connection or focused pane changed. Open the review again.", 0)
+      return nil, "The Rex connection or focused pane changed. Open the review again."
     end
     local job, err = (env.invoke or rex.invoke)("clutch_revision", {
       action = action,
@@ -218,9 +442,28 @@ local function run(o, env, view, refocus)
         watch(job.blocker, "revision")
         return nil
       end
-      error(job.error or "Could not start the next step", 0)
+      if job.started == false then
+        return nil, job.error or "Could not start the next step"
+      end
+      error(job.error or "Cannot verify the next job ID", 0)
     end
     return job.id
+  end
+  -- The connection can change between the last status check and the
+  -- worker reply. Keep the completed step visible even if this one fails.
+  local function start(action, data, previous)
+    local ok, id, refusal = pcall(submit, action, data)
+    if ok and not refusal then
+      return id
+    end
+    if previous then
+      local items = previous.items
+      table.insert(items, 1, previous.title)
+      items[#items + 1] = ""
+      items[#items + 1] = (refusal and "Not started" or "Start unconfirmed") .. " · " .. previous.next_task
+      stopped.items = items
+    end
+    error(refusal or id, 0)
   end
   local function follow(id, action)
     if not id then
@@ -252,7 +495,7 @@ local function run(o, env, view, refocus)
       error("Cannot verify this review. Start a new review on this host.", 0)
     end
     o.plugin = data.preview.name
-    seen[o.plugin] = true
+    seen[Spec.fold_name(o.plugin)] = true
     local checked, eligible = pcall(owns, o.back_client, o.instance, true)
     local manual_job = (not checked or not eligible) and o.job or nil
     local action = decide(view, data, o.keys, manual_job)
@@ -260,43 +503,34 @@ local function run(o, env, view, refocus)
       return
     end
     o.job = nil
+    local previous
     while action do
-      local completed, exit = follow(start(action, data), action)
+      local completed, exit = follow(start(action, data, previous), action)
       if not completed then
         return exit
       end
       if (action == "approve" or (action == "build" and completed.changed)) and not completed.reloaded then
         error("Reload could not be confirmed. Check Plugins: Status.", 0)
       end
-      local ok, plugins = pcall(read_status)
-      local plugin, next_plugin
-      for _, p in ipairs(ok and plugins or {}) do
-        if p.name == o.plugin then
-          plugin = p
-        elseif not next_plugin and p.revision and p.needs_approval and not seen[p.name] then
-          next_plugin = p
-        end
+      local task
+      task, previous = remaining(view, snapshot, seen, data, action, completed.changed)
+      if not task then
+        return
       end
-      local outcome, build = M.outcome(data, action, plugin, completed.changed, not ok or not plugins)
-      local choices, buttons = {}, {}
-      if build then
-        choices.B = "build"
-        buttons[#buttons + 1] = "[B] Build " .. o.plugin
-      end
-      if next_plugin then
-        choices.n = "next"
-        buttons[#buttons + 1] = "[n] Review next · " .. next_plugin.name
-      end
-      buttons[#buttons + 1] = "[q] Close"
-      action = view({
-        title = o.plugin .. " · " .. data.preview.host,
-        items = { data.preview.target, "", { text = Pane.reveal(outcome), style = "bold" } },
-        prompt = table.concat(buttons, "   "),
-        choices = choices,
-      })
-      if action == "next" and next_plugin then
-        o.plugin, o.review = next_plugin.name, "current"
-        o.job = start("review")
+      local p = task.plugin
+      o.plugin = p.name
+      if task.kind == "builds" then
+        -- Like the picker, use only the selected installed grant. The worker
+        -- checks it against the checkout under a new operation lock.
+        action = "build"
+        data = {
+          target = "current",
+          grant = p.revision_grant,
+          preview = { name = p.name, target = p.full_commit, host = data.preview.host },
+        }
+      else
+        o.review = task.target
+        o.job = start("review", nil, previous)
         action = nil
       end
     end
@@ -312,15 +546,17 @@ function M.main(o, env)
     dismissed = closed and not choice
     return choice
   end
-  local ok, result = pcall(run, o, input, view, refocus)
+  local stopped = {
+    title = "Plugin review stopped",
+    items = {},
+    mark = "fail",
+    headline = "Check Last Background Run before retrying.",
+  }
+  local ok, result = pcall(run, o, input, view, refocus, stopped)
   finish()
   if not ok then
-    view({
-      title = "Plugin review stopped",
-      items = { (Pane.reveal(tostring(result))) },
-      mark = "fail",
-      headline = "Check Last Background Run before retrying.",
-    })
+    stopped.items[#stopped.items + 1] = Pane.reveal(tostring(result))
+    view(stopped)
   end
   if dismissed then
     Pane.navigate_back(o)

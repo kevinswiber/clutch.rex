@@ -576,6 +576,62 @@ T.test("review queue prioritizes pending decisions and only offers a bound Build
   end)
 end)
 
+T.test("the picker keeps a deferred build and an approved update on the same plugin distinct", function()
+  fixture(function(f)
+    f.no_pane = true
+    local pending = {
+      name = "both",
+      installed = true,
+      revision = true,
+      revision_grant = ("a"):rep(64),
+      full_commit = ("b"):rep(40),
+      approved_proposal = { target = "update", commit = ("c"):rep(40) },
+      needs_build = "pending",
+      has_build = true,
+    }
+    f.replace(Manage, "status", function()
+      f.on_host()
+      return { root = "/plugins", to_clean = {}, review_site = "site", plugins = { pending } }
+    end)
+    local function select_row(index)
+      f.run("clutch_revision", {
+        "remote",
+        function(menu)
+          eq(#menu.items, 2)
+          eq(menu.items[1].title, "Build approved revision · both")
+          eq(menu.items[2].title, "Recheck Update · both")
+          check(menu.items[1].id ~= menu.items[2].id)
+          return menu.items[index].id
+        end,
+      })
+      local job = f.jobs[#f.jobs]
+      check(job.remote)
+      eq(job.args.plugin, "both")
+      eq(job.args.site, "site")
+      eq(job.args.token, nil)
+      return job.args
+    end
+    local review = select_row(2)
+    eq(review.action, "review")
+    eq(review.target, "update")
+    eq(review.grant, nil)
+    local build = select_row(1)
+    eq(build.action, "build")
+    eq(build.grant, pending.revision_grant)
+    eq(build.target, nil)
+    eq(#f.jobs, 2)
+    pending.needs_build, pending.approved_proposal = nil, nil
+    f.run("clutch_revision", {
+      "remote",
+      function(menu)
+        check(menu.placeholder:find("More targets in Plugins: Manage", 1, true))
+        eq(menu.items[1].title, "Check for changes · both")
+      end,
+    })
+    eq(#f.jobs, 2)
+  end)
+end)
+
 T.test("approved proposals offer a host-bound recheck without counting another decision", function()
   fixture(function(f)
     local waiting = {
@@ -596,6 +652,7 @@ T.test("approved proposals offer a host-bound recheck without counting another d
         eq(menu.items[2].id, "revisions")
         eq(menu.items[2].detail, nil)
         check(menu.items[2].subtitle:find("3 approved", 1, true))
+        check(not menu.items[2].subtitle:find("0 to", 1, true))
         return "revisions"
       end,
       function(menu)

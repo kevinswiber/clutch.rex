@@ -172,7 +172,10 @@ In [a plugin revision review](operations.md#approving-plugin-revisions),
 press Enter after each command. Use `a` to open the confirmation, then
 type `approve` to grant approval. Use `s` to skip a review or `q` to close.
 Enter alone never approves. When offered, use capital `B` to build the
-approved checkout or `n` to review the next plugin.
+approved checkout or `n` to review the next plugin. To return to a
+remaining task, type its number and press Enter. Choose `r` for the
+named review, `B` for the named build or `t` to return to the list.
+Use `m` and `p` to change pages. Press Enter after each choice.
 
 After a background run finishes, type `q` and press Enter to close the pane. Pressing
 Enter while the run is working won't dismiss its result.

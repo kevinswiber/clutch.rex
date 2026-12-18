@@ -32,6 +32,7 @@ else
       { name = "null", url = one.url, lazy = true, build = "echo private-argument > ok.txt" },
       { name = "1e3", url = two.url, lazy = true },
     }
+    spec[#spec + 1] = { name = "missing", url = T.make_repo("third", "extra").url, lazy = true }
     local by = root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;"
     assert(
       Fs.write_file(
@@ -94,7 +95,7 @@ else
       local source = [=[
         local job = assert(rex.invoke("clutch_revision", {plugin = "null", action = "review", target = "current"}))
         assert(job.started and job.review_site, "missing review")
-        local input, output, clock = {"a","approve","B","n","s","q"}, {}, 0
+        local input, output, clock = {"a","approve","n","s","n","a","approve","2","B","q"}, {}, 0
         local rc = require("clutch.script").main({
           cmd = "review", pane = true, job = job.id, job_state = rex.args.state,
           plugin = "Null", review = "current", site = job.review_site,
@@ -110,7 +111,8 @@ else
         local text = table.concat(output)
         assert(rc == 0 and #input == 0, text)
         for _, expected in ipairs({"[a] Approve", "Build required", "[B] Build null", "Ready on demand",
-            "Review next · 1e3", "Skipped this review"}) do
+            "Review next · 1e3", "Skipped this review", "[n] Review install · missing",
+            "1 to review · 1 approved to apply · 1 to build", "Recheck Install · missing"}) do
           assert(text:find(expected, 1, true), text)
         end
         assert(not text:find("private-argument", 1, true))
@@ -119,6 +121,7 @@ else
       assert(Fs.write_file(driver, ("package.path=%q..package.path\n"):format(by) .. source))
       local result = assert(server.exec({ "do", driver, "state=" .. opts.state_dir }, 45))
       check(result.ok, result.stderr .. result.stdout)
+      check(not Fs.present(Util.join(opts.root, "missing")), "Navigation and approval must leave Install separate")
       eq(Util.trim(assert(Fs.read_file(Util.join(dir, "ok.txt")))), "private-argument")
     end)
   end)

@@ -483,8 +483,22 @@ sync the shell loaders again to resume automatic hook loading.
 4. If the pane says **Build required**, press `B` to build this plugin.
    A previous build from before you enabled approval needs to run once
    under the new grant. Otherwise look for **Active**, **Ready on demand**
-   or the reason the plugin is still waiting. Press `n` for the next
-   installed plugin awaiting approval when offered, or `q` to close.
+   or the reason the plugin is still waiting.
+5. The result lists the remaining reviews, approved operations and builds
+   on this installation. Press `n` for the next installed review, then a
+   missing plugin's install review. Skipped items stay on the list. The
+   shortcut passes over them until you reopen the pane.
+
+**To return to a task**, press its number for details. Use `m` and `p`
+to page through longer lists. Press `r` to start the named review or
+recheck, capital `B` for the named build, or `t` to go back. Choosing a
+number or changing pages never starts a job. Install, Update and Restore
+remain separate operations.
+
+Press `q` to close. To resume later, or if a pane cannot open, return to
+**Plugins: Review Plugin Revisions…** on the same host. If you switched
+panes while the job ran, focus the original pane to continue. If the
+connection, installation or task changed, check Status before proceeding.
 
 To decline, press `s` for **Skip this review**. This discards the pending
 review and keeps earlier approvals. You can review it again later. Pressing
