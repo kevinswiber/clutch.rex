@@ -244,7 +244,7 @@ local function run_build(plugin, commit)
   if incomplete then
     return false, "Not building: " .. incomplete .. " (run Plugins: Update or Plugins: Restore)"
   end
-  commit = commit or Git.head_commit(plugin.dir)
+  commit = commit or Git.current_commit(plugin.dir)
   local pok, perr = save_pending(plugin, commit)
   if not pok then
     return false, perr
@@ -588,7 +588,7 @@ local function finish_submodules(plugin, summary, list)
   if plugin.build and not Builds.exempt(plugin) then
     -- The build must run once the mark is gone: record that first, so an older success record
     -- for this commit can't let the plugin load if this run stops in between.
-    ok, err = save_pending(plugin, Git.head_commit(plugin.dir))
+    ok, err = save_pending(plugin, Git.current_commit(plugin.dir))
   end
   if ok then
     attempt(plugin.name, plugin.dir, "submodule setup")
@@ -1574,7 +1574,8 @@ function M.check(opts)
   local ns = Git.check_ns()
 
   for _, plugin in ipairs(plugins) do
-    local reason, rec = Builds.needs_build(plugin)
+    local commit = plugin.build and plugin._.installed and not Builds.exempt(plugin) and Git.current_commit(plugin.dir)
+    local reason, rec = Builds.needs_build(plugin, commit or nil)
     if reason then
       summary.needs_build[#summary.needs_build + 1] = {
         name = plugin.name,
@@ -1743,7 +1744,7 @@ local function build_unlocked(opts)
       summary.skipped[#summary.skipped + 1] = plugin.name
     elseif opts.reported and opts.reported[plugin.name] and Git.submodules_incomplete(plugin) then
       summary.skipped[#summary.skipped + 1] = plugin.name
-    elseif not all and not Builds.needs_build(plugin) then
+    elseif not all and not Builds.needs_build(plugin, Git.current_commit(plugin.dir)) then
       summary.up_to_date[#summary.up_to_date + 1] = plugin.name
     else
       local ok, err = run_build(plugin)
@@ -1812,7 +1813,7 @@ local function locked(fn, fields)
       local ok, res = pcall(function()
         -- Plugins installed before build tracking get a record before anything changes them,
         -- and plugins this operation installed without a `build` get one afterwards. (Each
-        -- operation refreshes `plugin._.installed` itself; `adopt` only reads files.)
+        -- operation refreshes `plugin._.installed` itself.)
         Builds.adopt()
         local r = fn(opts)
         Builds.adopt()
@@ -2027,6 +2028,7 @@ function M.verify(opts)
   for _, plugin in ipairs(plugins) do
     if not plugin._.is_local and not plugin.virtual then
       local plugin_issues = {}
+      local commit
       local ok_url, uerr = Git.validate_url(plugin.url)
       if not ok_url then
         plugin_issues[#plugin_issues + 1] = uerr
@@ -2037,6 +2039,7 @@ function M.verify(opts)
         plugin_issues[#plugin_issues + 1] = "not a git repository"
       else
         local info = Git.info(plugin.dir) or {}
+        commit = info.commit
         local origin = Git.get_origin(plugin.dir)
         if plugin.url and origin and origin ~= plugin.url then
           plugin_issues[#plugin_issues + 1] = "origin URL mismatch (" .. origin .. " ~= " .. plugin.url .. ")"
@@ -2067,7 +2070,7 @@ function M.verify(opts)
           end
         end
       end
-      local needs_build, rec = Builds.needs_build(plugin)
+      local needs_build, rec = Builds.needs_build(plugin, commit)
       if needs_build then
         plugin_issues[#plugin_issues + 1] = "needs build: "
           .. needs_build

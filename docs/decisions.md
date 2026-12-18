@@ -457,6 +457,12 @@ without starting git. Plugins loaded from `dir`/`dev`, symlinks, and clutch.rex 
 held back. Existing installs with no record are adopted as built at their current commit.
 `cmd=build` builds only what needs it (`force=true` for everything); sync builds what needs it.
 
+Revisited 2026-12-17 for Git reftable. Management operations resolve the current commit
+with a bounded, offline Git read when the file reader cannot resolve it. Adoption, explicit
+builds and submodule recovery retain that commit in their records. Config loading keeps
+its process-free reader, so commit-only drift in reftable is detected by management operations.
+Existing installations without a build record keep the same adoption policy.
+
 Revisited 2026-12-10: adoption must never pick up a checkout clutch.rex itself just made. Install
 now writes a `pending` record (needs a build: "the build has not run yet") before moving a new
 checkout into place, so a run that dies between the move and the build leaves the plugin held
@@ -1233,12 +1239,14 @@ untracked), and a merge in progress.
       its directory is there, its `.git` kind and HEAD, why it would be held back, from the
       discard record, the submodule mark, and builds.json as on disk, and under
       `strict_lockfile` the commit its lockfile entry pins; for clutch.rex its directory,
-      `.git` kind and HEAD) is read from disk with file opens only (`clutch.manage.state`, no
-      module caches) when the outermost operation takes the lock, and again when it ends, on
+      `.git` kind and HEAD) is read from disk without module caches (`clutch.manage.state`,
+      with a local Git fallback for HEAD when needed, including reftable). The outermost
+      operation compares the state when it takes the lock with the state when it ends, on
       return and on raise. Each difference becomes a change (`state`, naming the plugin and
       what differed). A cleanup that fails, a write with no note, or a stale cache can't hide
-      a change to state. After a lost lock the second read runs without the lock; a
-      difference the new owner made costs one extra reload. An unreadable state file makes
+      a change to state. After a lost lock a change by the new owner can cost one extra
+      reload. If HEAD needs the Git fallback, losing the lock stops that read and the run
+      requests a reload because the state is unknown. An unreadable state file makes
       the snapshot uncertain and requests a reload. An unreadable or malformed build-record
       file also blocks adoption and holds back managed plugins that declare builds. Missing
       records retain the existing adoption behavior.
@@ -1458,6 +1466,13 @@ is put back. A failure after HEAD moved is reported with `moved`. The file/direc
 with `core.ignorecase` both on and off. The oldest git the forced discard is tested against is
 2.34.1 (Ubuntu 22.04, the `force*` suites under LuaJIT); the whole suite runs on 2.43.0
 (Ubuntu 24.04) and on Apple's 2.54.
+
+Revisited 2026-12-17 for Git reftable. The private Git directory gets its own `reftable`
+directory before any Git command uses it. Git writes its private HEAD with `update-ref
+--no-deref` both at initialization and after saving the edits. The common checkout's HEAD,
+branch, HEAD reflog and index stay untouched during preparation. File refs use the same
+steps and ignore the empty table directory. `tests/reftable_spec.lua` checks both backends
+when supported and failed preparation before the working tree changes.
 
 **Trade-offs:** A forced discard runs about a dozen git commands (plus `link` and a `find` to
 sweep) per plugin with local changes; a failed checkout runs three more to see whether
