@@ -2190,10 +2190,10 @@ T.test("ui: pickers use Rex's own icons, flag what needs attention, and hold not
   end
 
   local plugins = {
-    plugin("fine", { loaded = true, full_commit = string.rep("a", 40) }),
-    plugin("lazy", { lazy = true }),
+    plugin("fine", { loaded = true, full_commit = string.rep("a", 40), has_build = true, build = { ok = true } }),
+    plugin("lazy", { lazy = true, has_build = false }),
     plugin("missing", { installed = false }),
-    plugin("unbuilt", { needs_build = "the build has not run yet", build = { error = "exit 2" } }),
+    plugin("unbuilt", { has_build = true, needs_build = "the build has not run yet", build = { error = "exit 2" } }),
     plugin("partial", { incomplete = "x", checkout_incomplete = true, held_back = true }),
     plugin("held", {
       held_back = true,
@@ -2203,7 +2203,7 @@ T.test("ui: pickers use Rex's own icons, flag what needs attention, and hold not
     }),
     plugin("bad", { error = "boom" }),
     plugin("dangling", { installed = false, broken = "points nowhere" }),
-    plugin("here", { local_plugin = true, loaded = true }),
+    plugin("here", { local_plugin = true, loaded = true, has_build = true }),
     plugin("clutch.rex", { me = true, managed = false, skip_reason = "its checkout is a symlink", loaded = true }),
   }
   local saved = { Manage.status, Manage.log, Job.last }
@@ -2256,11 +2256,12 @@ T.test("ui: pickers use Rex's own icons, flag what needs attention, and hold not
       assert_eq(picks[3].items[1].detail, "doesn't update itself")
       UI.show_plugin_detail(plugins[1])
       assert_eq(ids(picks[4]), "details preview update log restore build")
+      assert_eq(picks[4].items[6].title, "Rebuild fine")
       assert_eq(picks[4].items[2].title, "Preview Update")
       assert_true(picks[4].items[2].subtitle:find("run log", 1, true))
       assert_eq(picks[4].items[1].detail, nil)
       UI.show_plugin_detail(plugins[3])
-      assert_eq(ids(picks[5]), "details install build")
+      assert_eq(ids(picks[5]), "details install")
       UI.show_plugin_detail(plugins[9])
       assert_eq(ids(picks[6]), "details build")
       plugins[10].managed = true
@@ -2268,10 +2269,16 @@ T.test("ui: pickers use Rex's own icons, flag what needs attention, and hold not
       assert_eq(ids(picks[7]), "details self-update restore log")
       assert_eq(picks[7].items[1].detail, nil)
       plugins[10].managed = false
-      UI.show_plugin_detail(plugin("pinned", { pin = true, full_commit = plugins[1].full_commit }))
-      assert_eq(ids(picks[8]), "details update log restore build")
+      UI.show_plugin_detail(plugin("pinned", { pin = true, has_build = false, full_commit = plugins[1].full_commit }))
+      assert_eq(ids(picks[8]), "details update log restore")
       UI.show_plugin_detail(plugins[2])
-      assert_eq(ids(picks[9]), "details update log restore build", "no Git commit to preview")
+      assert_eq(ids(picks[9]), "details update log restore", "no Git commit to preview and no build")
+      UI.show_plugin_detail(plugins[4])
+      assert_eq(picks[10].items[#picks[10].items].title, "Build unbuilt")
+      UI.show_plugin_detail(plugin("waiting", { revision = true, revision_hold = "Review", has_build = true }))
+      assert_eq(ids(picks[11]), "details revision update log restore", "cannot build a held revision")
+      UI.show_plugin_detail(plugin("older-host"))
+      assert_eq(ids(picks[12]), "details update log restore build", "older hosts omit has_build")
 
       -- Every other picker, for its icons: the hub, and what the reports and results are
       -- when the pane can't open.

@@ -1,3 +1,4 @@
+local Approval = require("clutch.manage.approval")
 local Config = require("clutch.core.config")
 local Source = require("clutch.core.source")
 local Spec = require("clutch.core.spec")
@@ -73,6 +74,17 @@ function M.apply_config_fields(plugin)
   end
 end
 
+-- A lazy trigger may have been registered before an approval was revoked.
+-- Never fall through to the inline callback after refusing activation.
+local function activate(plugin, loader, reason)
+  if not plugin._.loaded then
+    loader.load(plugin, reason)
+    if Approval.enabled() and not plugin._.loaded then
+      error("Plugin `" .. plugin.name .. "` is held back. Check Plugins: Status and reload", 0)
+    end
+  end
+end
+
 --- Register declarative `actions` for a plugin.
 --- For lazy plugins, wraps `run` so the plugin loads on first invocation.
 ---@param plugin table
@@ -92,8 +104,8 @@ function M.register_actions(plugin, loader, is_lazy)
         action_def.title = action_def.title or def.name
 
         action_def.run = function(ctx, args)
-          if is_lazy and not plugin._.loaded then
-            loader.load(plugin, { action = def.name })
+          if is_lazy then
+            activate(plugin, loader, { action = def.name })
           end
           if type(real_run) == "function" then
             return real_run(ctx, args)
@@ -138,9 +150,7 @@ function M.register_keys(plugin, loader, is_lazy)
         if is_lazy and not plugin._.loaded then
           if type(k.target) == "function" then
             rex.bind(k.key, function(ctx, ev)
-              if not plugin._.loaded then
-                loader.load(plugin, { key = k.key })
-              end
+              activate(plugin, loader, { key = k.key })
               return k.target(ctx, ev)
             end)
           elseif type(k.target) == "string" then
@@ -157,9 +167,7 @@ function M.register_keys(plugin, loader, is_lazy)
               end
             else
               rex.bind(k.key, function()
-                if not plugin._.loaded then
-                  loader.load(plugin, { key = k.key })
-                end
+                activate(plugin, loader, { key = k.key })
                 if type(rex.invoke) == "function" then
                   -- A string: this closure is only made in the string branch above.
                   return rex.invoke(k.target --[[@as string]], k.args or {})

@@ -53,6 +53,7 @@ M.TITLES = {
   restore = "Restore from Lockfile",
   build = "Build",
   check = "Check for Updates",
+  revision = "Revision Approval",
   status = "Status",
   verify = "Verify Integrity",
   health = "Health Check",
@@ -131,10 +132,12 @@ end
 ---@field alive? fun(pid: number): boolean (default: `Job.alive`)
 
 --- Follow a run until it ends. Returns 0 when it succeeded, 1 otherwise.
----@param o? {id?: string, back_client?: string, desktop_record?: string, host?: string, pane?: boolean, keys?: boolean, blocked?: string} the run (default: the latest), whether this is the pane, whether it may poll for keys, and the command that didn't start because this run was going
+---@param o? {id?: string, back_client?: string, desktop_record?: string, host?: string, pane?: boolean, keys?: boolean, blocked?: string, follow?: boolean} follow returns a completed background job to another view
 ---@param env? ClutchWatchEnv
+---@param refocus? fun(sleep?: fun(seconds: number)) shared across the steps of one viewer
 ---@return integer
-function M.main(o, env)
+---@return table? finished Only on success with a verified launcher exit.
+function M.main(o, env, refocus)
   o, env = o or {}, env or {}
   local e = Pane.env(env)
   local write, sleep, now, key = e.write, e.sleep, e.now, e.key
@@ -144,7 +147,7 @@ function M.main(o, env)
   local alive = env.alive or Job.alive
   local pane = o.pane == true
   local keys = pane and o.keys == true
-  local refocus = Pane.focuser(pane, e.focus)
+  refocus = refocus or Pane.focuser(pane, e.focus)
 
   local id = o.id
   if not id then
@@ -175,6 +178,9 @@ function M.main(o, env)
     if pane and s then
       step = s
       return
+    end
+    if o.follow then
+      return -- the review pane renders the structured result, never the log
     end
     if pane then
       erase()
@@ -344,7 +350,7 @@ function M.main(o, env)
       -- Other keys are read and dropped, so none is left over for the prompt at the end.
       local k = key()
       while k ~= nil do
-        if k == "q" or k == "Q" or k == "\3" then
+        if k == "q" or k == "Q" or k == "\3" or (o.follow and k == "esc") then
           erase()
           write(Pane.SHOW_CURSOR)
           Pane.navigate_back(o)
@@ -371,6 +377,35 @@ function M.main(o, env)
 
   ---@cast how -?
   local ok, headline, detail = M.outcome(st, how, now())
+  if o.follow then
+    -- The launcher creates this file before it writes the number. Allow
+    -- a short window for that write, never assume an empty file is zero.
+    local exit
+    if ok and how == "exit" then
+      for attempt = 1, 4 do
+        if attempt > 1 then
+          sleep(M.POLL_SECONDS)
+        end
+        exit = Fs.read_all(Job.exit_path(id), 32)
+        if exit and exit:find("%S") then
+          break
+        end
+      end
+    end
+    if ok and exit and exit:match("^%s*0%s*$") and st.id == id and st.finished_at then
+      report(true)
+      return 0, st
+    end
+    if ok then
+      ok, headline = false, "Could not confirm a successful exit. Check Last Background Run."
+    end
+    for line in tostring(st.summary or ""):gmatch("[^\n]+") do
+      write(M.clean(line) .. "\n")
+    end
+    if st.reload_error then
+      write("Reload failed: " .. M.clean(tostring(st.reload_error)) .. "\n")
+    end
+  end
   if pane then
     write("\n" .. (ok and (GREEN .. "✓ ") or (RED .. "✗ ")) .. headline .. RESET .. "\n")
   else
@@ -380,7 +415,7 @@ function M.main(o, env)
     write(detail .. "\n")
   end
   if not ok and log then
-    write((pane and DIM or "") .. "Log: " .. log .. (pane and RESET or "") .. "\n")
+    write((pane and DIM or "") .. "Log: " .. M.clean(log) .. (pane and RESET or "") .. "\n")
   end
   report(ok)
   close()

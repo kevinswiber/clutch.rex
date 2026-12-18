@@ -330,6 +330,8 @@ local function plugin_state(p)
     return "missing", 3, "yellow", nil
   elseif p.incomplete then
     return p.held_back and "held back" or "incomplete", 4, "yellow", held(p, incomplete_reason(p))
+  elseif p.revision_hold then
+    return "held back", 5, "yellow", held(p, one_line(p.revision_hold))
   elseif p.needs_build then
     local reason = "needs build: " .. one_line(p.needs_build)
     if p.build and p.build.error then
@@ -558,6 +560,13 @@ local function status_plugin(res, name)
       view.headline = blocked and (blocked .. ": the checkout is incomplete") or "The checkout is incomplete"
     end
   end
+  if p.revision then
+    fact(
+      "revision",
+      p.revision_hold and one_line(p.revision_hold) or "approved on this installation",
+      p.revision_hold and "yellow" or "green"
+    )
+  end
   if p.needs_build then
     if not (p.build and p.build.error and p.needs_build == BUILD_FAILED) then
       fact("build", "needs to run: " .. one_line(p.needs_build), "yellow")
@@ -568,7 +577,7 @@ local function status_plugin(res, name)
   end
   if p.dependency_hold then
     fact("dependencies", one_line(p.dependency_hold), "yellow")
-  elseif p.held_back and not p.incomplete and not p.needs_build then
+  elseif p.held_back and not p.incomplete and not p.needs_build and not p.revision_hold then
     fact("held back", held_over(p), "yellow")
     if not view.mark then
       view.mark, view.headline = "warn", blocked .. " until the Rex config reloads"

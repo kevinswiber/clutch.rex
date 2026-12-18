@@ -31,6 +31,8 @@ M.USAGE = table.concat({
   "",
   "commands: sync, install, update, self-update, clean, restore, build, check, status, verify, health",
   "  self-update     update clutch.rex itself (also part of update and sync)",
+  "  revision        one plugin: action=review target=current|install|update|restore",
+  "                  action=approve|skip token=TOKEN from the review, or action=revoke",
   "  watch           follow a background run's output until it ends (job=ID, default: the latest)",
   "  report          show what the running Rex server reports: report=status (plugin=NAME: one",
   "                  plugin in detail), health, verify, profile, log (limit=N commits of each",
@@ -40,7 +42,7 @@ M.USAGE = table.concat({
   "  plugin=NAME     only these plugins (comma-separated)",
   [[                  for numeric, boolean or null names use --args '{"cmd":"update","plugin":"null"}']],
   "  preview=true    check: compare commits for one installed, unpinned plugin",
-  "  show_build=true check preview: show command arguments in foreground text only",
+  "  show_build=true preview or revision review: show command arguments in foreground text only",
   "  force=true      update/restore/sync: discard local changes in plugin checkouts",
   "                  build: rebuild every plugin, not only those that need it",
   "  dry_run=true    clean: list what would be removed",
@@ -163,6 +165,16 @@ local function run(cmd, args)
     return Manage.restore({ plugins = plugins, force = force })
   elseif cmd == "build" then
     return Manage.build({ plugins = plugins, force = force })
+  elseif cmd == "revision" then
+    return Manage.revision({
+      plugin = args.plugin,
+      action = args.action,
+      target = args.target,
+      token = args.token,
+      grant = args.grant,
+      site = args.site,
+      job = Job.valid_id(args.job) and args.job or nil,
+    })
   elseif cmd == "check" then
     if args.preview == true then
       return Manage.check({ plugins = args.plugin, preview = true })
@@ -202,6 +214,8 @@ function M.changed(cmd, res)
     return not res.dry_run and n(res.removed) > 0
   elseif cmd == "restore" then
     return n(res.restored) > 0 or n(res.installed) > 0 or n(res.built) > 0
+  elseif cmd == "revision" then
+    return (res.saved == true and res.action ~= "skip") or n(res.built) > 0
   elseif cmd == "build" then
     return n(res.built) > 0
   end
@@ -407,21 +421,62 @@ end
 function formatters.build(lines, res)
   add_names(lines, "built", res.built)
   if n(res.up_to_date) > 0 then
-    add(lines, "current", tostring(#res.up_to_date) .. " already built for their commit (force=true rebuilds)")
+    add(
+      lines,
+      "current",
+      tostring(#res.up_to_date) .. " already built for their commit · " .. table.concat(res.up_to_date, ", ")
+    )
+  end
+  for _, name in ipairs(res.skipped or {}) do
+    if res.skip_reasons and res.skip_reasons[name] then
+      add(lines, "skipped", name .. " · " .. res.skip_reasons[name])
+    end
   end
   add_failed(lines, res)
 end
 
 local STATUSES = { A = "added", D = "deleted", M = "modified", T = "type" }
 
+-- Keep the machine-readable build kinds and the approval digest unchanged.
+function M.build_label(kind)
+  return (kind:gsub("argv", "Command with arguments"))
+end
+
 local function show_preview(lines, p)
   add(lines, "preview", p.name .. " on " .. p.host)
+  if p.up_to_date then
+    local status = "Up to date · Already approved"
+    if p.build_status == "succeeded" then
+      status = status .. " · Build succeeded"
+    end
+    add(lines, "status", status)
+    if p.build_status == "required" then
+      add(lines, "build", "Build required. Run Plugins: Build.")
+    elseif p.build_status == "unknown" then
+      add(lines, "build", "Build status unavailable. Check Plugins: Status.")
+    end
+    add(lines, "source", p.source)
+    add(lines, "current", p.current)
+    add(lines, "scope", "Committed revision only. Local edits excluded.")
+    return
+  end
   add(lines, "source", p.source)
-  add(lines, "current", p.current)
+  add(lines, "current", p.current or "not installed")
   add(lines, "proposed", p.target)
-  add(lines, "build", p.build)
-  add(lines, "scope", "Committed changes only. Excludes local edits. Update may resolve a newer commit.")
-  if p.current == p.target then
+  add(lines, "build type", M.build_label(p.build))
+  if p.build_id then
+    add(lines, "build hash", p.build_id)
+    add(lines, "submodules", p.submodules and "enabled" or "disabled")
+    add(
+      lines,
+      "scope",
+      p.from_empty and "Compared to an empty tree. Local edits excluded."
+        or "Committed changes only. Local edits excluded."
+    )
+  else
+    add(lines, "scope", "Committed changes only. Excludes local edits. Update may resolve a newer commit.")
+  end
+  if p.current == p.target and not p.from_empty then
     add(lines, "current", "Already at the proposed commit")
     return
   end
@@ -442,6 +497,51 @@ local function show_preview(lines, p)
   elseif #p.changes == 0 then
     add(lines, "files", "No committed file changes")
   end
+end
+
+-- Render the exact preview carried by a completed review. The decision
+-- pane never needs to extract values from the text of a summary.
+function M.review_lines(preview)
+  local lines = {}
+  show_preview(lines, preview)
+  local items = {}
+  for i, line in ipairs(lines) do
+    items[i] = { text = line, literal = true, indent = 13 } -- the text column in add()
+  end
+  return items
+end
+
+function formatters.revision(lines, res)
+  if res.action == "build" then
+    return formatters.build(lines, res)
+  end
+  if res.preview then
+    show_preview(lines, res.preview)
+    if res.token then
+      add(lines, "review", res.target .. " on " .. res.host .. ". No permission granted.")
+      add(lines, "token", res.token)
+      add(lines, "next", "Use Approve or Skip with this token on the same host. Approval does not run the operation.")
+    end
+  elseif res.saved then
+    local actions = { approve = "approved", skip = "skipped", revoke = "revoked" }
+    add(lines, actions[res.action], res.name .. " on " .. res.host .. (res.commit and (" " .. res.commit) or ""))
+    if res.action == "approve" then
+      if res.target == "current" then
+        if res.needs_build then
+          add(lines, "build", "Run Plugins: Build for " .. res.name)
+        else
+          add(lines, "status", "No build needed")
+        end
+      else
+        local operation = ({ install = "Install", update = "Update", restore = "Restore" })[res.target]
+        add(lines, "next", "Run " .. operation .. " separately. It resolves the target again and requires approval.")
+      end
+    end
+  end
+  if res.shell_error then
+    add(lines, "FAILED", "Decision saved, but the shell loaders could not be regenerated: " .. res.shell_error)
+  end
+  add_failed(lines, res)
 end
 
 function formatters.check(lines, res)
@@ -503,6 +603,9 @@ function formatters.status(lines, res)
       state = state .. (p.held_back and ", not loaded" or "") .. ", " .. p.incomplete
     elseif p.needs_build then
       state = state .. (p.held_back and ", not loaded" or "") .. ", needs build: " .. p.needs_build
+    end
+    if p.revision then
+      state = state .. ", " .. (p.revision_hold or "revision approved")
     end
     if p.dependency_hold then
       state = state .. ", held back. " .. p.dependency_hold
@@ -569,7 +672,9 @@ function M.format(cmd, res)
     local key = tostring(c.list) .. "\0" .. tostring(c.name)
     if not seen[key] then
       seen[key] = true
-      if c.list == "held_back" and not built[c.name] then
+      if c.list == "approval" and not res.saved then
+        add(lines, "changed", tostring(c.name) .. " (revision decision saved)")
+      elseif c.list == "held_back" and not built[c.name] then
         add(lines, "held back", tostring(c.name) .. " (its build hasn't finished; run Plugins: Build)")
       elseif c.list == "marked" then
         add(lines, "held back", tostring(c.name) .. " (its submodule mark couldn't be removed; run Plugins: Update)")
@@ -686,7 +791,7 @@ local function add_raised(res, cmd, steps, c)
 end
 
 --- Kinds of change that no summary list holds: `M.format` shows them on their own lines.
-local NOTE_ONLY = { held_back = true, marked = true, pinned = true, attempted = true, state = true }
+local NOTE_ONLY = { approval = true, held_back = true, marked = true, pinned = true, attempted = true, state = true }
 
 --- The result of an operation that raised `err` after it changed checkouts (see
 --- `Git.partial_error`): a summary for `cmd` that fails, and reports those changes, so the run
@@ -766,6 +871,7 @@ end
 ---@field print? fun(s: string) where output goes (default: `print`)
 ---@field reload? fun(): table reloads the Rex config (default: `M.reload`)
 ---@field watch? ClutchWatchEnv what `cmd=watch` runs with (see `clutch.watch`)
+---@field review? table the decision pane's viewer environment
 ---@field report? ClutchReportEnv what `cmd=report` runs with (see `clutch.report`)
 
 --- Run the script. Returns the process exit status.
@@ -790,7 +896,21 @@ main = function(args, opts)
   -- `rex do` has a console: the terminal's, the pane's, or a background run's hidden one.
   Process.has_console = true
   local cmd = args.cmd
-  if (args.preview or args.show_build) and (cmd ~= "check" or args.preview ~= true) then
+  if
+    cmd ~= "revision"
+    and (
+      args.action ~= nil
+      or args.token ~= nil
+      or args.target ~= nil
+      or args.grant ~= nil
+      or (cmd ~= "review" and args.site ~= nil)
+    )
+  then
+    out("clutch.rex: revision decisions require cmd=revision plugin=NAME")
+    return 2
+  end
+  local reviewing = cmd == "revision" and args.action == "review" and not args.preview
+  if (args.preview or args.show_build) and not reviewing and (cmd ~= "check" or args.preview ~= true) then
     out("clutch.rex: preview requires cmd=check plugin=NAME preview=true")
     return 2
   end
@@ -798,7 +918,7 @@ main = function(args, opts)
   -- the server has focused the layer. Repeating that focus is a no-op.
   -- Start the layer unfocused and let the viewer make the first transition
   -- once the picker has closed. Only the viewer waits, never the action.
-  if (cmd == "report" or cmd == "watch") and args.pane == true then
+  if (cmd == "report" or cmd == "watch" or cmd == "review") and args.pane == true then
     if not Platform.windows and os.getenv("CLUTCH_PANE_KEYS") == "1" then
       args.keys = true
     end
@@ -815,6 +935,13 @@ main = function(args, opts)
     return require("clutch.desktop").home()
   elseif cmd == "watch" then
     return watch(args, opts)
+  elseif cmd == "review" then
+    if args.pane ~= true or not Job.valid_id(args.job) or type(args.job_state) ~= "string" or args.job_state == "" then
+      out("clutch.rex: open a plugin review from the Command Palette")
+      return 2
+    end
+    Job.pin(Util.norm(args.job_state))
+    return require("clutch.review").main(args, opts.review)
   elseif cmd == "report" then
     return report(args, opts)
   end
@@ -937,6 +1064,18 @@ main = function(args, opts)
     summary = M.format(cmd, res),
     reload = will_reload,
   }
+  if cmd == "revision" then
+    status.review = not failed and res.display or nil
+    status.action, status.plugin = res.action, res.name
+    res.display = nil
+  elseif cmd == "build" then
+    status.plugin = args.plugin
+    status.selection = args.plugin and "named" or "all"
+    status.force = args.force == true
+    local scope = args.plugin and ("Named build · " .. require("clutch.pane").reveal(args.plugin))
+      or (status.force and "Rebuild all plugins" or "Pending builds across all plugins")
+    status.summary = "  scope      " .. scope .. "\n" .. status.summary
+  end
 
   -- Report before reloading: the reload can start the next background run, which becomes the
   -- latest and takes over the log.

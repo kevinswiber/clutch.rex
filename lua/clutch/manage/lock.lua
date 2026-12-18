@@ -1,3 +1,4 @@
+local Approval = require("clutch.manage.approval")
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
@@ -198,7 +199,7 @@ local function update(opts)
       -- Every writer must leave Restore its previous pin until recovery.
       keep_pin[plugin.name] = Git.incomplete_reason(plugin) ~= nil or not Git.origin_matches(plugin)
       local info = not keep_pin[plugin.name] and Git.info(plugin.dir)
-      if info and info.commit then
+      if info and info.commit and Approval.check(plugin, info.commit) then
         has_managed = true
         M.lock[plugin.name] = {
           branch = info.branch or Git.get_branch(plugin),

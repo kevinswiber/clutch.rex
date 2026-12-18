@@ -88,6 +88,9 @@ function M.register()
       args = spec.args,
       run = function(ctx, args)
         args = args or {}
+        if args.action ~= nil or args.token ~= nil or args.target ~= nil or args.grant ~= nil or args.site ~= nil then
+          error("Revision decisions require clutch_revision", 0)
+        end
         if spec.cmd ~= "check" and (args.preview or args.show_build) then
           error("Preview Update requires clutch_check with preview=true", 0)
         end
@@ -192,6 +195,33 @@ function M.register()
     args = { plugin = "string?", preview = "boolean?" },
     script_args = function(args)
       return { plugin = args.plugin, preview = args.preview == true or nil }
+    end,
+  })
+
+  register({
+    name = "clutch_revision",
+    title = "Plugins: Review Plugin Revisions…",
+    description = "Review, approve, skip or revoke an exact Git revision and build on this host.",
+    category = category,
+    keywords = "plugins clutch approval revision trust build",
+    args = {
+      plugin = "string?",
+      action = "string?",
+      target = "string?",
+      token = "string?",
+      grant = "string?",
+      site = "string?",
+    },
+    run = function(ctx, args)
+      args = args or {}
+      if UI.is_interactive(ctx) and not args.plugin then
+        return UI.show_revisions(ctx)
+      end
+      local res = Host.start(ctx, "revision", args)
+      if UI.is_interactive(ctx) then
+        UI.show_started("Plugins: Revision", res, ctx, args)
+      end
+      return res
     end,
   })
 

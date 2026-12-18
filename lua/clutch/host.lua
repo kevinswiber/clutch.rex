@@ -149,12 +149,22 @@ local function perform(ctx, op, a)
     local change = op == "approve" and Manage.shell_approve or Manage.shell_revoke
     local ok, err, saved = change(a.plugin, a.shell)
     return { ok = ok == true, error = err, saved = saved == true or nil }
+  elseif op == "revision" then
+    local result = Job.start(
+      "revision",
+      { plugin = a.plugin, action = a.action, target = a.target, token = a.token, grant = a.grant, site = a.site },
+      { ctx = ctx }
+    )
+    if result.started and a.action == "review" then
+      result.review_site = require("clutch.manage.approval").site()
+    end
+    return result
   elseif op == "preview" then
     return Job.start("check", { plugin = a.plugin, preview = true }, { ctx = ctx })
-  elseif op == "start" and Job.COMMANDS[a.cmd] then
+  elseif op == "start" and a.cmd ~= "revision" and Job.COMMANDS[a.cmd] then
     return Job.start(a.cmd, { plugin = a.plugin, force = a.force, reload = a.reload }, { ctx = ctx })
   elseif op == "watch" and Job.valid_id(a.job) and (not a.blocked or Job.COMMANDS[a.blocked]) then
-    local opened = require("clutch.ui").open_run(a.job, ctx, a.blocked)
+    local opened = require("clutch.ui").open_run(a.job, ctx, a.blocked, a)
     return { opened = opened }
   elseif op == "report" and require("clutch.report").REPORTS[a.report] then
     local opened = require("clutch.ui").open_report(a.report, a, ctx)
@@ -179,6 +189,12 @@ M.args = {
   report = "string?",
   limit = "number?",
   shell = "string?",
+  action = "string?",
+  target = "string?",
+  token = "string?",
+  grant = "string?",
+  site = "string?",
+  review = "string?",
 }
 
 ---@param ctx ClutchContext
@@ -244,6 +260,16 @@ end
 function M.start(ctx, cmd, args)
   args = args or {}
   -- Older hosts must reject a preview. Their "start" would silently drop the option.
+  if cmd == "revision" then
+    return M.call(ctx, "revision", {
+      plugin = args.plugin,
+      action = args.action,
+      target = args.target,
+      token = args.token,
+      grant = args.grant,
+      site = args.site,
+    })
+  end
   if cmd == "check" and args.preview == true then
     return M.call(ctx, "preview", { plugin = args.plugin })
   end

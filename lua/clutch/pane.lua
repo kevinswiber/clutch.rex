@@ -395,6 +395,27 @@ end
 ---@field style? "bold"|"dim"|"red"|"green"|"yellow" for the whole line
 ---@field label? "bold"|"dim"|"red"|"green"|"yellow"|"plain" for the label of a summary line (default: by what it says)
 ---@field indent? integer how far wrapped lines are indented (default: `M.indent_of`)
+---@field literal? boolean preserve every space within the text column
+
+-- Source text is data. Word wrapping would drop spaces on either
+-- side of a break, including spaces inside a quoted string. Keep
+-- continuations out of the column reserved for the review's labels.
+local function literal_rows(text, width, indent)
+  local rows, start, pos, used = {}, 1, 1, 0
+  width = math.max(8, width)
+  local prefix = ""
+  local gutter = string.rep(" ", math.min(indent, math.floor(width / 2)))
+  while pos <= #text do
+    local bytes, columns = char_at(text, pos)
+    if used + columns > width then
+      rows[#rows + 1] = prefix .. text:sub(start, pos - 1)
+      prefix, start, used = gutter, pos, #gutter
+    end
+    pos, used = pos + bytes, used + columns
+  end
+  rows[#rows + 1] = prefix .. text:sub(start)
+  return rows
+end
 
 --- The screen rows that show `items`, cleaned, wrapped to `width` columns, and colored.
 ---@param items (string|ClutchPaneItem)[]
@@ -405,7 +426,8 @@ function M.layout(items, width)
   for _, item in ipairs(items) do
     local it = type(item) == "table" and item or { text = item }
     local text = M.clean(tostring(it.text))
-    for i, piece in ipairs(M.wrap(text, width, it.indent or M.indent_of(text))) do
+    local wrap = it.literal and literal_rows or M.wrap
+    for i, piece in ipairs(wrap(text, width, it.indent or M.indent_of(text))) do
       if it.style and STYLES[it.style] then
         piece = piece == "" and piece or (STYLES[it.style] .. piece .. RESET)
       elseif i == 1 and it.label ~= "plain" then
@@ -485,6 +507,7 @@ end
 ---@field key? fun(): string? the next key typed, or nil at once when there is none
 ---@field focus? fun() give the pane keyboard focus (default: asks Rex)
 ---@field now? fun(): number seconds (default: `os.time`)
+---@field clock? fun(): number fractional seconds for interactive line reads
 ---@field size? fun(): integer?, integer? the pane's columns and rows (default: asks Rex)
 
 --- `env` with every function a viewer uses filled in.
@@ -543,6 +566,103 @@ local SEQUENCES = {
 --- wheel where the terminal sends it as arrows. They scroll; they never close a view.
 local SCROLL_KEYS = { up = true, down = true, home = true, ["end"] = true, pgup = true, pgdn = true, other = true }
 
+-- One reader for the entire decision pane, including waits for workers.
+-- A nonblocking poll can end anywhere in a cursor key or paste marker.
+-- Never turn the trailing B of a Down arrow into an independent Build.
+function M.review_input(env, keys)
+  local e = M.env(env)
+  local input = setmetatable({}, { __index = env })
+  local clock = env.clock or os.clock
+  local sequence, escaped_at, form, paste
+  local tail, after_c2 = 0, false
+  local function feed(c)
+    -- A continuation byte in ordinary UTF-8 can look like CSI or SS3.
+    -- Keep counting across polls, including inside a bracketed paste.
+    local byte = c:byte()
+    local continuation = tail > 0 and byte >= 128 and byte < 192
+    -- Only C2 9B and C2 8F encode the actual C1 controls in UTF-8.
+    local encoded = continuation and after_c2
+    after_c2 = byte == 194
+    if continuation then
+      tail = tail - 1
+    elseif byte >= 194 and byte <= 244 then
+      tail = char_at(c, 1) - 1
+    else
+      tail = 0
+    end
+    if c == ESC then
+      sequence, escaped_at = ESC, clock()
+    elseif (not continuation or encoded) and (c == "\155" or c == "\143") then
+      sequence = c == "\155" and "[" or "O"
+      form = encoded and "utf8" or "byte"
+    elseif sequence == ESC then
+      if c == "[" or c == "O" then
+        sequence, form = c, "escape"
+      else
+        sequence = nil
+        if not paste then
+          return "esc"
+        end
+      end
+    elseif sequence then
+      -- CSI and SS3 end at a final byte. Bound storage, never the
+      -- number of bytes consumed. Linux console F-keys start ESC [[.
+      if byte >= 64 and byte <= 126 and not (sequence == "[" and c == "[") then
+        local code = sequence .. c
+        sequence = nil
+        if paste then
+          -- Only the same form of CSI can terminate this paste.
+          if code == "[201~" and form == paste then
+            paste = nil
+          end
+        elseif code == "[200~" then
+          paste = form
+        else
+          return SEQUENCES[code:sub(2)] or "other"
+        end
+      elseif #sequence < 10 then
+        sequence = sequence .. c
+      end
+    elseif not paste and byte < 128 then
+      return c
+    end
+    return "other"
+  end
+
+  if keys then
+    input.key = function()
+      local c = e.key()
+      if c then
+        return feed(c)
+      end
+      -- A bare Escape can only close the pane. Once the introducer
+      -- arrives, keep waiting for the last byte without a deadline.
+      if sequence == ESC and not paste and clock() - escaped_at >= 0.2 then
+        sequence = nil
+        return "esc"
+      end
+      return nil
+    end
+  else
+    input.wait = function()
+      local line = e.wait()
+      if line and (paste or line:find("[\27\155\143]")) then
+        for i = 1, #line do
+          feed(line:sub(i, i))
+        end
+        -- A paste can span lines. A key or paste delimiter cannot.
+        sequence, tail, after_c2 = nil, 0, false
+        return "other" -- ignore the whole line, including either delimiter
+      end
+      return line
+    end
+  end
+  e.write(ESC .. "[?2004h")
+  return input, function()
+    e.write(ESC .. "[?2004l")
+  end
+end
+
 --- The next key: a character, or the name of a key that sends an escape sequence ("up",
 --- "pgdn", ..., "other" for one this doesn't know, "esc" for Escape itself). Nil when nothing
 --- was typed.
@@ -588,13 +708,18 @@ function M.read_line(wait)
   return nil
 end
 
-local function supports_back(client)
+local function app_info(client)
   local info = rex.call("client.inspect", { client_id = client })
-  if not info then
-    return false
-  end
-  local app = info.client
+  local app = info and info.client
   if not app or app.client_id ~= client or app.connection_state == "lost" or not app.info or app.info.kind ~= "app" then
+    return nil
+  end
+  return info
+end
+
+local function supports_back(client)
+  local info = app_info(client)
+  if not info then
     return false
   end
   for _, action in ipairs(info.actions or {}) do
@@ -622,11 +747,11 @@ end
 -- A closed, moved or minimized viewer may no longer be the focused float.
 -- Another app looking at this session can also have taken ownership.
 ---@param view RexSessionViewResult
-local function focused_viewer(view, block, client, desktop_record)
+local function owns_layer(view, block, client, desktop_record, allow_unfocused)
   for _, window in ipairs(view.windows or {}) do
-    if window.window_id == view.active_window_id and window.focused_block_id == block then
+    if allow_unfocused or (window.window_id == view.active_window_id and window.focused_block_id == block) then
       for _, layer in ipairs(window.layers or {}) do
-        if layer.kind == "floating" and (not layer.state or layer.state == "normal") then
+        if layer.kind == "floating" and (allow_unfocused or not layer.state or layer.state == "normal") then
           for _, b in ipairs(layer.blocks or {}) do
             if b.block_id == block and b.owner == client then
               if not desktop_record then
@@ -642,13 +767,32 @@ local function focused_viewer(view, block, client, desktop_record)
   return false
 end
 
+function M.same_server(instance)
+  if type(instance) ~= "string" or instance == "" then
+    return false
+  end
+  local status = rex.call("server.status")
+  return status and status.instance_id == instance or false
+end
+
+-- While opening a review, focus can still be returning from the picker.
+-- The original app must own the focused float to submit any decision.
+function M.owns_viewer(client, instance, allow_unfocused)
+  local block = os.getenv("REX_BLOCK")
+  if not block or block == "" or not client or not M.same_server(instance) or not app_info(client) then
+    return false
+  end
+  local view = rex.session.view({})
+  return view and owns_layer(view, block, client, nil, allow_unfocused) or false
+end
+
 local function back(client, desktop_record)
   local block = os.getenv("REX_BLOCK")
   if not block or block == "" or not supports_back(client) then
     return
   end
   local view = rex.session.view({})
-  if view and view.active_window_id and view.session_id and focused_viewer(view, block, client, desktop_record) then
+  if view and view.active_window_id and view.session_id and owns_layer(view, block, client, desktop_record) then
     -- Client history can move even if the answer is lost. Never retry.
     rex.call("client.perform", {
       client_id = client,
@@ -706,6 +850,9 @@ end
 ---@field items (string|ClutchPaneItem)[] the lines
 ---@field mark? "ok"|"warn"|"fail" how `headline` is marked
 ---@field headline? string the last line: what the lines above come to
+---@field prompt? string fixed choices below a review, separate from its scrollable content
+---@field choices? table<string,string> explicit commands accepted by a review
+---@field confirm? boolean require the last page of the confirmation before accepting input
 
 --- How to use a view that scrolls, from the most said to the least.
 local SCROLL_HELP = { "↑↓ scroll · Space page · q close", "↑↓/Space scroll · q close", "q close" }
@@ -784,6 +931,7 @@ end
 ---@param env? ClutchPaneEnv
 ---@param refocus? fun(sleep?: fun(seconds: number)) see `M.focuser` (default: a new one)
 ---@return boolean dismissed Whether a key closed the viewer.
+---@return string? choice Only for an explicit review command.
 function M.view(v, o, env, refocus)
   local e = M.env(env)
   local write = e.write
@@ -806,13 +954,23 @@ function M.view(v, o, env, refocus)
 
   -- The title and a blank row above the lines; a blank row, the headline, and the prompt below.
   local above = 2
-  local lines, headline, page, last, scrolls
+  local lines, headline, page, last, scrolls, prompt, enabled
   local top = 1
   local alt = false
+  local offered = false
   local function measure()
     lines = M.layout(v.items, columns - 1)
     headline = headline_rows(v, columns - 1)
-    page = math.max(1, rows - above - 2 - #headline)
+    prompt = {}
+    if v.prompt then
+      prompt = M.wrap(M.clean(v.prompt) .. (keys and "" or " · then Enter"), columns - 1, 0)
+    end
+    local room = rows - above - 2 - #headline - #prompt
+    enabled = room > 0 and columns >= 20
+    if v.prompt and not enabled then
+      prompt = { "Enlarge to choose · q close" }
+    end
+    page = math.max(1, rows - above - 2 - #headline - #prompt)
     scrolls = #lines > page
     last = scrolls and (#lines - page + 1) or 1
     top = math.max(1, math.min(top, last))
@@ -857,11 +1015,20 @@ function M.view(v, o, env, refocus)
     for _, row in ipairs(headline) do
       out[#out + 1] = row .. EOL .. "\n"
     end
+    -- A confirmation can wrap on a small screen. Only accept a choice
+    -- after the final page was drawn, even if more keys are buffered.
+    offered = enabled and (not v.confirm or top == last)
+    for i, row in ipairs(prompt) do
+      if enabled and not offered then
+        row = i == 1 and "Scroll to confirm" or ""
+      end
+      out[#out + 1] = BOLD .. M.fit(row, columns - 1) .. RESET .. EOL .. "\n"
+    end
     if scrolls then
       local where = ("%d–%d of %d"):format(top, math.min(#lines, top + page - 1), #lines)
       -- The longest way of saying it that fits beside where the view is.
       local how = ""
-      local hints = keys and SCROLL_HELP or (top == last and LAST_HELP or LINE_HELP)
+      local hints = keys and SCROLL_HELP or (top == last and not v.prompt and LAST_HELP or LINE_HELP)
       for _, text in ipairs(hints) do
         if M.width(text) + 3 + M.width(where) <= columns - 1 then
           how = text .. "   "
@@ -869,9 +1036,11 @@ function M.view(v, o, env, refocus)
         end
       end
       out[#out + 1] = DIM .. M.fit(how .. where, columns - 1) .. RESET .. EOL
+    elseif not v.prompt then
+      local close_hint = keys and "Press any key to close" or "Press Enter to close"
+      out[#out + 1] = DIM .. M.fit(close_hint, columns - 1) .. RESET .. EOL
     else
-      local prompt = keys and "Press any key to close" or "Press Enter to close"
-      out[#out + 1] = DIM .. M.fit(prompt, columns - 1) .. RESET .. EOL
+      out[#out + 1] = EOL
     end
     out[#out + 1] = BELOW
     write(table.concat(out))
@@ -879,6 +1048,20 @@ function M.view(v, o, env, refocus)
 
   write(ESC .. "[2J")
   measure()
+  if keys and v.choices then
+    -- Keys typed while fetching or on the previous screen are not
+    -- choices on this one. A queued quit must still cancel.
+    while true do
+      local k = M.read_key(e.key, e.sleep)
+      if not k then
+        break
+      end
+      if k == "q" or k == "Q" or k == "esc" or k == "\3" then
+        write(M.SHOW_CURSOR)
+        return true
+      end
+    end
+  end
   draw()
   if not keys then
     refocus(e.sleep)
@@ -886,7 +1069,12 @@ function M.view(v, o, env, refocus)
     -- Line input blocks. Redraw after each command to clear the echoed text
     -- and account for any resize while the user was reading.
     while true do
+      local clock = env and env.clock or os.clock
+      local started = clock()
       local k = M.read_line(e.wait)
+      -- Rex's clock measures elapsed time. Line input cannot be polled,
+      -- so treat an immediately available line as type-ahead.
+      local fresh = clock() - started >= 0.1
       if not k then
         write(leave_screen())
         -- A terminal without readable input can't page. Leave the whole report
@@ -902,10 +1090,14 @@ function M.view(v, o, env, refocus)
       end
       first = false
       local was_last = top == last
-      resized()
-      if k == "q" or k == "Q" or (k == "" and was_last and top == last) then
+      local resized_now = resized()
+      if k == "q" or k == "Q" or (k == "" and not v.prompt and was_last and top == last) then
         write(leave_screen() .. M.SHOW_CURSOR)
         return true
+      end
+      if fresh and offered and not resized_now and v.choices and v.choices[k] then
+        write(leave_screen() .. M.SHOW_CURSOR)
+        return true, v.choices[k]
       end
       local to = scrolled(k == "" and "f" or k, top, page, last)
       top = math.max(1, math.min(to or top, last))
@@ -916,23 +1108,36 @@ function M.view(v, o, env, refocus)
   while true do
     local k = M.read_key(e.key, e.sleep)
     local moved = false
+    local count, choice = 0, nil
     while k ~= nil do
+      count = count + 1
       if k == "q" or k == "Q" or k == "esc" or k == "\3" then
         write(leave_screen() .. M.SHOW_CURSOR)
         return true
       end
-      if scrolls then
+      if offered and v.choices and v.choices[k] then
+        choice = v.choices[k]
+      elseif scrolls then
         local to = scrolled(k, top, page, last)
         if to then
           to = math.max(1, math.min(to, last))
           moved = moved or to ~= top
           top = to
         end
-      elseif not SCROLL_KEYS[k] then
+      elseif not v.prompt and not SCROLL_KEYS[k] then
         write(M.SHOW_CURSOR)
         return true
       end
       k = M.read_key(e.key, e.sleep)
+    end
+    -- A choice must be an isolated key. Never take one letter of a
+    -- burst of text, even when a terminal omits the paste delimiters.
+    if count == 1 and choice then
+      if not resized() then
+        write(leave_screen() .. M.SHOW_CURSOR)
+        return true, choice
+      end
+      moved = true
     end
     if e.now() - size_at >= M.SIZE_SECONDS then
       size_at = e.now()

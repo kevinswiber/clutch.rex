@@ -118,6 +118,14 @@ local function fixture(fn, ui)
       end,
     },
     ui = {
+      input = function(prompt)
+        check(not remote, "the desktop must own the review token input")
+        f.input = prompt
+        if not f.token then
+          return nil, "cancelled"
+        end
+        return f.token
+      end,
       pick = function(menu)
         check(not remote, "the desktop must own pickers")
         f.menus[#f.menus + 1] = menu
@@ -453,6 +461,135 @@ T.test("nested management, dry runs, picker fallback and reload use only the sel
     end)
     f.run("clutch", { "remote", "reload" })
     eq(f.menus[#f.menus].items[1].subtitle, "reload failed")
+  end)
+end)
+
+T.test("revision reviews and explicit decisions go only to the chosen host", function()
+  fixture(function(f)
+    f.replace(Manage, "status", function()
+      f.on_host()
+      return { root = "/plugins", plugins = { { name = "null", installed = true, revision = true } }, to_clean = {} }
+    end)
+    f.run("clutch_revision", { "remote", "review:null" })
+    local review = f.jobs[1]
+    eq(review.cmd, "revision")
+    eq(review.args.target, "update")
+    eq(review.args.action, "review")
+    eq(review.args.plugin, "null")
+    check(review.remote)
+    eq(review.ctx.listener, listener)
+    eq(f.calls[#f.calls - 1].host_op, "revision")
+    local args = assert(Util.json_decode(f.panes[1]:match(" %-%-args (.+)$")))
+    eq(args.cmd, "review")
+    eq(args.review, "update")
+    eq(args.plugin, "null")
+    eq(args.instance, f.instance)
+    eq(args.job, "1-2-3")
+    check(args.site and args.job_state)
+    local function manual(action, confirm)
+      f.run("clutch", { "remote", "plugin", "plugin:null", "revision", action, confirm })
+    end
+    manual("approve")
+    eq(#f.jobs, 1, "cancelled token prompt")
+    check(f.input.title:find("ubuntu", 1, true))
+    f.token = string.rep("a", 64)
+    for _, action in ipairs({ "approve", "skip" }) do
+      manual(action)
+      local job = f.jobs[#f.jobs]
+      eq(job.args.plugin, "null")
+      eq(job.args.action, action)
+      eq(job.args.token, f.token)
+      eq(job.ctx.listener, listener)
+      check(job.remote)
+    end
+    manual("revoke", "cancel")
+    eq(#f.jobs, 3)
+    manual("revoke", "confirm")
+    eq(f.jobs[4].args.action, "revoke")
+    check(f.jobs[4].remote)
+    manual(function(menu)
+      eq(menu.items[2].title, "Check for changes")
+      return menu.items[2].id
+    end)
+    eq(f.jobs[5].args.target, "update")
+    check(f.jobs[5].remote)
+  end)
+end)
+
+T.test("review queue prioritizes pending decisions and only offers a bound Build", function()
+  fixture(function(f)
+    f.replace(Manage, "status", function()
+      f.on_host()
+      return {
+        root = "/plugins",
+        to_clean = {},
+        review_site = "site",
+        plugins = {
+          { name = "active", installed = true, revision = true },
+          {
+            name = "built",
+            installed = true,
+            revision = true,
+            needs_build = "pending",
+            has_build = true,
+            revision_grant = "grant",
+          },
+          { name = "dev", installed = true, revision = true, dev = true },
+          { name = "local", installed = true, local_plugin = true },
+          { name = "held", installed = true, revision = true, needs_approval = true },
+          { name = "new", installed = false, revision = true },
+        },
+      }
+    end)
+    f.run("clutch_revision", {
+      "remote",
+      function(menu)
+        eq(#menu.items, 4)
+        eq(menu.items[1].title, "Review installed · held")
+        eq(menu.items[2].title, "Review install · new")
+        eq(menu.items[3].title, "Build approved revision · built")
+        eq(menu.items[4].title, "Check for changes · active")
+        return menu.items[3].id
+      end,
+    })
+    eq(#f.jobs, 1)
+    eq(f.jobs[1].args.grant, "grant")
+    eq(f.jobs[1].args.site, "site")
+    eq(f.jobs[1].args.plugin, "built")
+    check(f.jobs[1].remote)
+    check(f.panes[1]:find("cmd=watch", 1, true))
+    f.no_pane = true
+    f.run("clutch", {
+      "remote",
+      function(menu)
+        eq(menu.items[2].id, "revisions")
+        eq(menu.items[2].detail, "2 to review")
+        return "revisions"
+      end,
+      "review:held",
+    })
+    eq(#f.jobs, 2, "no decision when the pane can't open")
+    eq(f.jobs[2].args.action, "review")
+    eq(f.jobs[2].args.target, "current")
+    eq(f.menus[#f.menus].items[1].title, "Started in the background")
+    check(f.menus[#f.menus].items[1].subtitle:find("manual decision"))
+  end)
+end)
+
+T.test("a host without revision support gets no fallback operation", function()
+  fixture(function(f)
+    local ok, err = pcall(f.run, "clutch_revision", {
+      function()
+        f.respond(function(args)
+          eq(args.host_op, "revision")
+          return nil, "Invalid Clutch host operation"
+        end)
+        return "remote"
+      end,
+    }, { plugin = "one", action = "approve", token = string.rep("a", 64) })
+    check(not ok and tostring(err):find("Invalid Clutch host operation"), err)
+    eq(#f.calls, 2)
+    eq(#f.jobs, 0)
   end)
 end)
 

@@ -114,6 +114,8 @@ function M.build_defaults()
     security = {
       -- Metadata may request only dependencies already declared in the user's own spec.
       explicit_dependencies = false,
+      -- Require a separate local decision for each Git revision and build.
+      require_revision_approval = false,
       -- Reject unencrypted http:// and git:// URLs by default.
       allow_insecure_urls = false,
       -- Verify managed plugins against the pinned commit before metadata and code run.
@@ -216,6 +218,11 @@ function M.setup(opts)
   if type(M.options.security.explicit_dependencies) ~= "boolean" then
     Util.log("warn", "security.explicit_dependencies must be a boolean. Requiring explicit user dependencies.")
     M.options.security.explicit_dependencies = true
+  end
+
+  if type(M.options.security.require_revision_approval) ~= "boolean" then
+    Util.log("warn", "security.require_revision_approval must be a boolean. Requiring revision approval.")
+    M.options.security.require_revision_approval = true
   end
 
   local ui = M.options.ui

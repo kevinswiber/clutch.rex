@@ -168,6 +168,12 @@ After resizing the pane, submit a command to redraw the report.
 | `g` or `G` then Enter | First or last page |
 | `q` then Enter | Close the report |
 
+In [a plugin revision review](operations.md#approving-plugin-revisions),
+press Enter after each command. Use `a` to open the confirmation, then
+type `approve` to grant approval. Use `s` to skip a review or `q` to close.
+Enter alone never approves. When offered, use capital `B` to build the
+approved checkout or `n` to review the next plugin.
+
 After a background run finishes, type `q` and press Enter to close the pane. Pressing
 Enter while the run is working won't dismiss its result.
 

@@ -19,6 +19,7 @@ and Linux.
 - Load plugins at startup or on demand with a key binding, action, or `require()`.
 - Choose [which host to manage](#local-and-remote-plugins) from a remote pane.
 - Restore the same plugin versions on another machine with `clutch-lock.json`.
+- Opt into [reviewing plugin revisions and builds](docs/operations.md#approving-plugin-revisions) before installing or updating.
 - Review and approve [shell hooks](docs/operations.md#shell-hooks) before enabling them.
 - [Develop a plugin locally](docs/writing-plugins.md#try-a-local-plugin) without publishing it.
 
@@ -158,6 +159,7 @@ For example, `rex -S ubuntu do clutch_status --json` selects Ubuntu directly.
 | **Plugins: Status** | `rex do clutch_status --json` | Show installed versions, load times, and errors. |
 | **Plugins: Install** | `rex do clutch_install --json` | Install missing plugins and run their builds. |
 | **Plugins: Check for Updates** | `rex do clutch_check --json` | Preview available updates without changing checkouts. |
+| **Plugins: Review Plugin Revisions…** | `rex do clutch_revision plugin=NAME action=review target=update --json` | [Review an exact revision and build](docs/operations.md#approving-plugin-revisions) on the selected host when enabled. |
 | **Manage a Plugin… → Preview Update** | `rex do clutch_check plugin=NAME preview=true --json` | [Compare one plugin's commits](docs/operations.md#previewing-one-update) before updating. The run saves selected file excerpts. |
 | **Plugins: Update** | `rex do clutch_update --json` | Update unpinned plugins and clutch.rex. |
 | **Plugins: Restore from Lockfile** | `rex do clutch_restore --json` | Return to the commits in `clutch-lock.json`. |
@@ -285,7 +287,7 @@ require("clutch").setup({ { import = "plugins" } }, {
 | --- | --- | --- |
 | `root` | `~/.local/share/rex/clutch` | Where clutch.rex clones plugins |
 | `config_dir` | `~/.config/rex` | Where to find spec imports |
-| `state_dir` | `~/.local/state/rex/clutch` | Build records, shell approvals and background jobs |
+| `state_dir` | `~/.local/state/rex/clutch` | Build records, revision and shell approvals, and background jobs |
 | `lockfile` | `~/.config/rex/clutch-lock.json` | Lockfile path |
 | `spec` | none | Plugin specs or a module name when passing a single options table to `setup` |
 | `install.missing` | `false` | At config load, start a background install for missing plugins or [build](docs/operations.md#build-steps) pending ones if all are installed. Skip while busy and retry the same set at most once every 10 minutes. Set `REX_CLUTCH_NO_INSTALL=1` to skip both for one run |
@@ -307,6 +309,7 @@ require("clutch").setup({ { import = "plugins" } }, {
 | `pkg.files` | `{ "clutch.lua", "rex-plugin.lua" }` | Lua metadata filenames, in order. In either JSON mode, an empty list still allows `clutch.json` and [protects cleanup](docs/operations.md#choosing-a-metadata-format) for standard Lua-only plugins |
 | `security.lockfile_install` | `true` | Install the exact commits in the lockfile (Restore from Lockfile always does) |
 | `security.explicit_dependencies` | `false` | [Experimental](docs/operations.md#requiring-explicit-dependencies). Require a user spec for every helper and leave cleanup to a separate Clean |
+| `security.require_revision_approval` | `false` | [Review each managed Git plugin](docs/operations.md#approving-plugin-revisions), including existing installs, before its metadata, code or build can run. Disables automatic missing installs and self-updates |
 | `security.strict_lockfile` | `false` | Check managed plugins against the lockfile before reading metadata and loading code |
 | `security.verify_signature` | `false` | Require signed commits or tags for every plugin |
 | `security.allow_insecure_urls` | `false` | Allow `http://` and `git://` URLs |
@@ -337,6 +340,17 @@ uses the lockfile currently on disk, so restore a previous copy first to roll ba
 - [Retry a failed build](docs/operations.md#build-steps)
 - [Review shell hooks](docs/operations.md#shell-hooks)
 - [Check lockfile integrity and signatures](docs/operations.md#security)
+
+To review each update first, set `security = { require_revision_approval = true }`
+in your setup options. This also holds existing installs until you review them.
+Open **Plugins: Review Plugin Revisions…** and choose a plugin. For an
+approved, unpinned plugin, **Check for changes** shows whether there's
+anything to review. If prompted, read the changes, then **Approve** and
+confirm, **Skip this review**, or **Close**.
+You can build an approved checkout or review the next plugin in the same
+pane. For a proposed revision, run Install, Update or Restore separately.
+See [migration and rollback](docs/operations.md#approving-plugin-revisions)
+before enabling this on a working installation.
 
 Only install plugins you trust. Their Lua runs in Rex. Shell integration is
 separate and requires approval by default.

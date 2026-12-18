@@ -77,6 +77,8 @@ local function plugin_subtitle(p)
     parts[#parts + 1] = "checkout stopped partway" .. held_note(p)
   elseif p.incomplete then
     parts[#parts + 1] = "checkout incomplete" .. held_note(p)
+  elseif p.revision_hold then
+    parts[#parts + 1] = "check revision" .. held_note(p)
   elseif p.needs_build then
     parts[#parts + 1] = "needs build" .. held_note(p)
   elseif p.dependency_hold or p.dependency_notes then
@@ -131,6 +133,10 @@ local function plugin_flag(p)
     return "not installed"
   elseif p.incomplete then
     return "incomplete"
+  elseif p.needs_approval then
+    return "needs approval"
+  elseif p.revision_hold then
+    return "check revision"
   elseif p.needs_build then
     return "needs build"
   elseif p.held_back then
@@ -230,6 +236,126 @@ function M.show_plugin_info(name, ctx)
   M.show_report("Plugin: " .. name, items, ctx)
 end
 
+local function start_review(ctx, args)
+  local result = Host.start(ctx, "revision", args)
+  M.show_started("Plugins: Revision " .. args.plugin, result, ctx, args)
+end
+
+-- One primary action per managed plugin. Put initial decisions first,
+-- then pending builds, then optional reviews. Other targets and revocation
+-- stay available in the plugin's management menu.
+function M.show_revisions(ctx, status)
+  status = status or Host.call(ctx, "status")
+  local rows, by_id = {}, {}
+  for _, p in ipairs(status.plugins) do
+    if p.revision and not (p.local_plugin or p.dev or p.virtual or p.me) then
+      local action, target, label, rank = "review", "current", "Review installed", 3
+      if not p.installed then
+        target, label, rank = "install", "Review install", 1
+      elseif p.needs_approval then
+        rank = 1
+      elseif p.needs_build and p.revision_grant and p.has_build then
+        action, label, rank = "build", "Build approved revision", 2
+      elseif not p.pin then
+        target, label = "update", "Check for changes"
+      end
+      local id = action .. ":" .. p.name
+      by_id[id] = {
+        action = action,
+        target = action == "review" and target or nil,
+        plugin = p.name,
+        site = status.review_site,
+        grant = action == "build" and p.revision_grant or nil,
+        rank = rank,
+      }
+      rows[#rows + 1] = {
+        id = id,
+        title = label .. " · " .. p.name,
+        subtitle = p.revision_hold or p.needs_build or plugin_subtitle(p),
+        icon = action == "build" and "gear" or "branch",
+        detail = plugin_flag(p),
+      }
+    end
+  end
+  if #rows == 0 then
+    return M.show_report("Plugin revisions", {
+      {
+        title = status.review_site and "No managed Git plugins to review" or "Revision approval is off or unavailable",
+        subtitle = "Check security.require_revision_approval on this host.",
+        icon = "gear",
+      },
+    }, ctx)
+  end
+  table.sort(rows, function(a, b)
+    local x, y = by_id[a.id], by_id[b.id]
+    if x.rank ~= y.rank then
+      return x.rank < y.rank
+    end
+    return x.plugin < y.plugin
+  end)
+  local choice = pick(ctx, "Review Plugin Revisions", rows, "Choose a plugin · More targets in Plugins: Manage")
+  local args = by_id[choice]
+  if args then
+    start_review(ctx, args)
+  end
+end
+
+-- Manual fallback when the pane is unavailable. Never fill this prompt
+-- from the latest run, which might be a different review.
+local function revision_picker(p, ctx)
+  local items = {}
+  local function review(id, title)
+    items[#items + 1] =
+      { id = id, title = title, subtitle = "Saves selected file excerpts in the run log", icon = "branch" }
+  end
+  if p.installed then
+    review("current", "Review Installed Revision")
+    if not p.pin then
+      review("update", "Check for changes")
+    end
+  else
+    review("install", "Review Install")
+  end
+  if p.locked_commit then
+    review("restore", "Review Restore")
+  end
+  items[#items + 1] = { id = "approve", title = "Approve with Review Token…", icon = "tag" }
+  items[#items + 1] = { id = "skip", title = "Skip with Review Token…", icon = "clock" }
+  items[#items + 1] = { id = "revoke", title = "Revoke All Revision Approvals…", icon = "gear" }
+  local choice = pick(ctx, "Revision Approval · " .. p.name, items)
+  if not choice then
+    return
+  end
+  local args = { plugin = p.name, action = choice }
+  if choice == "approve" or choice == "skip" then
+    local label = choice == "approve" and "Approve" or "Skip"
+    local token, reason, detail = rex.ui.input({
+      title = Host.title(ctx, label .. " reviewed revision of " .. p.name),
+      placeholder = "Paste the review token from this host",
+      confirm = label,
+    })
+    if token == nil and reason ~= "cancelled" then
+      error("Could not request the review token: " .. tostring(detail or reason), 0)
+    end
+    if not token or token == "" then
+      return
+    end
+    args.token = token
+  elseif choice == "revoke" then
+    if
+      pick(ctx, "Revoke all revision approvals for " .. p.name .. "?", {
+        { id = "cancel", title = "Keep Approvals", icon = "tag" },
+        { id = "confirm", title = "Revoke All and Reload", icon = "gear" },
+      }) ~= "confirm"
+    then
+      return
+    end
+  else
+    args.action, args.target = "review", choice
+  end
+  start_review(ctx, args)
+end
+
 --- What to do with one plugin. Details shows everything known about it (`M.report`); the rest
 --- start background runs, which need `ctx`, the context of the action showing this (see
 --- `Job.start`).
@@ -254,6 +380,14 @@ function M.show_plugin_detail(p, ctx)
     end
     items[#items + 1] = { id = "log", title = "View Recent Commits", icon = "clock" }
   elseif not p.local_plugin and not p.virtual then
+    if p.revision then
+      items[#items + 1] = {
+        id = "revision",
+        title = "Revision Approval…",
+        subtitle = p.revision_hold or "Review, approve, skip or revoke",
+        icon = "tag",
+      }
+    end
     if not p.installed then
       items[#items + 1] = { id = "install", title = "Install " .. p.name, icon = "plus" }
     else
@@ -270,7 +404,8 @@ function M.show_plugin_detail(p, ctx)
       items[#items + 1] = { id = "restore", title = "Restore Locked Commit", icon = "tag" }
     end
   end
-  if not p.me then
+  -- Older session hosts omit has_build. Keep their named build action.
+  if not p.me and p.installed and p.has_build ~= false and not p.revision_hold then
     local build_sub = nil
     if p.needs_build then
       build_sub = "Needs build: " .. p.needs_build
@@ -279,7 +414,8 @@ function M.show_plugin_detail(p, ctx)
         .. p.build.commit
         .. (p.build.adopted and " (assumed; not built by clutch.rex)" or "")
     end
-    items[#items + 1] = { id = "build", title = "Run Build Step", subtitle = build_sub, icon = "gear" }
+    local label = p.build and p.build.ok and not p.needs_build and "Rebuild " or "Build "
+    items[#items + 1] = { id = "build", title = label .. p.name, subtitle = build_sub, icon = "gear" }
   end
   local choice = pick(ctx, "Plugin: " .. p.name, items)
   local titles = {
@@ -292,6 +428,8 @@ function M.show_plugin_detail(p, ctx)
     M.report("status", { plugin = p.name }, ctx)
   elseif choice == "log" then
     M.report("log", { plugin = p.name }, ctx)
+  elseif choice == "revision" then
+    revision_picker(p, ctx)
   elseif choice == "preview" then
     M.show_started(
       "Plugins: Preview Update " .. p.name,
@@ -356,7 +494,15 @@ local function open_pane(ctx, request)
   request.host = ctx and ctx.viewer_host
   request.defer_focus = request.host and true or nil
   local argv, aerr
-  if request.job then
+  if request.review then
+    local status = rex.call("server.status")
+    if not (status and status.instance_id and request.back_client) then
+      return false, "Could not identify the review connection"
+    end
+    request.instance = status.instance_id
+    request.job_state = Job.state_dir()
+    argv, aerr = Job.viewer_argv("review", request, ctx)
+  elseif request.job then
     argv, aerr = Job.watch_argv(request.job, request, ctx)
   else
     argv, aerr = Job.viewer_argv("report", request, ctx)
@@ -392,7 +538,10 @@ end
 ---   was going: the viewer says so above the run's output
 ---@return boolean opened
 ---@return string? err
-function M.open_run(id, ctx, blocked)
+function M.open_run(id, ctx, blocked, args)
+  if not blocked and args and args.review and args.plugin and args.site then
+    return open_pane(ctx, { job = id, review = args.review, plugin = args.plugin, site = args.site })
+  end
   return open_pane(ctx, { job = id, blocked = blocked })
 end
 
@@ -416,10 +565,14 @@ end
 ---
 --- When the pane can't open, or there is no run to show, say so in a picker.
 ---@param title string
----@param res {started: boolean, cmd?: string, id?: string, log?: string, error?: string, busy?: string, blocker?: string}
+---@param res {started: boolean, cmd?: string, id?: string, log?: string, error?: string, busy?: string, blocker?: string, review_site?: string}
 ---@param ctx? ClutchContext the context of the action showing this (see `open_pane`)
-function M.show_started(title, res, ctx)
-  if res.started and res.id and Host.call(ctx, "watch", { job = res.id }).opened then
+function M.show_started(title, res, ctx, args)
+  local view = { job = res.id }
+  if res.review_site and args and args.action == "review" then
+    view.review, view.plugin, view.site = args.target, args.plugin, res.review_site
+  end
+  if res.started and res.id and Host.call(ctx, "watch", view).opened then
     return
   end
   if
@@ -434,7 +587,9 @@ function M.show_started(title, res, ctx)
   if res.started then
     lines[#lines + 1] = {
       title = "Started in the background",
-      subtitle = "Rex reloads its config when plugins change. Results: Plugins: Last Background Run",
+      subtitle = res.review_site
+          and "Check this run's log. If it has a token, use Revision Approval… in Plugins: Manage for a manual decision."
+        or "Rex reloads its config when plugins change. Results: Plugins: Last Background Run",
       icon = "clock",
     }
   else
@@ -888,8 +1043,11 @@ end
 ---@param ctx? ClutchContext the context of the action showing this (see `M.show_plugin_detail`)
 function M.show_home(ctx)
   local st = Host.call(ctx, "status")
-  local loaded, lazy_count, missing, unbuilt = 0, 0, 0, 0
+  local loaded, lazy_count, missing, unbuilt, pending = 0, 0, 0, 0, 0
   for _, p in ipairs(st.plugins) do
+    if p.needs_approval or (p.revision and not p.installed) then
+      pending = pending + 1
+    end
     if not p.installed then
       missing = missing + 1
     elseif p.needs_build then
@@ -906,7 +1064,7 @@ function M.show_home(ctx)
     summary = summary .. string.format(" · %d need build", unbuilt)
   end
 
-  local choice = pick(ctx, "Plugins (clutch)", {
+  local items = {
     { id = "status", title = "Status", subtitle = summary, icon = "document" },
     {
       id = "plugin",
@@ -973,7 +1131,17 @@ function M.show_home(ctx)
       icon = "clock",
     },
     { id = "reload", title = "Reload Rex Config", subtitle = "Run `rex config reload`", icon = "gear" },
-  }, "Choose a plugin action")
+  }
+  if st.review_site then
+    table.insert(items, 2, {
+      id = "revisions",
+      title = "Review Plugin Revisions…",
+      subtitle = "Review changes, approve a revision or build it",
+      detail = pending > 0 and (tostring(pending) .. " to review") or nil,
+      icon = "branch",
+    })
+  end
+  local choice = pick(ctx, "Plugins (clutch)", items, "Choose a plugin action")
 
   local background = {
     sync = "Plugins: Sync",
@@ -987,6 +1155,8 @@ function M.show_home(ctx)
   }
   if choice == "status" then
     M.report("status", nil, ctx)
+  elseif choice == "revisions" then
+    M.show_revisions(ctx, st)
   elseif choice == "plugin" then
     M.show_plugins(ctx)
   elseif choice and background[choice] then

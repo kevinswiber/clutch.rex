@@ -1,3 +1,4 @@
+local Approval = require("clutch.manage.approval")
 local Builds = require("clutch.manage.builds")
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
@@ -9,10 +10,12 @@ local Oplock = require("clutch.manage.oplock")
 local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
 local Progress = require("clutch.manage.progress")
+local Revision = require("clutch.manage.revision")
 local Runner = require("clutch.manage.runner")
 local Shell = require("clutch.manage.shell")
 local Spec = require("clutch.core.spec")
 local State = require("clutch.manage.state")
+local Strict = require("clutch.core.strict")
 local Util = require("clutch.core.util")
 local Win = require("clutch.core.win")
 
@@ -54,7 +57,7 @@ local last_changes = loose_changes
 --- checkout or its build record, as the summary lists them), "held_back" (a pending build record
 --- was saved: the next load holds the plugin back until its build succeeds), "marked" (a
 --- refused checkout couldn't remove the submodule mark it wrote: held back, no file changed),
---- or "pinned" (its lockfile entry changed while `strict_lockfile` is on). `partial` when its
+--- "approval" (consent changed), or "pinned" (its pin changed with `strict_lockfile`). `partial` when its
 --- files may be half changed (it is held back until a forced run finishes). Called at once
 --- after each change, before the next call that can fail, raise, or lose the lock.
 ---@param name string
@@ -166,11 +169,28 @@ local function command_error(res, err, what)
   return ("Build command failed: %s (exit status %s)"):format(what, tostring(res and res.code or "?"))
 end
 
+-- A build consumes the actual checkout, including when it is named directly
+-- or retried at the same commit. Check both sides of a command that can edit it.
+local function approved_build(plugin, expected)
+  local ok, err, grant, head = Approval.current(plugin)
+  if not ok then
+    return nil, err
+  end
+  if (expected and head ~= expected) or not Git.origin_matches(plugin) then
+    return nil, "Cannot build: the checkout or origin changed. Review the current revision"
+  end
+  local clean, why = Strict.clean(plugin)
+  if not clean then
+    return nil, tostring(why) .. ". Move generated Lua aside and repair tracked files before retrying Build"
+  end
+  return grant, nil, head
+end
+
 --- Run `plugin.build` hook(s) if declared.
 ---@param plugin table
 ---@return boolean ok
 ---@return string? err
-function M.build_plugin(plugin)
+local function build_steps(plugin, commit)
   local build = plugin.build
   if not build or build == false then
     return true, nil
@@ -185,7 +205,17 @@ function M.build_plugin(plugin)
     REX_STATE_DIR = Config.options.state_dir,
   }
 
-  for _, step in ipairs(steps) do
+  for i, step in ipairs(steps) do
+    -- A quiet failure reaches both the job summary and builds.json.
+    -- Under revision approval keep the configured command out of both.
+    local label = Approval.required(plugin) and ("step " .. i) or nil
+    if i > 1 and Approval.required(plugin) then
+      Oplock.ensure()
+      local grant, why = approved_build(plugin, commit)
+      if not grant then
+        return false, why
+      end
+    end
     if type(step) == "function" then
       local ok, err = pcall(step, plugin)
       if not ok then
@@ -213,7 +243,7 @@ function M.build_plugin(plugin)
         timeout = Config.options.git.timeout or 120,
       })
       if not res or not res.ok then
-        return false, command_error(res, err, step)
+        return false, command_error(res, err, label or step)
       end
     elseif type(step) == "table" and type(step[1]) == "string" then
       local res, err = Process.exec(step, {
@@ -222,12 +252,21 @@ function M.build_plugin(plugin)
         timeout = Config.options.git.timeout or 120,
       })
       if not res or not res.ok then
-        return false, command_error(res, err, table.concat(step, " "))
+        return false, command_error(res, err, label or table.concat(step, " "))
       end
     end
   end
 
   return true, nil
+end
+
+-- Low-level helper for local builds. A managed approved build needs the lock
+-- and a pending record even when a caller reaches for this helper directly.
+function M.build_plugin(plugin)
+  if Approval.required(plugin) then
+    return false, "Use Build to run the approved revision"
+  end
+  return build_steps(plugin)
 end
 
 --- Run `plugin.build` and record the result for the commit it ran at. A pending record goes
@@ -244,6 +283,14 @@ local function run_build(plugin, commit)
   if incomplete then
     return false, "Not building: " .. incomplete .. " (run Plugins: Update or Plugins: Restore)"
   end
+  local grant
+  if Approval.required(plugin) then
+    local why
+    grant, why, commit = approved_build(plugin, commit)
+    if not grant then
+      return false, why
+    end
+  end
   commit = commit or Git.current_commit(plugin.dir)
   local pok, perr = save_pending(plugin, commit)
   if not pok then
@@ -254,8 +301,14 @@ local function run_build(plugin, commit)
   -- returns: a change from here on.
   attempt(plugin.name, plugin.dir, "build")
   Progress.emit("building", plugin.name)
-  local ok, err = M.build_plugin(plugin)
-  local sok, serr = Builds.record(plugin, commit, ok, err)
+  local ok, err = build_steps(plugin, commit)
+  if grant then
+    local verified, why = approved_build(plugin, commit)
+    if verified ~= grant then
+      ok, err = false, why or "The build changed its approved inputs"
+    end
+  end
+  local sok, serr = Builds.record(plugin, commit, ok, err, grant)
   if ok and sok then
     note_change(plugin.name, plugin.dir, "built")
   end
@@ -432,7 +485,7 @@ local function install_unlocked(opts)
         to_install[#to_install + 1] = { plugin = plugin, staged = staged }
         jobs[#jobs + 1] = {
           name = plugin.name,
-          argv = Git.clone_argv(staged),
+          argv = Git.clone_argv(staged, Approval.required(plugin)),
           env = GIT_ENV,
           timeout = Config.options.git.timeout or 120,
           on_after = function(_, res)
@@ -461,7 +514,14 @@ local function install_unlocked(opts)
       local target_tag = nil
       ---@type ClutchLockEntry?
       local locked_entry = lock[plugin.name]
-      if not opts.restore and locked_entry and locked_entry.url and plugin.url and locked_entry.url ~= plugin.url then
+      if
+        not Approval.required(plugin)
+        and not opts.restore
+        and locked_entry
+        and locked_entry.url
+        and plugin.url
+        and locked_entry.url ~= plugin.url
+      then
         Util.log(
           "warn",
           ("Ignoring locked commit for %s: lockfile URL %s differs from spec URL %s"):format(
@@ -473,7 +533,22 @@ local function install_unlocked(opts)
         locked_entry = nil
       end
       -- Every entry here passed `Lock.check_entry` before the clone.
-      if locked_entry then
+      if Approval.required(plugin) then
+        local target, reason = Revision.install_target(staged, locked_entry, opts.restore)
+        if not target then
+          ok_ref, ref_err = false, reason
+        else
+          ok_ref, ref_err = Approval.check(plugin, target.commit)
+          if ok_ref then
+            target_tag = target.tag
+            Progress.emit("checking out", plugin.name)
+            ok_ref, ref_err = Git.checkout(staged, target, { fresh = true })
+            if ok_ref and Git.current_commit(staged.dir) ~= target.commit then
+              ok_ref, ref_err = false, "The checkout does not match its approved commit"
+            end
+          end
+        end
+      elseif locked_entry then
         local sha = Git.rev_parse(staged.dir, locked_entry.commit)
         if not sha then
           Git.fetch(staged)
@@ -523,6 +598,7 @@ local function install_unlocked(opts)
           Builds.forget({ plugin.name })
         end
       else
+        Oplock.ensure()
         Fs.rm_rf(staged.dir)
       end
 
@@ -725,6 +801,10 @@ local function apply_update(plugin, target, summary, force)
   pending = pending ~= nil
   if pending and not force then
     return fail("Held back: " .. Git.DISCARD_INCOMPLETE .. (perr and ("; can't read the record: " .. perr) or ""))
+  end
+  local allowed, why = Approval.check(plugin, target.commit)
+  if not allowed then
+    return fail(why)
   end
   local before = Git.info(plugin.dir) or {}
   local same = before.commit and target.commit and before.commit == target.commit
@@ -1316,7 +1396,7 @@ end
 --- fails unless `force` is set; a forced discard that fails after it started changing files is
 --- reported as restored too (see apply_update).
 ---@param plugin table
----@param entry {commit: string}
+---@param entry ClutchLockEntry
 ---@param summary table
 ---@param force? boolean
 local function restore_plugin(plugin, entry, summary, force)
@@ -1328,6 +1408,15 @@ local function restore_plugin(plugin, entry, summary, force)
   pending = pending ~= nil
   if pending and not force then
     return fail("Held back: " .. Git.DISCARD_INCOMPLETE .. (perr and ("; can't read the record: " .. perr) or ""))
+  end
+  if Approval.required(plugin) then
+    if (entry.url and entry.url ~= plugin.url) or not Git.origin_matches(plugin) then
+      return fail("Restore requires the approved source to match the checkout and the lockfile")
+    end
+    local allowed, reason = Approval.check(plugin, entry.commit)
+    if not allowed then
+      return fail(reason)
+    end
   end
   local info = Git.info(plugin.dir) or {}
   local same = info.commit == entry.commit
@@ -1693,9 +1782,12 @@ local function sync_unlocked(opts)
   end
   -- An update can introduce new requests after Sync's cleanup step. Always
   -- leave removal to a separate Clean in this mode, even with discovery off.
-  if Config.spec and Config.options.security.explicit_dependencies then
+  if Config.spec and (Config.options.security.explicit_dependencies or Approval.enabled()) then
     Config.spec.incomplete_metadata = Config.spec.incomplete_metadata
-      or "Explicit dependencies are enabled. Run Clean Unused separately after reloading."
+      or (
+        Approval.enabled() and "Revision approval is enabled. Run Clean Unused separately after reloading."
+        or "Explicit dependencies are enabled. Run Clean Unused separately after reloading."
+      )
   end
   local cln = M.clean({ lockfile = false })
   -- A Sync of everything names no plugin, so a rejected lockfile entry stops that plugin. A Sync
@@ -1740,10 +1832,11 @@ local function build_unlocked(opts)
   opts = opts or {}
   Builds.reset()
   local all = opts.force == true or (opts.plugins ~= nil and not opts.needed)
-  local summary = { built = {}, up_to_date = {}, skipped = {}, failed = {} }
+  local summary = { built = {}, up_to_date = {}, skipped = {}, failed = {}, skip_reasons = {} }
   for _, plugin in ipairs(select_plugins(opts)) do
     if not plugin._.installed or not plugin.build then
       summary.skipped[#summary.skipped + 1] = plugin.name
+      summary.skip_reasons[plugin.name] = plugin._.installed and "no build step" or "not installed"
     elseif opts.skip_attempted and Builds.attempted(plugin.name) then
       summary.skipped[#summary.skipped + 1] = plugin.name
     elseif opts.refused and opts.refused[plugin.name] then
@@ -1767,6 +1860,19 @@ local function build_unlocked(opts)
   return summary
 end
 
+--- A decision changes only the grant record and the shell loaders. The
+--- optional build runs separately under a new hold of the operation lock.
+local function revision_unlocked(opts)
+  local result = Revision.run(opts or {}, stage, check_job, run_build)
+  if result.saved and result.action ~= "skip" then
+    local plugin = Config.plugins[result.name]
+    note_change(plugin.name, plugin.dir, "approval")
+    local shell = Shell.sync_loaders()
+    result.shell_error = shell.error
+  end
+  return result
+end
+
 --- Summaries returned when another process holds the operation lock.
 local function busy(fields)
   return function(err)
@@ -1781,6 +1887,13 @@ end
 local function locked(fn, fields)
   local on_busy = type(fields) == "function" and fields or busy(fields)
   return function(opts)
+    if
+      fn ~= revision_unlocked
+      and opts
+      and (opts.token ~= nil or opts.action ~= nil or opts.target ~= nil or opts.site ~= nil or opts.grant ~= nil)
+    then
+      error("Revision decisions require clutch.revision", 0)
+    end
     if opts and (opts.preview or opts.show_build) then
       error("Preview Update requires clutch.check with preview = true", 0)
     end
@@ -1788,13 +1901,18 @@ local function locked(fn, fields)
       -- This call took the lock (it isn't one of Sync's steps re-entering it): it owns the
       -- acquisition's change list and hands it on. Tied to the hold, not to a counter.
       local outermost = hold.depth == 1
+      -- Only a build from the review can change checkout files. It gets
+      -- the usual before/after comparison, including on failure.
+      local compare_state = fn ~= revision_unlocked or (opts and opts.action == "build")
       local before_ok, before
       if outermost then
         last_changes = hold.changes
         Builds.reset()
         Lock.reset()
         -- The state a config load reads, before anything changes (see the top of this file).
-        before_ok, before = pcall(State.snapshot)
+        if compare_state then
+          before_ok, before = pcall(State.snapshot)
+        end
       end
       --- Add what differs on disk now from the first snapshot to the acquisition's list. Runs on
       --- both exits, after a lost lock too (a difference the new owner made costs one reload).
@@ -1817,6 +1935,9 @@ local function locked(fn, fields)
         end
       end
       local ok, res = pcall(function()
+        if fn == revision_unlocked then
+          return fn(opts)
+        end
         -- Plugins installed before build tracking get a record before anything changes them,
         -- and plugins this operation installed without a `build` get one afterwards. (Each
         -- operation refreshes `plugin._.installed` itself.)
@@ -1825,7 +1946,7 @@ local function locked(fn, fields)
         Builds.adopt()
         return r
       end)
-      if outermost then
+      if outermost and compare_state then
         compare(not ok and tostring(res) or nil)
       end
       if not ok then
@@ -1867,6 +1988,9 @@ end)
 --- Run build hooks that need to run. See `build_unlocked`.
 M.build = locked(build_unlocked, BUILD_FIELDS)
 
+--- Review, approve, skip or revoke one plugin's revision and build.
+M.revision = locked(revision_unlocked, {})
+
 --- Select checkouts in the server, which owns the loaded spec, even when the pane runs Git.
 ---@param opts? ClutchPluginSelection
 ---@return {name: string, dir: string}[]
@@ -1891,6 +2015,26 @@ function M.log(opts)
   return (Git.logs(M.log_repos(opts), opts and opts.limit))
 end
 
+-- Read the decision again for each report. The running server may still
+-- remember an earlier refusal, or have loaded before permission was revoked.
+local function revision_hold(plugin)
+  if not Approval.required(plugin) then
+    return nil
+  end
+  if not plugin._.installed then
+    return "Not installed. Review and approve the target if needed, then run Install or Restore"
+  end
+  local ok, reason, grant = Approval.current(plugin)
+  if not ok then
+    return reason
+  end
+  if not Git.origin_matches(plugin) then
+    return "The checkout's origin differs from the approved source"
+  end
+  local _, dirty = Strict.clean(plugin)
+  return dirty, grant
+end
+
 --- Return structured status for all configured, disabled, and cleanable plugins.
 ---@return table
 function M.status()
@@ -1904,6 +2048,7 @@ function M.status()
       or nil
     local lock_entry = Lock.get(plugin)
     local needs_build, build_rec = Builds.needs_build(plugin, git_info and git_info.commit or nil)
+    local revision_reason, revision_grant = revision_hold(plugin)
     -- Why the checkout isn't complete (see `Git.incomplete_reason`), or nil.
     local incomplete = plugin._.installed and Git.incomplete_reason(plugin) or nil
     plugins[#plugins + 1] = {
@@ -1930,9 +2075,14 @@ function M.status()
       locked_commit = lock_entry and lock_entry.commit and lock_entry.commit:sub(1, 7) or nil,
       dependencies = plugin.dependencies or {},
       error = plugin._.error,
+      revision = Approval.required(plugin) or nil,
+      revision_hold = revision_reason,
+      needs_approval = Approval.missing(revision_reason) or nil,
+      revision_grant = revision_grant,
+      has_build = not not plugin.build,
       -- Why the plugin's build has to run (nil when it doesn't), and whether that kept it from
       -- loading when the config last loaded.
-      needs_build = needs_build,
+      needs_build = not revision_reason and needs_build or nil,
       held_back = plugin._.held_back ~= nil,
       -- Why it was held back, as the loader recorded it. It stays until the config loads
       -- again, also once `needs_build` and `incomplete` (read from disk just now) are clear.
@@ -1997,6 +2147,7 @@ function M.status()
 
   return {
     version = Config.version,
+    review_site = Approval.enabled() and Approval.site() or nil,
     root = Config.options.root,
     lockfile = Config.options.lockfile,
     setup_ms = Config.stats.setup_ms,
@@ -2035,6 +2186,10 @@ function M.verify(opts)
     if not plugin._.is_local and not plugin.virtual then
       local plugin_issues = {}
       local commit
+      local revision_reason = revision_hold(plugin)
+      if revision_reason then
+        plugin_issues[#plugin_issues + 1] = revision_reason
+      end
       local ok_url, uerr = Git.validate_url(plugin.url)
       if not ok_url then
         plugin_issues[#plugin_issues + 1] = uerr

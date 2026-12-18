@@ -29,6 +29,7 @@ M.COMMANDS = {
   restore = true,
   build = true,
   check = true,
+  revision = true,
   status = true,
   verify = true,
   health = true,
@@ -652,11 +653,16 @@ function M.script_argv(cli, cmd, args, server, session)
   -- 1000 and drops plugin=null (all plugins). Keep names as JSON strings,
   -- including in a report opened by a picker or the desktop session.
   if args and (args.plugin ~= nil or args.preview == true) then
-    local request = cmd == "report" and Util.deepcopy(args)
+    local request = (cmd == "report" or cmd == "review") and Util.deepcopy(args)
       or {
         job = args.job,
         job_state = args.job_state,
         preview = args.preview,
+        action = cmd == "revision" and args.action or nil,
+        target = cmd == "revision" and args.target or nil,
+        token = cmd == "revision" and args.token or nil,
+        grant = cmd == "revision" and args.grant or nil,
+        site = cmd == "revision" and args.site or nil,
         force = args.force,
         reload = args.reload,
         dry_run = args.dry_run,
@@ -740,7 +746,7 @@ end
 ---@param cmd string
 ---@param args? table<string, any> script arguments (plugin, force, dry_run, reload, ...)
 ---@param opts? {at_load?: boolean, ctx?: ClutchContext}
----@return {started: boolean, cmd: string, id?: string, log?: string, error?: string, busy?: string, blocker?: string} `blocker`: with `busy`, the id of the background run that holds the lock, when the lock names one (`M.lock_holder`)
+---@return {started: boolean, cmd: string, id?: string, log?: string, error?: string, busy?: string, blocker?: string, review_site?: string} `blocker`: with `busy`, the id of the background run that holds the lock, when the lock names one (`M.lock_holder`)
 function M.start(cmd, args, opts)
   opts = opts or {}
   if not M.COMMANDS[cmd] then

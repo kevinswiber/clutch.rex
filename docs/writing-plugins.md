@@ -350,6 +350,12 @@ Users add `build` to their own specs. A plugin's `clutch.lua` cannot set it.
 List the scripts and other inputs that command uses. [Preview Update](operations.md#previewing-one-update)
 shows changes to common build files, but it can't infer every input.
 
+For [revision approval](operations.md#approving-plugin-revisions), provide
+a shell command or an argument list. A Lua callback can depend on values
+the user can't identify from the spec. Leave tracked files unchanged and
+keep generated Lua outside the checkout. Commit any Lua your plugin loads
+in the plugin repository itself.
+
 | Form | Example | How it runs |
 | --- | --- | --- |
 | Shell command | `build = "make"` | In the plugin directory using `/bin/sh` on macOS and Linux or Git's `sh` on Windows |
