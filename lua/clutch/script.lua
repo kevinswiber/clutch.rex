@@ -166,7 +166,15 @@ local function run(cmd, args)
   elseif cmd == "build" then
     return Manage.build({ plugins = plugins, force = force })
   elseif cmd == "revision" then
-    return Manage.revision({ plugin = args.plugin, action = args.action, target = args.target, token = args.token })
+    return Manage.revision({
+      plugin = args.plugin,
+      action = args.action,
+      target = args.target,
+      token = args.token,
+      grant = args.grant,
+      site = args.site,
+      job = Job.valid_id(args.job) and args.job or nil,
+    })
   elseif cmd == "check" then
     if args.preview == true then
       return Manage.check({ plugins = args.plugin, preview = true })
@@ -207,7 +215,7 @@ function M.changed(cmd, res)
   elseif cmd == "restore" then
     return n(res.restored) > 0 or n(res.installed) > 0 or n(res.built) > 0
   elseif cmd == "revision" then
-    return res.saved == true and res.action ~= "skip"
+    return (res.saved == true and res.action ~= "skip") or n(res.built) > 0
   elseif cmd == "build" then
     return n(res.built) > 0
   end
@@ -413,7 +421,16 @@ end
 function formatters.build(lines, res)
   add_names(lines, "built", res.built)
   if n(res.up_to_date) > 0 then
-    add(lines, "current", tostring(#res.up_to_date) .. " already built for their commit (force=true rebuilds)")
+    add(
+      lines,
+      "current",
+      tostring(#res.up_to_date) .. " already built for their commit · " .. table.concat(res.up_to_date, ", ")
+    )
+  end
+  for _, name in ipairs(res.skipped or {}) do
+    if res.skip_reasons and res.skip_reasons[name] then
+      add(lines, "skipped", name .. " · " .. res.skip_reasons[name])
+    end
   end
   add_failed(lines, res)
 end
@@ -428,6 +445,7 @@ local function show_preview(lines, p)
   add(lines, "build", p.build)
   if p.build_id then
     add(lines, "build hash", p.build_id)
+    add(lines, "submodules", p.submodules and "enabled" or "disabled")
     add(
       lines,
       "scope",
@@ -460,7 +478,18 @@ local function show_preview(lines, p)
   end
 end
 
+-- Render the exact preview carried by a completed review. The decision
+-- pane never needs to extract values from the text of a summary.
+function M.review_lines(preview)
+  local lines = {}
+  show_preview(lines, preview)
+  return lines
+end
+
 function formatters.revision(lines, res)
+  if res.action == "build" then
+    return formatters.build(lines, res)
+  end
   if res.preview then
     show_preview(lines, res.preview)
     add(lines, "review", res.target .. " on " .. res.host .. ". No permission granted.")
@@ -470,9 +499,12 @@ function formatters.revision(lines, res)
     local actions = { approve = "approved", skip = "skipped", revoke = "revoked" }
     add(lines, actions[res.action], res.name .. " on " .. res.host .. (res.commit and (" " .. res.commit) or ""))
     if res.action == "approve" then
-      local next_step = res.target == "current" and "Run Build if needed, then reload."
-        or ("Run " .. res.target .. " to apply this revision.")
-      add(lines, "next", next_step)
+      if res.target == "current" then
+        add(lines, "build", res.needs_build and ("Run Plugins: Build for " .. res.name) or "No build needed")
+      else
+        local operation = ({ install = "Install", update = "Update", restore = "Restore" })[res.target]
+        add(lines, "next", "Run " .. operation .. " separately. It resolves the target again and requires approval.")
+      end
     end
   end
   if res.shell_error then
@@ -808,6 +840,7 @@ end
 ---@field print? fun(s: string) where output goes (default: `print`)
 ---@field reload? fun(): table reloads the Rex config (default: `M.reload`)
 ---@field watch? ClutchWatchEnv what `cmd=watch` runs with (see `clutch.watch`)
+---@field review? table the decision pane's viewer environment
 ---@field report? ClutchReportEnv what `cmd=report` runs with (see `clutch.report`)
 
 --- Run the script. Returns the process exit status.
@@ -832,7 +865,16 @@ main = function(args, opts)
   -- `rex do` has a console: the terminal's, the pane's, or a background run's hidden one.
   Process.has_console = true
   local cmd = args.cmd
-  if cmd ~= "revision" and (args.action ~= nil or args.token ~= nil or args.target ~= nil) then
+  if
+    cmd ~= "revision"
+    and (
+      args.action ~= nil
+      or args.token ~= nil
+      or args.target ~= nil
+      or args.grant ~= nil
+      or (cmd ~= "review" and args.site ~= nil)
+    )
+  then
     out("clutch.rex: revision decisions require cmd=revision plugin=NAME")
     return 2
   end
@@ -845,7 +887,7 @@ main = function(args, opts)
   -- the server has focused the layer. Repeating that focus is a no-op.
   -- Start the layer unfocused and let the viewer make the first transition
   -- once the picker has closed. Only the viewer waits, never the action.
-  if (cmd == "report" or cmd == "watch") and args.pane == true then
+  if (cmd == "report" or cmd == "watch" or cmd == "review") and args.pane == true then
     if not Platform.windows and os.getenv("CLUTCH_PANE_KEYS") == "1" then
       args.keys = true
     end
@@ -862,6 +904,13 @@ main = function(args, opts)
     return require("clutch.desktop").home()
   elseif cmd == "watch" then
     return watch(args, opts)
+  elseif cmd == "review" then
+    if args.pane ~= true or not Job.valid_id(args.job) or type(args.job_state) ~= "string" or args.job_state == "" then
+      out("clutch.rex: open a plugin review from the Command Palette")
+      return 2
+    end
+    Job.pin(Util.norm(args.job_state))
+    return require("clutch.review").main(args, opts.review)
   elseif cmd == "report" then
     return report(args, opts)
   end
@@ -984,6 +1033,18 @@ main = function(args, opts)
     summary = M.format(cmd, res),
     reload = will_reload,
   }
+  if cmd == "revision" then
+    status.review = not failed and res.display or nil
+    status.action, status.plugin = res.action, res.name
+    res.display = nil
+  elseif cmd == "build" then
+    status.plugin = args.plugin
+    status.selection = args.plugin and "named" or "all"
+    status.force = args.force == true
+    local scope = args.plugin and ("Named build · " .. require("clutch.pane").reveal(args.plugin))
+      or (status.force and "Rebuild all plugins" or "Pending builds across all plugins")
+    status.summary = "  scope      " .. scope .. "\n" .. status.summary
+  end
 
   -- Report before reloading: the reload can start the next background run, which becomes the
   -- latest and takes over the log.

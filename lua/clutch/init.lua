@@ -81,7 +81,7 @@ function M.setup(spec, opts)
   -- `bin/clutch.lua` runs the config only to read the spec: stop before loading plugins.
   if M._script then
     if Config.spec then
-      Config.spec:report()
+      Config.spec:report(true)
     end
     M._script.captured = true
     error(M._script.sentinel, 0)

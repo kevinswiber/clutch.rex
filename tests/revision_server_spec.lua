@@ -80,6 +80,43 @@ else
       eq(TestGit.run(dir, { "rev-parse", "HEAD" }), one.head())
       eq(Util.trim(assert(Fs.read_file(Util.join(dir, "ok.txt")))), "private-argument")
       check(not Fs.present(Util.join(opts.root, "1e3")))
+
+      -- Two installed checkouts awaiting review. Use the real rex.invoke
+      -- connection, detached workers and reloads. Supply only the terminal
+      -- input and ownership check that ordinarily need a desktop app.
+      TestGit.run(T.tmp, { "clone", "-q", two.url, Util.join(opts.root, "1e3") })
+      run(0, "clutch_revision", "null", "action=revoke")
+      assert(os.remove(Util.join(dir, "ok.txt")))
+      local driver = Util.join(T.tmp, "review.lua")
+      local source = [=[
+        local job = assert(rex.invoke("clutch_revision", {plugin = "null", action = "review", target = "current"}))
+        assert(job.started and job.review_site, "missing review")
+        local input, output, clock = {"a","approve","B","n","s","q"}, {}, 0
+        local rc = require("clutch.script").main({
+          cmd = "review", pane = true, job = job.id, job_state = rex.args.state,
+          plugin = "Null", review = "current", site = job.review_site,
+          instance = assert(rex.call("server.status")).instance_id,
+        }, {review = {
+          clock = function() return clock end,
+          wait = function() clock = clock + 1; return table.remove(input,1) end,
+          owns = function() return true end,
+          focus = function() end,
+          size = function() return 120, 35 end,
+          write = function(s) output[#output+1] = s end,
+        }})
+        local text = table.concat(output)
+        assert(rc == 0 and #input == 0, text)
+        for _, expected in ipairs({"[a] Approve", "Build required", "[B] Build null", "Ready on demand",
+            "Review next · 1e3", "Skipped this review"}) do
+          assert(text:find(expected, 1, true), text)
+        end
+        assert(not text:find("private-argument", 1, true))
+        assert(not text:find("token", 1, true))
+      ]=]
+      assert(Fs.write_file(driver, ("package.path=%q..package.path\n"):format(by) .. source))
+      local result = assert(server.exec({ "do", driver, "state=" .. opts.state_dir }, 45))
+      check(result.ok, result.stderr .. result.stdout)
+      eq(Util.trim(assert(Fs.read_file(Util.join(dir, "ok.txt")))), "private-argument")
     end)
   end)
 end

@@ -30,6 +30,7 @@ T.test("an existing install gets no implicit grant or adopted success", function
   eq(rawget(_G, "__migrate"), nil)
   check(p._.held_back)
   check(T.status_of(p.name).revision_hold)
+  check(T.status_of(p.name).needs_approval)
   T.denied(clutch.build({ plugins = p.name, force = true }))
   eq(Manage.build_plugin(p), false)
   eq(Util.trim(assert(Fs.read_file(path))), "original")
@@ -38,7 +39,7 @@ T.test("an existing install gets no implicit grant or adopted success", function
   p = reload()
   eq(rawget(_G, "__migrate"), nil, "the pre-approval build cannot activate the plugin")
   check(T.status_of(p.name).needs_build)
-  eq(#clutch.build({ plugins = p.name }).built, 1)
+  eq(#clutch.build().built, 1, "global Build finds the pending approved revision")
   p = reload()
   eq(rawget(_G, "__migrate"), true)
   local record = T.records(opts)[p.name]
@@ -56,7 +57,38 @@ T.test("an existing install gets no implicit grant or adopted success", function
   T.grant(p, "current")
   eq(#clutch.build().built, 1)
   check(T.records(opts)[p.name].approval ~= record.approval)
+  -- Both commands have a grant at the same commit. A stale Build button
+  -- still cannot run the other command, even when that one is pending.
+  spec[1].build = "echo original >> count"
+  p = reload()
+  local current = T.status_of(p.name)
+  eq(current.revision_grant, record.approval)
+  check(current.has_build and current.needs_build)
+  local build =
+    { plugin = p.name, action = "build", site = clutch.status().review_site, grant = T.records(opts)[p.name].approval }
+  T.denied(clutch.revision(build))
   eq((assert(Fs.read_file(path)):gsub("\r", "")), "original\noriginal\nother\n")
+  build.grant = current.revision_grant
+  eq(#clutch.revision(build).built, 1)
+  eq(#clutch.revision(build).up_to_date, 1, "no repeated build after another job succeeded")
+  eq((assert(Fs.read_file(path)):gsub("\r", "")), "original\noriginal\nother\noriginal\n")
+  build.site = "reconfigured"
+  T.denied(clutch.revision(build))
+  opts.security.require_revision_approval = false
+  reload()
+  T.denied(clutch.revision(build))
+end)
+
+T.test("quiet build failures identify the step without saving the approved command", function()
+  local repo, p, reload, opts = T.fixture("quiet", "exit 7 # private-argument")
+  TestGit.run(T.tmp, { "clone", "-q", repo.url, p.dir })
+  p = reload()
+  T.grant(p, "current")
+  local res = clutch.revision({ plugin = p.name, action = "build", grant = T.status_of(p.name).revision_grant })
+  local err = T.denied(res)
+  check(err:find("step 1") and err:find("exit status 7"), err)
+  check(not require("clutch.script").format("revision", res):find("private-argument", 1, true))
+  check(not Util.inspect(T.records(opts)[p.name]):find("private-argument", 1, true))
 end)
 
 T.test("argv, shell text and opaque callbacks cannot share permission", function()

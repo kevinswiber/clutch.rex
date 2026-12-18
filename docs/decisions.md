@@ -3751,6 +3751,23 @@ token and write any grant in the same guarded rename. Keep the record
 separate from pins, jobs, builds and shell trust. A missing, corrupt or
 unreadable record grants nothing.
 
+Keep ordinary run viewers read-only. A dedicated review pane follows
+one job through a successful launcher exit. Bind its token to the exact
+serialized review and job ID. Display only that review and confirm on a
+separate screen. Ignore queued choices when entering a screen. Before
+starting another job, verify the server instance and the original app's
+ownership of the focused pane. Recheck the installation in the worker. Closing the
+pane never cancels a job. Skip consumes a pending token and retains grants.
+
+After approval, read the selected server's status following reload even
+if focus moved. Keep the completed job's result if status is unavailable
+and withhold follow-up actions until the user checks again. Offer
+Build separately for an installed revision that needs it. Under a fresh
+operation lock require the grant shown by the review, even if another
+revision also has a valid grant. Leave Install, Update and Restore as
+separate operations because they resolve their targets again. Keep
+manual tokens available for terminals and picker-only configurations.
+
 Check the resolved target on every application, including forced discard,
 Restore and Sync. Require a clean checkout and the matching grant before
 Build. Record a pending build before running it, check again between

@@ -1,6 +1,7 @@
--- Review Git objects and make a separate decision. All four actions run
+-- Review Git objects and make a separate decision. All actions run
 -- under the same operation lock as Install, Update, Restore and Build.
 local Approval = require("clutch.manage.approval")
+local Builds = require("clutch.manage.builds")
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
@@ -157,7 +158,7 @@ local function candidate(plugin, kind, compare, stage, check_job)
   return nil, "Choose Current, Restore or (for unpinned plugins) Update"
 end
 
-function M.run(opts, stage, check_job)
+function M.run(opts, stage, check_job, run_build)
   Spec.update_state()
   local plugin
   if type(opts.plugin) == "string" then
@@ -176,6 +177,9 @@ function M.run(opts, stage, check_job)
   if not Approval.enabled() then
     return fail("Enable security.require_revision_approval on this host first")
   end
+  if opts.site ~= nil and opts.site ~= Approval.site() then
+    return fail("The Clutch installation changed. Review again")
+  end
   if not plugin or not Approval.required(plugin) then
     return fail("Choose one managed Git plugin for revision approval")
   end
@@ -184,17 +188,36 @@ function M.run(opts, stage, check_job)
     if not preview then
       return fail(reason)
     end
-    local token, err = Approval.review(plugin, opts.target, preview)
+    local token, err, display = Approval.review(plugin, opts.target, preview, opts.job)
     if not token then
       return fail(err)
     end
     summary.preview, summary.token = preview, token
+    summary.display = display
     summary.host, summary.target = preview.host, opts.target
     return summary
   end
   summary.host = Preview.host()
   local ok, err
-  if opts.action == "revoke" then
+  if opts.action == "build" then
+    -- Only the installed revision's explicit follow-up. A generic named
+    -- Build would also run a different, previously approved checkout.
+    local allowed, why, grant, head = Approval.current(plugin)
+    if not allowed or not grant or grant ~= opts.grant or not plugin.build then
+      return fail(why or "The approved build changed. Review again")
+    end
+    Builds.reset()
+    if Builds.needs_build(plugin, head) then
+      ok, err = run_build(plugin, head)
+      if not ok then
+        return fail(err)
+      end
+      summary.built = { plugin.name }
+    else
+      summary.up_to_date = { plugin.name }
+    end
+    return summary
+  elseif opts.action == "revoke" then
     ok, err = Approval.revoke(plugin, summary.host)
   elseif opts.action == "approve" or opts.action == "skip" then
     local record, why = Approval.pending(plugin, opts.token)
@@ -212,6 +235,10 @@ function M.run(opts, stage, check_job)
       end
       ok, err = Approval.approve(plugin, record, result.current, result.target)
       summary.commit = result.target
+      if ok and summary.target == "current" then
+        Builds.reset()
+        summary.needs_build = Builds.needs_build(plugin, result.target)
+      end
     end
   else
     return fail("Choose review, approve, skip or revoke")

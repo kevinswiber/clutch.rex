@@ -273,6 +273,20 @@ end)
 
 T.test("the pickers pass the context of the action that opened them", function()
   local ctx = { origin = "palette", server = "windows" }
+  with_actions("review", { "local", "review:null" }, function(actions, calls)
+    local manage = require("clutch.manage")
+    local original = manage.status
+    manage.status = function()
+      return { plugins = { { name = "null", installed = true, revision = true, needs_approval = true } } }
+    end
+    local ok, err = pcall(actions.clutch_revision.run, ctx)
+    manage.status = original
+    assert_true(ok, err)
+    assert_eq(#calls, 1)
+    assert_eq(calls[1].args.plugin, "null")
+    assert_eq(calls[1].args.target, "current")
+    assert_eq(calls[1].opts.ctx, ctx)
+  end)
   -- Plugins: Manage… > Sync.
   with_actions("home", { "local", "sync" }, function(actions, calls)
     actions.clutch.run(ctx)

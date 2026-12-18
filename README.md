@@ -159,7 +159,7 @@ For example, `rex -S ubuntu do clutch_status --json` selects Ubuntu directly.
 | **Plugins: Status** | `rex do clutch_status --json` | Show installed versions, load times, and errors. |
 | **Plugins: Install** | `rex do clutch_install --json` | Install missing plugins and run their builds. |
 | **Plugins: Check for Updates** | `rex do clutch_check --json` | Preview available updates without changing checkouts. |
-| **Manage a Plugin… → Revision Approval…** | `rex do clutch_revision plugin=NAME action=review target=update --json` | [Review an exact revision and build](docs/operations.md#approving-plugin-revisions) on the selected host when enabled. |
+| **Plugins: Review Plugin Revisions…** | `rex do clutch_revision plugin=NAME action=review target=update --json` | [Review an exact revision and build](docs/operations.md#approving-plugin-revisions) on the selected host when enabled. |
 | **Manage a Plugin… → Preview Update** | `rex do clutch_check plugin=NAME preview=true --json` | [Compare one plugin's commits](docs/operations.md#previewing-one-update) before updating. The run saves selected file excerpts. |
 | **Plugins: Update** | `rex do clutch_update --json` | Update unpinned plugins and clutch.rex. |
 | **Plugins: Restore from Lockfile** | `rex do clutch_restore --json` | Return to the commits in `clutch-lock.json`. |
@@ -342,11 +342,12 @@ uses the lockfile currently on disk, so restore a previous copy first to roll ba
 - [Check lockfile integrity and signatures](docs/operations.md#security)
 
 To review each update first, set `security = { require_revision_approval = true }`
-in your setup options. Open **Plugins: Manage… → Manage a Plugin…**, choose the
-plugin and select **Revision Approval…**. Start with **Review Installed Revision**
-for an existing checkout or **Review Install** for a new one. Read the report
-and paste its token into **Approve Reviewed Revision…** on the same host.
-Then run Install, Update or Build as needed. See [migration and rollback](docs/operations.md#approving-plugin-revisions)
+in your setup options. This also holds existing installs until you review them.
+Open **Plugins: Review Plugin Revisions…** and choose a plugin. Read the
+changes, then **Approve** and confirm, **Skip this review**, or **Close**.
+You can build an approved checkout or review the next plugin in the same
+pane. For a proposed revision, run Install, Update or Restore separately.
+See [migration and rollback](docs/operations.md#approving-plugin-revisions)
 before enabling this on a working installation.
 
 Only install plugins you trust. Their Lua runs in Rex. Shell integration is

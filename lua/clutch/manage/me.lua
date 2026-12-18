@@ -30,6 +30,7 @@ M.MODULES = {
   "clutch.host",
   "clutch.pane",
   "clutch.report",
+  "clutch.review",
   "clutch.script",
   "clutch.ui",
   "clutch.watch",

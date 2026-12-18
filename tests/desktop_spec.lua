@@ -31,7 +31,7 @@ local function fixture(label, fn)
   }
   local function call(method, a)
     if method == "server.status" then
-      return { listeners = { { primary = true, endpoint = listener } } }
+      return { instance_id = "desktop", listeners = { { primary = true, endpoint = listener } } }
     elseif method == "client.inspect" then
       eq(a.client_id, "client:own")
       return {
@@ -140,6 +140,24 @@ T.test("reuse only the recorded session, restore an open view, recreate a closed
   end)
 end)
 
+T.test("a desktop review never reuses a read-only viewer for the same job", function()
+  fixture("review", function(f, req)
+    req.view = { job = "1-2-3" }
+    f.open()
+    req.view = { job = "1-2-3", plugin = "1e3", site = "site", review = "current" }
+    f.open()
+    local args = assert(Util.json_decode(f.layers[2]:match(" %-%-args (.+)$")))
+    eq(args.cmd, "review")
+    eq(args.instance, "desktop")
+    eq(args.back_client, req.client)
+    eq(args.plugin, "1e3")
+    eq(args.job_state, req.state)
+    eq(args.site, "site")
+    eq(args.review, "current")
+    eq(args.token, nil)
+  end)
+end)
+
 T.test("a raised desktop viewer skips Back without disabling it for a fresh viewer", function()
   fixture("back", function(f, req, app)
     local path = Util.join(req.state, "desktop", "session.json")
@@ -161,6 +179,19 @@ T.test("a raised desktop viewer skips Back without disabling it for a fresh view
           return { session_id = f.id, active_window_id = "tab", windows = { tab }, revision = 1 }
         end,
       }
+      check(Pane.owns_viewer(req.client, "desktop"))
+      check(not Pane.owns_viewer(req.client, "other-server"))
+      app.connection_state = "lost"
+      check(not Pane.owns_viewer(req.client, "desktop"))
+      app.connection_state = nil
+      tab.focused_block_id = "another"
+      check(not Pane.owns_viewer(req.client, "desktop"))
+      check(Pane.owns_viewer(req.client, "desktop", true))
+      tab.focused_block_id = id
+      layer.blocks[1].owner = "other-client"
+      check(not Pane.owns_viewer(req.client, "desktop"))
+      check(not Pane.owns_viewer(req.client, "desktop", true))
+      layer.blocks[1].owner = req.client
       Pane.navigate_back({ back_client = req.client, desktop_record = path })
       rawset(os, "getenv", getenv)
     end

@@ -59,7 +59,7 @@ local function desktop_listener(client_id)
   assert(app.info.platform == (Platform.windows and "windows" or "macos"))
   for _, action in ipairs(info.actions or {}) do
     if action.name == "session.select" and action.kind == "client" then
-      return listener
+      return listener, st.instance_id
     end
   end
   error("Cannot select the Clutch session")
@@ -133,9 +133,12 @@ local function locate(path, cli, listener)
   return record
 end
 
-local function display(req, cli, listener, path)
+local function display(req, cli, listener, path, instance)
   local v = req.view
-  local cmd = v.job and "watch" or "report"
+  local cmd = v.review and "review" or v.job and "watch" or "report"
+  if v.review then
+    assert(instance and v.job and v.plugin and v.site, "Incomplete review request")
+  end
   assert((v.job and Job.valid_id(v.job)) or (not v.job and require("clutch.report").REPORTS[v.report]))
   local record = locate(path, cli, listener)
   local id = record.session_id
@@ -146,6 +149,8 @@ local function display(req, cli, listener, path)
     v.limit or "",
     v.job or "",
     v.blocked or "",
+    v.review or "",
+    v.review and req.client or "",
   })))
   Oplock.ensure()
   for _, existing in pairs(record.viewers) do
@@ -172,6 +177,9 @@ local function display(req, cli, listener, path)
     checkouts = v.checkouts,
     job = v.job,
     job_state = v.job and req.state,
+    review = v.review,
+    site = v.site,
+    instance = v.review and instance or nil,
     blocked = v.blocked,
   }
   local argv = Job.script_argv(cli, cmd, args, listener, id)
@@ -190,14 +198,14 @@ end
 -- A fresh CLI process holds a separate file lock just while opening a
 -- viewer. The plugin root can be locked by the very run we're about to watch.
 function M.launch(req)
-  local listener = desktop_listener(assert(req.client))
+  local listener, instance = desktop_listener(assert(req.client))
   local cli = assert(Process.find_rex_cli())
   assert(Platform.is_abs(req.state))
   local root = Util.join(req.state, "desktop")
   local original = Config.options.root
   Config.options.root = root
   local ok, result = pcall(Oplock.with_lock, function()
-    return display(req, cli, listener, Util.join(root, "session.json"))
+    return display(req, cli, listener, Util.join(root, "session.json"), instance)
   end, error)
   Config.options.root = original
   if not ok then

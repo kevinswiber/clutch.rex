@@ -170,10 +170,10 @@ function Spec:warn(msg)
   self:log("warn", msg)
 end
 
-function Spec:report()
+function Spec:report(before_operation)
   for _, n in ipairs(self.notifs) do
     local prefix = n.file and ("[" .. n.file .. "] ") or ""
-    Util.log(n.level, prefix .. n.msg)
+    Util.log(n.level, (before_operation and "Before operation · " or "") .. prefix .. n.msg)
   end
 end
 
@@ -1278,6 +1278,9 @@ function Spec:load_package(plugin, files, probe_only)
   if err or type(spec) ~= "table" then
     if err or guarded then
       local message = "Failed to load " .. (path or plugin.name) .. ": " .. (err or "expected a metadata table")
+      if err and plugin._.revision_hold == err then
+        message = "Metadata held for " .. plugin.name .. ": " .. err
+      end
       self:warn(message)
       unavailable(message)
     end

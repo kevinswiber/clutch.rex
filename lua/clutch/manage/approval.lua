@@ -63,6 +63,12 @@ local function scope(plugin)
   return fields("revision-v1", Config.options.root, Config.options.state_dir, plugin.name)
 end
 
+-- A viewer outlives a config reload. The same Rex server can then be
+-- managing a different root, even if both have a plugin with this name.
+function M.site()
+  return Sha.hex(fields("review-v1", Config.options.root, Config.options.state_dir))
+end
+
 function M.path(plugin)
   return Util.join(Config.options.state_dir, "revisions", Sha.hex(scope(plugin)) .. ".txt")
 end
@@ -101,6 +107,10 @@ end
 
 local MAX_RECORD = 16384
 local NO_APPROVAL = "Revision approval required. Review this plugin on this host before continuing"
+
+function M.missing(reason)
+  return reason == NO_APPROVAL
+end
 
 local function read(plugin)
   local data, _, missing = Fs.read_all(M.path(plugin), MAX_RECORD)
@@ -234,7 +244,16 @@ local function expected(id, target, current)
   return Sha.hex(fields(id, target, current or "missing"))
 end
 
-function M.review(plugin, target, preview)
+-- Bind the exact bytes displayed by a pane to this job and the normal
+-- one-use token. Never re-encode a table to check it (key order can vary).
+function M.pane_token(job, nonce, body)
+  if not hex(nonce) or type(body) ~= "string" or #body > 512 * 1024 then
+    return nil
+  end
+  return Sha.hex(fields("pane-v1", job, nonce, body))
+end
+
+function M.review(plugin, target, preview, job)
   local record, reason, missing = read(plugin)
   if missing then
     record = fresh(plugin, preview.host)
@@ -246,14 +265,25 @@ function M.review(plugin, target, preview)
     return nil, why
   end
   preview.build_id = build
+  preview.submodules = plugin.submodules ~= false
   local bound = expected(id, target, preview.current)
   local token = Sha.hex(fields(bound, Git.check_ns(), tostring(os.clock())))
+  local display
+  if job then
+    local body = Util.json_encode({ preview = preview, target = target, site = M.site(), grant = id })
+    local bound_token = M.pane_token(job, token, body)
+    if not bound_token then
+      return nil, "Could not encode the review for display"
+    end
+    display = { body = body, nonce = token, token = bound_token }
+    token = bound_token
+  end
   record.review = { target = target, token = token, expected = bound }
   local saved, err = write(plugin, record)
   if not saved then
     return nil, err
   end
-  return token
+  return token, nil, display
 end
 
 function M.pending(plugin, token)

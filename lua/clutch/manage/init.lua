@@ -206,6 +206,9 @@ local function build_steps(plugin, commit)
   }
 
   for i, step in ipairs(steps) do
+    -- A quiet failure reaches both the job summary and builds.json.
+    -- Under revision approval keep the configured command out of both.
+    local label = Approval.required(plugin) and ("step " .. i) or nil
     if i > 1 and Approval.required(plugin) then
       Oplock.ensure()
       local grant, why = approved_build(plugin, commit)
@@ -240,7 +243,7 @@ local function build_steps(plugin, commit)
         timeout = Config.options.git.timeout or 120,
       })
       if not res or not res.ok then
-        return false, command_error(res, err, step)
+        return false, command_error(res, err, label or step)
       end
     elseif type(step) == "table" and type(step[1]) == "string" then
       local res, err = Process.exec(step, {
@@ -249,7 +252,7 @@ local function build_steps(plugin, commit)
         timeout = Config.options.git.timeout or 120,
       })
       if not res or not res.ok then
-        return false, command_error(res, err, table.concat(step, " "))
+        return false, command_error(res, err, label or table.concat(step, " "))
       end
     end
   end
@@ -1823,10 +1826,11 @@ local function build_unlocked(opts)
   opts = opts or {}
   Builds.reset()
   local all = opts.force == true or (opts.plugins ~= nil and not opts.needed)
-  local summary = { built = {}, up_to_date = {}, skipped = {}, failed = {} }
+  local summary = { built = {}, up_to_date = {}, skipped = {}, failed = {}, skip_reasons = {} }
   for _, plugin in ipairs(select_plugins(opts)) do
     if not plugin._.installed or not plugin.build then
       summary.skipped[#summary.skipped + 1] = plugin.name
+      summary.skip_reasons[plugin.name] = plugin._.installed and "no build step" or "not installed"
     elseif opts.skip_attempted and Builds.attempted(plugin.name) then
       summary.skipped[#summary.skipped + 1] = plugin.name
     elseif opts.refused and opts.refused[plugin.name] then
@@ -1850,10 +1854,10 @@ local function build_unlocked(opts)
   return summary
 end
 
---- A decision changes only the grant record and the shell loaders. It
---- remains possible to revoke even when builds.json needs repair.
+--- A decision changes only the grant record and the shell loaders. The
+--- optional build runs separately under a new hold of the operation lock.
 local function revision_unlocked(opts)
-  local result = Revision.run(opts or {}, stage, check_job)
+  local result = Revision.run(opts or {}, stage, check_job, run_build)
   if result.saved and result.action ~= "skip" then
     local plugin = Config.plugins[result.name]
     note_change(plugin.name, plugin.dir, "approval")
@@ -1877,7 +1881,11 @@ end
 local function locked(fn, fields)
   local on_busy = type(fields) == "function" and fields or busy(fields)
   return function(opts)
-    if fn ~= revision_unlocked and opts and (opts.token ~= nil or opts.action ~= nil or opts.target ~= nil) then
+    if
+      fn ~= revision_unlocked
+      and opts
+      and (opts.token ~= nil or opts.action ~= nil or opts.target ~= nil or opts.site ~= nil or opts.grant ~= nil)
+    then
       error("Revision decisions require clutch.revision", 0)
     end
     if opts and (opts.preview or opts.show_build) then
@@ -1887,13 +1895,16 @@ local function locked(fn, fields)
       -- This call took the lock (it isn't one of Sync's steps re-entering it): it owns the
       -- acquisition's change list and hands it on. Tied to the hold, not to a counter.
       local outermost = hold.depth == 1
+      -- Only a build from the review can change checkout files. It gets
+      -- the usual before/after comparison, including on failure.
+      local compare_state = fn ~= revision_unlocked or (opts and opts.action == "build")
       local before_ok, before
       if outermost then
         last_changes = hold.changes
         Builds.reset()
         Lock.reset()
         -- The state a config load reads, before anything changes (see the top of this file).
-        if fn ~= revision_unlocked then
+        if compare_state then
           before_ok, before = pcall(State.snapshot)
         end
       end
@@ -1929,7 +1940,7 @@ local function locked(fn, fields)
         Builds.adopt()
         return r
       end)
-      if outermost and fn ~= revision_unlocked then
+      if outermost and compare_state then
         compare(not ok and tostring(res) or nil)
       end
       if not ok then
@@ -2007,7 +2018,7 @@ local function revision_hold(plugin)
   if not plugin._.installed then
     return "Not installed. Review and approve the target if needed, then run Install or Restore"
   end
-  local ok, reason = Approval.current(plugin)
+  local ok, reason, grant = Approval.current(plugin)
   if not ok then
     return reason
   end
@@ -2015,7 +2026,7 @@ local function revision_hold(plugin)
     return "The checkout's origin differs from the approved source"
   end
   local _, dirty = Strict.clean(plugin)
-  return dirty
+  return dirty, grant
 end
 
 --- Return structured status for all configured, disabled, and cleanable plugins.
@@ -2031,7 +2042,7 @@ function M.status()
       or nil
     local lock_entry = Lock.get(plugin)
     local needs_build, build_rec = Builds.needs_build(plugin, git_info and git_info.commit or nil)
-    local revision_reason = revision_hold(plugin)
+    local revision_reason, revision_grant = revision_hold(plugin)
     -- Why the checkout isn't complete (see `Git.incomplete_reason`), or nil.
     local incomplete = plugin._.installed and Git.incomplete_reason(plugin) or nil
     plugins[#plugins + 1] = {
@@ -2060,6 +2071,9 @@ function M.status()
       error = plugin._.error,
       revision = Approval.required(plugin) or nil,
       revision_hold = revision_reason,
+      needs_approval = Approval.missing(revision_reason) or nil,
+      revision_grant = revision_grant,
+      has_build = not not plugin.build,
       -- Why the plugin's build has to run (nil when it doesn't), and whether that kept it from
       -- loading when the config last loaded.
       needs_build = not revision_reason and needs_build or nil,
@@ -2127,6 +2141,7 @@ function M.status()
 
   return {
     version = Config.version,
+    review_site = Approval.enabled() and Approval.site() or nil,
     root = Config.options.root,
     lockfile = Config.options.lockfile,
     setup_ms = Config.stats.setup_ms,

@@ -12,6 +12,7 @@ package.path = root_dir
 local Fs = require("clutch.core.fs")
 local Job = require("clutch.manage.job")
 local Manage = require("clutch.manage")
+local Review = require("clutch.review")
 local Script = require("clutch.script")
 local TestGit = require("helpers.git")
 local Util = require("clutch.core.util")
@@ -63,13 +64,51 @@ T.test("review reports hide arguments from JSON, background output and persisted
     eq(status.state, "finished")
     eq(status.changed, false)
     check(status.summary:find(tip, 1, true))
+    if args.job then
+      local request = { job = id, review = "current", plugin = args.plugin, site = Manage.status().review_site }
+      local review = assert(Review.decode(status, request))
+      eq(review.preview.target, tip)
+      check(status.summary:find(review.token, 1, true))
+      local original = status.review.body
+      status.review.body = original:gsub("answer", "danger")
+      eq(Review.decode(status, request), nil, "modified excerpt")
+      status.review.body = original
+      status.id, request.job = "another-job", "another-job"
+      eq(Review.decode(status, request), nil, "copied result")
+      status.id, request.job = id, id
+      request.site = "another-installation"
+      eq(Review.decode(status, request), nil)
+    end
   end
+end)
+
+T.test("an explicit selection and a missing build step remain visible", function()
+  local cfg = Util.join(opts.config_dir, "build.lua")
+  assert(
+    Fs.write_file(
+      cfg,
+      ('require("clutch").setup(%s, %s)'):format(
+        Util.inspect({ { name = "reviewed", url = repo.url } }),
+        Util.inspect(opts)
+      )
+    )
+  )
+  eq(Script.main({ cmd = "build", config = cfg, plugin = "reviewed" }, { print = function() end }), 0)
+  local job = T.last_job()
+  eq(job.selection, "named")
+  eq(job.plugin, "reviewed")
+  check(job.summary:find("Named build · reviewed", 1, true))
+  check(job.summary:find("reviewed · no build step", 1, true), job.summary)
+  eq(Script.main({ cmd = "build", config = cfg }, { print = function() end }), 0)
+  eq(T.last_job().selection, "all")
+  check(T.last_job().summary:find("Pending builds across all plugins", 1, true))
 end)
 
 T.test("a revision request cannot fall through to a normal Update", function()
   local code = run({ cmd = "update" })
   eq(code, 2)
   eq(pcall(Manage.update, { action = "review", plugins = "reviewed" }), false)
+  eq(pcall(Manage.update, { grant = "stale", plugins = "reviewed" }), false)
 end)
 
 T.finish()

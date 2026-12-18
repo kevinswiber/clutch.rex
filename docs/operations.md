@@ -23,7 +23,7 @@
 | **Plugins: Update** ¹ | `rex do clutch_update --json` | Fetch and update non-pinned plugins, then clutch.rex itself |
 | **Plugins: Update clutch.rex** ¹ | `rex do clutch_self_update --json` | Update only clutch.rex (see [Updating clutch.rex](#updating-clutchrex)) |
 | **Plugins: Check for Updates** ¹ | `rex do clutch_check --json` | Check remotes without modifying checkouts |
-| **Manage a Plugin… → Revision Approval…** ¹ | `rex do clutch_revision plugin=NAME action=review target=update --json` | [Review, approve, skip or revoke](#approving-plugin-revisions) on the selected host |
+| **Plugins: Review Plugin Revisions…** ¹ | `rex do clutch_revision plugin=NAME action=review target=update --json` | [Review and decide](#approving-plugin-revisions) on the selected host |
 | **Manage a Plugin… → Preview Update** ¹ | `rex do clutch_check plugin=NAME preview=true --json` | [Compare one plugin's commits](#previewing-one-update) and save selected file excerpts |
 | **Plugins: Clean Unused** ¹ | `rex do clutch_clean dry_run=true --json` | Remove unused plugin directories. The CLI example previews the list without deleting anything |
 | **Plugins: Restore from Lockfile** ¹ | `rex do clutch_restore --json` | Check out exact commits from `clutch-lock.json` |
@@ -468,25 +468,49 @@ sync the shell loaders again to resume automatic hook loading.
 
 #### Review and decide
 
-1. Open **Plugins: Manage… → Manage a Plugin…** on the host that will run
-   the plugin. Choose the plugin, then **Revision Approval…** and the review
-   that matches your next operation.
-2. Check the host, source, full commit IDs, build kind, build hash and
-   selected file changes. The report ends with a token. **Review alone
-   grants no permission.**
-3. Return to **Revision Approval…** on that host. Paste the token into
-   **Approve Reviewed Revision…** or **Skip Reviewed Revision…**. Skip
-   forgets this pending review. Earlier approvals remain valid.
-4. Run the operation separately. Approval can reload Rex and activate an
-   already installed revision if it needs no further work. Check **Plugins:
-   Status** or **Verify Integrity** if a plugin is still held.
+1. Open **Plugins: Review Plugin Revisions…**. Choose the host that will
+   run the plugin. New installs and installed plugins awaiting approval
+   come first. For an existing plugin such as `native.rex`, choose
+   **Review installed · native.rex**.
+2. Check the host, source, full commits, submodules, build kind, build
+   hash and selected file changes. Check the command in your Rex config.
+   **Review alone grants no permission.**
+3. Press `a` to **Approve**. Check the confirmation for this exact revision
+   and press `y`. On Windows or with line input, press Enter after each
+   command and type `approve` to confirm. Use `n` to go back. **Approval
+   can reload Rex and activate installed code immediately.**
+4. If the pane says **Build required**, press `B` to build this plugin.
+   A previous build from before you enabled approval needs to run once
+   under the new grant. Otherwise look for **Active**, **Ready on demand**
+   or the reason the plugin is still waiting. Press `n` for the next
+   installed plugin awaiting approval when offered, or `q` to close.
+
+To decline, press `s` for **Skip this review**. This discards the pending
+review and keeps earlier approvals. You can review it again later. Pressing
+`q` before deciding leaves the review pending. Closing a pane while a job
+runs leaves it running. **Plugins: Last Background Run** is read-only.
+
+For another target or to **Revoke All Revision Approvals…**, open
+**Plugins: Manage… → Manage a Plugin…**, select the plugin, then choose
+**Revision Approval…**. If the review pane is unavailable or read-only, read that
+review's log and paste its token into **Approve with Review Token…** or
+**Skip with Review Token…** there on the same host. A later review for
+that plugin replaces the token. If your connection changes or the result
+is unclear, check **Plugins: Status** before trying again. Switching panes
+while a job runs leaves its result intact. If Clutch cannot confirm the
+current state, it shows what finished and offers no further actions.
 
 | Review | What it selects | After approval |
 | --- | --- | --- |
 | Review Install | A missing plugin's install target, including the pin when `security.lockfile_install` applies | Run Install |
-| Review Installed Revision | The installed commit and current build spec, including after enabling approval or editing the command | Run Build if needed, then reload |
+| Review Installed Revision | The installed commit and current build spec, including after enabling approval or editing the command | Build if prompted. Clutch reloads after changes |
 | Review Update | The configured branch, release, tag or commit of an installed, unpinned plugin | Run Update |
 | Review Restore | The lockfile commit, including for a missing plugin | Run Restore from Lockfile |
+
+**Approving a proposed revision leaves the checkout alone.** A later
+Install, Update or Restore resolves the target again. It can apply a
+different revision if you already approved it. An unapproved target stops
+the operation.
 
 For example, from the repository root on the chosen host, replace
 `panes.rex` with your plugin's name. Read the first command's output before
@@ -726,6 +750,13 @@ can also hold back a plugin that has no build step.
 ### Retrying a build
 
 Run **Plugins: Build** to retry pending builds, or run the script in a terminal.
+
+The result identifies a named build, pending builds across the installation,
+or a forced rebuild. It names what ran, what was already built and which plugins were
+missing or had no build step. A hold marked **Before operation** describes
+what Clutch found while reading the config. Check the result and reload
+at the end of the run. For one plugin, **Manage a Plugin…** offers **Build**
+when needed or **Rebuild** to run a successful step again.
 
 ```sh
 rex do ~/.local/share/rex/clutch/clutch.rex/bin/clutch.lua cmd=build
