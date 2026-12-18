@@ -10,7 +10,7 @@
 -- clutch.rex tracked builds, or the state file was deleted) is assumed built at the commit it
 -- is on: the next operation records that, so nothing stops loading after an upgrade.
 --
--- Everything here reads files directly and starts no process, so the config load can use it.
+-- Config-load queries read files directly. Adoption runs only during management operations.
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
@@ -339,7 +339,7 @@ function M.adopt()
   local changed = false
   for _, plugin in pairs(Config.plugins) do
     if plugin._.installed and not M.exempt(plugin) and plugin.dir and not M.records[plugin.name] then
-      local commit = Git.head_commit(plugin.dir)
+      local commit = Git.current_commit(plugin.dir)
       if commit then
         M.records[plugin.name] = {
           commit = commit,
