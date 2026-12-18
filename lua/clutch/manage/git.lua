@@ -797,6 +797,41 @@ local DEFAULT_MAPPING = "+refs/heads/*:refs/remotes/origin/*"
 local TRACKING_MAPPING = "^(%+?)([^:]+):(refs/remotes/[^:]+)$"
 local MAX_REFSPEC_BYTES = 8192
 
+-- The heads and tags snapshot cannot tell whether a shorthand resolved in
+-- another namespace. Let Git compare the actual sources of overlapping
+-- mappings in the same fetch. Two different refs at the same commit still
+-- conflict. These extra destinations are private and never replayed.
+local function check_shorthand(plan, shorthand)
+  local seen = {}
+  local function mirror(from, to)
+    plan.verify_prefix = plan.ns .. "verify/"
+    local spec = "+" .. from .. ":" .. plan.verify_prefix .. to
+    if not seen[spec] then
+      seen[spec] = true
+      plan.fetch[#plan.fetch + 1] = spec
+    end
+  end
+  for _, m in ipairs(plan.mappings) do
+    if shorthand[m.from] then
+      for _, other in ipairs(plan.mappings) do
+        local from = mapped_ref(other.to, other.from, m.to)
+        if from and from ~= m.from then
+          mirror(m.from, m.to)
+          mirror(other.from, other.to)
+          m.peers = m.peers or {}
+          if not shorthand[other.from] then
+            m.peers[#m.peers + 1] = mapped_ref(other.to, other.staged, m.to)
+          end
+        end
+      end
+      if m.to == "refs/tags/" .. m.from then
+        mirror(m.from, m.to)
+        mirror("refs/tags/*", "refs/tags/*")
+      end
+    end
+  end
+end
+
 --- Stage ordinary fetch sources away from both their public destinations
 --- and the heads and tags used for target resolution.
 function M.ordinary_refspecs(dir, ns)
@@ -883,6 +918,7 @@ function M.ordinary_refspecs(dir, ns)
       end
     end
   end
+  check_shorthand(plan, shorthand)
   fetch_refs(plan.fetch, ns)
   if #table.concat(plan.fetch, " ") > MAX_REFSPEC_BYTES or #table.concat(plan.extra, " ") > MAX_REFSPEC_BYTES then
     return nil, "The staged fetch mappings are too long to update safely"
@@ -1492,6 +1528,11 @@ function M.publish_ordinary(plugin, plan)
   end
   local function source_name(from)
     if from ~= "HEAD" and not from:match("^refs/") then
+      -- Git tries refs/<name> before refs/tags/<name>. Limit that lookup
+      -- to heads and tags so it cannot pick a private staging path.
+      if (from:match("^heads/") or from:match("^tags/")) and refs[ns .. from] then
+        return "refs/" .. from
+      end
       for _, prefix in ipairs({ "refs/tags/", "refs/heads/", "refs/remotes/" }) do
         local full = prefix .. from
         if refs[ns .. full:sub(6)] then
@@ -1512,7 +1553,7 @@ function M.publish_ordinary(plugin, plan)
     end
     return false
   end
-  local specs, incoming, prunable = {}, {}, {}
+  local specs, incoming, prunable, aliases = {}, {}, {}, {}
   for _, pattern in ipairs(plan.exclusions) do
     specs[#specs + 1] = "^" .. ns .. "mapped/" .. pattern
   end
@@ -1529,6 +1570,22 @@ function M.publish_ordinary(plugin, plan)
         staged = plan.exact[mapping.from]
       end
       specs[#specs + 1] = "^" .. staged
+    elseif mapping.peers and refs[staged] then
+      -- Git already checked the sources for this destination. Reuse a
+      -- matching full mapping or the first shorthand for the same target
+      -- so the local fetch sees one source name too.
+      local shared = aliases[mapping.to]
+      if shared and refs[shared] == refs[staged] then
+        staged = shared
+      else
+        for _, peer in ipairs(mapping.peers) do
+          if refs[peer] == refs[staged] then
+            staged = peer
+            break
+          end
+        end
+        aliases[mapping.to] = staged
+      end
     end
     specs[#specs + 1] = mapping.force .. staged .. ":" .. mapping.to
     for ref in pairs(refs) do
@@ -1580,8 +1637,9 @@ function M.publish_ordinary(plugin, plan)
       local mapped = false
       for _, mapping in ipairs(plan.mappings) do
         local from = mapped_ref(mapping.to, mapping.from, dest)
-        if from and not excluded(from) and refs[mapped_ref(mapping.from, mapping.staged, from)] then
-          if source_name(from) ~= dest then
+        local fetched = from and refs[mapped_ref(mapping.from, mapping.staged, from)]
+        if from and fetched and not excluded(from) then
+          if source_name(from) ~= dest or fetched ~= oid then
             return false, "Conflicting fetch mappings for " .. dest
           end
           mapped = true

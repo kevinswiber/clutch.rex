@@ -878,6 +878,16 @@ fully qualified sources under their original names so an exact mapping and
 a wildcard mapping can still agree on the same source and destination.
 The separate fetch for excluded exact sources numbers every such source.
 
+When replaying those mappings, resolve `tags/release` as `refs/tags/release`
+if it exists, even when there is also a tag named `tags/release`. Apply the
+same rule to `heads/`. Git may resolve a shorthand outside those namespaces.
+When its destination overlaps another mapping, give Git both mappings under
+a separate private prefix in the same fetch. That lets Git reject distinct
+sources even at the same commit. This can temporarily duplicate a matching
+wildcard's refs. Never replay those extra refs. Only reuse a staged ref for
+matching sources and objects. A tag that moves between the two fetches for
+an exclusion can also report a conflict. Retry after the tag settles.
+
 The replay keeps Git's prior distinction for `pruneTags` configuration.
 The former explicit tracking fetch ignored it, while the configured-fetch
 fallback honored it. Exclusions stay as patterns rather than expanding the
