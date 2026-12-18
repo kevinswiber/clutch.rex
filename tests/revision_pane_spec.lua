@@ -110,6 +110,28 @@ local function viewer(input)
   end, st
 end
 
+T.test("an approved proposal cannot prompt for or submit another decision", function()
+  local result = Util.deepcopy(data)
+  result.target, result.preview.approved_for = "update", "update"
+  result.preview.current = ("b"):rep(40)
+  result.preview.changes = {}
+  local bytes = assert(Util.json_encode(result))
+  for _, eligible in ipairs({ true, false }) do
+    local o, e, calls, output, st = viewer({ "a", "approve", "s", "B", "q" })
+    e.owns = function()
+      return eligible
+    end
+    o.review = result.target
+    st.review.body, st.review.token = bytes, Approval.pane_token(o.job, nonce, bytes)
+    eq(assert(Review.decode(st, o)).token, nil)
+    eq(Review.main(o, e), 0, output())
+    eq(#calls, 0)
+    check(output():find("Already approved", 1, true), output())
+    check(output():find("Run Update separately", 1, true), output())
+    check(not output():find("[a] Approve", 1, true) and not output():find("token", 1, true), output())
+  end
+end)
+
 T.test("an unchanged check is read-only on both interactive and manual clients", function()
   local result = Util.deepcopy(data)
   result.target = "update"

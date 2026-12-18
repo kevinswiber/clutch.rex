@@ -1860,13 +1860,16 @@ local function build_unlocked(opts)
   return summary
 end
 
---- A decision changes only the grant record and the shell loaders. The
+--- A decision changes the grant record, offline hint and shell loaders. The
 --- optional build runs separately under a new hold of the operation lock.
 local function revision_unlocked(opts)
   local result = Revision.run(opts or {}, stage, check_job, run_build)
   if result.saved and result.action ~= "skip" then
     local plugin = Config.plugins[result.name]
     note_change(plugin.name, plugin.dir, "approval")
+    if result.action == "approve" and result.target ~= "current" then
+      Revision.remember(plugin, result.target, result.current, result.commit)
+    end
     local shell = Shell.sync_loaders()
     result.shell_error = shell.error
   end
@@ -2039,6 +2042,11 @@ end
 ---@return table
 function M.status()
   Spec.update_state()
+  -- Another worker or the user may have changed the proposed Restore pin.
+  -- A status read inside a build must preserve the worker's in-memory pins.
+  if not Oplock.current() then
+    Lock.reset()
+  end
   Lock.load()
   Builds.reset()
   local plugins = {}
@@ -2051,6 +2059,10 @@ function M.status()
     local revision_reason, revision_grant = revision_hold(plugin)
     -- Why the checkout isn't complete (see `Git.incomplete_reason`), or nil.
     local incomplete = plugin._.installed and Git.incomplete_reason(plugin) or nil
+    local proposal = not incomplete and Revision.proposal(plugin, git_info and git_info.commit) or nil
+    if proposal and not plugin._.installed then
+      revision_reason = "Not installed"
+    end
     plugins[#plugins + 1] = {
       name = plugin.name,
       dir = plugin.dir,
@@ -2079,6 +2091,7 @@ function M.status()
       revision_hold = revision_reason,
       needs_approval = Approval.missing(revision_reason) or nil,
       revision_grant = revision_grant,
+      approved_proposal = proposal,
       has_build = not not plugin.build,
       -- Why the plugin's build has to run (nil when it doesn't), and whether that kept it from
       -- loading when the config last loaded.

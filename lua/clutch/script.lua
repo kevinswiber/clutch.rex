@@ -442,6 +442,8 @@ function M.build_label(kind)
   return (kind:gsub("argv", "Command with arguments"))
 end
 
+local operations = { install = "Install", update = "Update", restore = "Restore" }
+
 local function show_preview(lines, p)
   add(lines, "preview", p.name .. " on " .. p.host)
   if p.up_to_date then
@@ -459,6 +461,10 @@ local function show_preview(lines, p)
     add(lines, "current", p.current)
     add(lines, "scope", "Committed revision only. Local edits excluded.")
     return
+  end
+  if p.approved_for then
+    add(lines, "status", "Already approved. Skip leaves earlier approvals in effect.")
+    add(lines, "next", "Run " .. operations[p.approved_for] .. " separately. It checks the target again.")
   end
   add(lines, "source", p.source)
   add(lines, "current", p.current or "not installed")
@@ -533,7 +539,7 @@ function formatters.revision(lines, res)
           add(lines, "status", "No build needed")
         end
       else
-        local operation = ({ install = "Install", update = "Update", restore = "Restore" })[res.target]
+        local operation = operations[res.target]
         add(lines, "next", "Run " .. operation .. " separately. It resolves the target again and requires approval.")
       end
     end
@@ -606,6 +612,10 @@ function formatters.status(lines, res)
     end
     if p.revision then
       state = state .. ", " .. (p.revision_hold or "revision approved")
+    end
+    if p.approved_proposal then
+      local a = p.approved_proposal
+      state = state .. ", last approved " .. a.commit .. " for " .. operations[a.target] .. " (checks again)"
     end
     if p.dependency_hold then
       state = state .. ", held back. " .. p.dependency_hold

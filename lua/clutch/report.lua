@@ -12,6 +12,7 @@
 -- `clutch.pane` shows the lines: wrapped to the pane, scrolling when there are more than fit.
 -- Run by hand it prints them as they are.
 local Pane = require("clutch.pane")
+local Review = require("clutch.review")
 local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
@@ -411,6 +412,7 @@ local function status_table(res)
     local notes = { version(p) }
     notes[#notes + 1] = (p.virtual and "virtual") or (p.dev and "dev") or (p.local_plugin and "local") or nil
     notes[#notes + 1] = p.pin and "pinned" or nil
+    notes[#notes + 1] = Review.proposal_label(p)
     notes[#notes + 1] = p.dirty and "dirty" or nil
     notes[#notes + 1] = (p.loaded and type(p.load_time_ms) == "number") and fmt_ms(p.load_time_ms) or nil
     notes[#notes + 1] = (p.me and p.managed == false) and "does not update itself" or nil
@@ -566,6 +568,10 @@ local function status_plugin(res, name)
       p.revision_hold and one_line(p.revision_hold) or "approved on this installation",
       p.revision_hold and "yellow" or "green"
     )
+    local proposal = Review.proposal_label(p)
+    if proposal then
+      fact("next", proposal, "yellow")
+    end
   end
   if p.needs_build then
     if not (p.build and p.build.error and p.needs_build == BUILD_FAILED) then

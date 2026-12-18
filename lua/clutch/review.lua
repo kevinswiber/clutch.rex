@@ -11,6 +11,16 @@ local Watch = require("clutch.watch")
 local M = {}
 local targets = { current = "Installed revision", install = "Install", update = "Update", restore = "Restore" }
 
+-- The picker can receive an older host's status. Only offer a recheck
+-- of a known proposal type. The ordinary checkout action stays separate.
+function M.proposal_label(p)
+  local a = p.approved_proposal
+  if type(a) == "table" and a.target ~= "current" and targets[a.target] and Git.is_full_sha(a.commit) then
+    return "Last approved " .. a.commit:sub(1, 12) .. " · Run " .. targets[a.target] .. " separately",
+      targets[a.target]
+  end
+end
+
 local function same_name(a, b)
   return type(a) == "string" and type(b) == "string" and Spec.fold_name(a) == Spec.fold_name(b)
 end
@@ -49,6 +59,10 @@ function M.decode(st, request)
     if data.target ~= "update" or p.current ~= p.target or p.from_empty then
       return nil
     end
+  elseif p.approved_for then
+    if data.target == "current" or p.approved_for ~= data.target or p.current == p.target then
+      return nil
+    end
   else
     data.token = token
   end
@@ -62,6 +76,10 @@ local function decide(view, data, keys, manual_job)
   local items = Script.review_lines(p)
   if p.up_to_date then
     view({ title = "Check for changes · " .. p.name .. " · " .. p.host, items = items })
+    return nil
+  end
+  if p.approved_for then
+    view({ title = title, items = items })
     return nil
   end
   if p.build ~= "none" then

@@ -498,6 +498,21 @@ review intact. **Build succeeded** means the build ran successfully for
 that exact revision and approval. For **Build required**, run **Plugins: Build**.
 **Command with arguments** describes a program and its argument list.
 
+**Approved and waiting to apply.** After approving a proposed Install,
+Update or Restore, choose **Recheck Install**, **Recheck Update** or
+**Recheck Restore** to see what that operation would select now. If the
+proposal still has approval, the review shows **Already approved** and
+keeps any pending review intact. There is no new decision token. Skip
+leaves earlier grants in effect. Use Revoke to withdraw them.
+
+To apply it, go to **Plugins: Manage… → Manage a Plugin…**, select the
+plugin and run the named operation. It resolves the target again and can
+apply a different revision only if that revision also has approval.
+Status checks local records only. The picker and `clutch_status` show the
+last matching proposal (`approved_proposal.target` and the full
+`approved_proposal.commit` in JSON). The source may have moved since
+then. If the hint is missing, review the target again to check it.
+
 To inspect the installed revision again, choose **Review Installed Revision**
 under **Revision Approval…**.
 
@@ -525,9 +540,10 @@ the operation.
 
 For example, from the repository root on the chosen host, replace
 `panes.rex` with your plugin's name. Read the first command's output before
-running either of the next two commands. Stop if the report says
-**Up to date**. Otherwise replace `TOKEN` with the full
-token from that report.
+continuing. Stop at **Up to date**. If the proposal is **Already
+approved**, skip the approval command and run Update separately when
+ready. Otherwise use the full `TOKEN` from the report only after deciding
+to approve.
 
 ```fish
 rex do bin/clutch.lua cmd=revision plugin=panes.rex action=review target=update show_build=true
@@ -540,11 +556,13 @@ to dismiss the report or `action=revoke` to clear all approvals and pending
 reviews for this plugin. For names like `null` or `1e3`, pass
 [all arguments as JSON](#from-a-terminal). The Lua API is
 `clutch.revision({ plugin = "panes.rex", action = "review", target = "update" })`.
-If `preview.up_to_date` is true, there is no decision or token. Otherwise
-use the returned `token` with the same plugin and `action = "approve"` or `"skip"`.
+A successful review returns no decision token when `preview.up_to_date`
+is true or `preview.approved_for` names an operation (`install`, `update`
+or `restore`). Run that operation separately. For a pending decision use
+the returned `token` with the same plugin and `action = "approve"` or `"skip"`.
 
 A review uses the [Preview Update limits](#previewing-one-update). It saves
-file excerpts and the token in the run summary and background log. Keep
+file excerpts and any decision token in the run summary and background log. Keep
 them private. Only foreground text with `show_build=true` prints configured
 arguments. The build hash distinguishes shell text, argument lists, their
 boundaries and step order. Review the command in your config as well.

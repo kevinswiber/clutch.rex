@@ -3776,6 +3776,14 @@ and the exact grant still matches, report the result without replacing
 a pending review. Report build success only for that grant and commit.
 An explicit review of the installed revision still starts at an empty tree.
 
+Keep one optional display hint beside the approval record for a proposed
+Install, Update or Restore. It binds the last approved commit to its grant,
+the starting checkout, selectors and applicable pin. Validate those inputs
+locally for Status. Missing or stale hints can cost a recheck. Only the
+approval record grants permission, and each operation resolves its target
+again. A recheck of an already approved proposal can refresh this hint
+without replacing any pending review or issuing another decision token.
+
 Keep ordinary run viewers read-only. A dedicated review pane follows
 one job through a successful launcher exit. Bind its token to the exact
 serialized review and job ID. Preserve spaces in wrapped source excerpts.
