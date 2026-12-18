@@ -319,6 +319,7 @@ local FIELD_TYPES = {
   config = { ["function"] = true, boolean = true },
   deactivate = { ["function"] = true },
   build = { string = true, table = true, ["function"] = true },
+  block = { string = true, table = true, boolean = true },
   shell = { boolean = true, table = true },
   verify_signature = { boolean = true },
 }
@@ -808,6 +809,7 @@ local SCALAR_FIELDS = {
   "dev",
   "virtual",
   "build",
+  "block",
   "init",
   "config",
   "deactivate",
@@ -975,7 +977,13 @@ local function sanitize_plain_data(val, depth)
   end
   return out, nil
 end
+M.sanitize_plain_data = sanitize_plain_data
 
+--- Whether `p` is a relative path that stays inside the directory it is joined to: not empty,
+--- not absolute, no `~` at the start, no `..`, backslash, or control character. It doesn't
+--- refuse `.` segments, `//`, or a closing `/`.
+---@param p any
+---@return boolean
 local function is_safe_rel_path(p)
   if type(p) ~= "string" or p == "" then
     return false
@@ -991,6 +999,7 @@ local function is_safe_rel_path(p)
   end
   return true
 end
+M.is_safe_rel_path = is_safe_rel_path
 
 local PKG_ALLOWED_FIELDS = {
   [1] = true,

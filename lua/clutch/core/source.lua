@@ -135,9 +135,10 @@ end
 
 --- Record something the config load did for a plugin that depends on more than the files Rex
 --- reads: an `init` or a load that ran, a mode, a setting, an action, or a key that was
---- registered. `...` is what it was done with (a name, a key, the arguments). Call it when the
---- thing happens: the order of the lines is part of the record (`M.digest`).
----@param what string a word: `metadata`, `init`, `load`, `mode`, `set`, `action`, `key`
+--- registered, or a block program that was declared. `...` is what it was done with (a name, a
+--- key, the arguments). Call it when the thing happens: the order of the lines is part of the
+--- record (`M.digest`).
+---@param what string a word: `metadata`, `init`, `load`, `mode`, `set`, `action`, `key`, `block`
 ---@param plugin string the plugin's name
 ---@param ... any
 function M.did(what, plugin, ...)

@@ -1,5 +1,6 @@
 -- Example modular spec file for ~/.config/rex/plugins/
--- Demonstrates remote GitHub plugins, lazy-loaded actions/keys, and virtual key modes.
+-- Demonstrates remote GitHub plugins, lazy-loaded actions/keys, virtual key modes, and an
+-- experimental block plugin.
 return {
   -- 1. Remote GitHub plugin with options
   {
@@ -39,6 +40,22 @@ return {
       { "resize/right", "pane.resize", args = { direction = "right" } },
       { "resize/up", "pane.resize", args = { direction = "up" } },
       { "resize/down", "pane.resize", args = { direction = "down" } },
+    },
+  },
+
+  -- 4. Block plugin (experimental): Rex runs the plugin's program next to the server.
+  --    Needs a Rex with block plugins (`rex.plugin`). Rex 1.1 and later have them. Rex hasn't
+  --    documented them yet, so this field may change. On an older Rex, such as 1.0.1, and on
+  --    Windows the program doesn't start. The plugin's Lua loads as usual.
+  {
+    "owner/weather.rex",
+    enabled = false, -- flip to true with a real repo
+    build = "make",
+    block = {
+      program = "bin/weather", -- a path inside the plugin's checkout
+      args = { "--units", "metric" },
+      env = { WEATHER_CACHE_MINUTES = "30" },
+      settings = { city = "Lisbon" },
     },
   },
 }

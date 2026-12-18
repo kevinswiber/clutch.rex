@@ -972,6 +972,108 @@ T.test("report: status of one plugin says everything known about it", function()
   has(e.text(), "No plugin named nope[2J", "cleaned when it is shown")
 end)
 
+T.test("report: status of one plugin says what the config load did with its block", function()
+  local res = status_of_everything()
+  res.plugins[1].block = { name = "clutch.alpha", program = "bin/alpha", declared = true }
+  local text, view = lines("status", res, { plugin = "alpha" })
+  assert_eq(
+    text,
+    table.concat({
+      "  state      loaded in 1.23ms (at startup)",
+      "  block      clutch.alpha declared (bin/alpha); rex server status shows whether it runs",
+      "  commit     abc1234 on main",
+      "  source     https://example.test/alpha",
+      "  directory  /p/alpha",
+    }, "\n")
+  )
+  assert_eq(view.items[2].label, "dim")
+  assert_eq(view.mark, nil, "a declared block is nothing to look at")
+
+  -- Something wrong with the block itself stands out, on one line.
+  res.plugins[1].block = {
+    name = "clutch.alpha",
+    program = "bin/alpha",
+    reason = "program `bin/alpha` is missing.\n  Does it need a build?",
+    problem = true,
+  }
+  text, view = lines("status", res, { plugin = "alpha" })
+  has(text, "\n  block      not declared: program `bin/alpha` is missing. Does it need a build?\n")
+  assert_eq(view.items[2].label, "yellow")
+  -- The plugin's own state is reported on its own lines, so this one stays quiet.
+  res.plugins[1].block = { name = "clutch.alpha", reason = "`cond` is false" }
+  text, view = lines("status", res, { plugin = "alpha" })
+  has(text, "\n  block      not declared: `cond` is false\n")
+  assert_eq(view.items[2].label, "dim")
+
+  -- It comes after what Status says about the build.
+  res.plugins[8].block = { name = "clutch.waiting", reason = "clutch.rex hasn't run its build", problem = true }
+  text = lines("status", res, { plugin = "waiting" })
+  has(
+    text,
+    "  build      last ran at f016789 (assumed: not run by clutch.rex)\n"
+      .. "  block      not declared: clutch.rex hasn't run its build\n"
+  )
+end)
+
+T.test("report: health warns about a block that is wrong and notes one this Rex can't run", function()
+  local base = Util.join(T.tmp, "health_block")
+  local spec = {}
+  for _, name in ipairs({ "wrong", "old", "quiet", "fine" }) do
+    local dir = Util.join(base, "local", name)
+    assert(Fs.write_file(Util.join(dir, "bin", "p"), "#!/bin/sh\n"))
+    spec[#spec + 1] = { name = name, dir = dir, block = "bin/p" }
+  end
+  clutch.setup(spec, T.options(base))
+  -- What a config load leaves. Under a standalone Lua `setup()` from this file declares itself.
+  Config.plugins.wrong._.block = {
+    name = "clutch.wrong",
+    program = "bin/p",
+    reason = "program `bin/p` is a directory",
+    problem = true,
+  }
+  Config.plugins.old._.block = {
+    name = "clutch.old",
+    program = "bin/p",
+    reason = "needs Rex 1.1 or later, which has `rex.plugin`",
+    problem = true,
+    unsupported = true,
+  }
+  Config.plugins.quiet._.block = { name = "clutch.quiet", program = "bin/p", reason = "`cond` is false" }
+  Config.plugins.fine._.block = { name = "clutch.fine", program = "bin/p", declared = true }
+
+  local health = Manage.health()
+  local found = {}
+  for _, c in ipairs(health.checks) do
+    if c.detail:find("^block ") then
+      found[#found + 1] = c.level .. " " .. c.label .. ": " .. c.detail
+    end
+  end
+  table.sort(found)
+  assert_eq(
+    table.concat(found, "\n"),
+    table.concat({
+      "info old: block not declared: needs Rex 1.1 or later, which has `rex.plugin`",
+      "warn wrong: block not declared: program `bin/p` is a directory",
+    }, "\n")
+  )
+  local text = lines("health", health)
+  has(text, "  WARN       wrong: block not declared: program `bin/p` is a directory\n")
+
+  -- Status hands the viewer what the load did, for each plugin.
+  local blocks = {}
+  for _, p in ipairs(Manage.status().plugins) do
+    if p.block then
+      blocks[#blocks + 1] = p.name .. "=" .. (p.block.declared and "declared" or p.block.reason)
+    end
+  end
+  table.sort(blocks)
+  assert_eq(
+    table.concat(blocks, " "),
+    "fine=declared old=needs Rex 1.1 or later, which has `rex.plugin` quiet=`cond` is false"
+      .. " wrong=program `bin/p` is a directory"
+  )
+end)
+
 T.test("report: status reads what the plugin manager really answers", function()
   local repo = T.make_repo("st", "stmod")
   local opts = T.options(Util.join(T.tmp, "status_real"))
@@ -2213,9 +2315,20 @@ T.test("ui: pickers use Rex's own icons, flag what needs attention, and hold not
     end
   end
 
+  -- `fine` and `lazy` have blocks, declared or not: the rows and flags below stay the same.
   local plugins = {
-    plugin("fine", { loaded = true, full_commit = string.rep("a", 40), has_build = true, build = { ok = true } }),
-    plugin("lazy", { lazy = true, has_build = false }),
+    plugin("fine", {
+      loaded = true,
+      full_commit = string.rep("a", 40),
+      has_build = true,
+      build = { ok = true },
+      block = { name = "clutch.fine", program = "bin/fine", declared = true },
+    }),
+    plugin("lazy", {
+      lazy = true,
+      has_build = false,
+      block = { name = "clutch.lazy", reason = "program `bin/lazy` is missing. Does it need a build?", problem = true },
+    }),
     plugin("missing", { installed = false }),
     plugin("unbuilt", { has_build = true, needs_build = "the build has not run yet", build = { error = "exit 2" } }),
     plugin("partial", { incomplete = "x", checkout_incomplete = true, held_back = true }),

@@ -916,8 +916,9 @@ clutch.rex skips build tracking for them. The manager itself has no build step.
 ### Build records
 
 The local file `~/.local/state/rex/clutch/builds.json` stores each build's
-commit, spec, time, result and any error. Keep this file on the machine where
-you built the plugins. Share `clutch-lock.json` across machines.
+commit, spec, time, result and any error. It also counts the builds recorded
+for each plugin. Keep this file on the machine where you built the plugins.
+Share `clutch-lock.json` across machines.
 
 With [revision approval](#approving-plugin-revisions), Clutch records the
 grant digest in place of the command, and **a missing record always
@@ -931,10 +932,12 @@ rules below apply with revision approval off.
   clutch.rex records the plugin as pending. Failure to save this record stops
   the operation. If the final result can't be saved, the build counts as failed
   and the plugin stays on hold.
-- **Unreadable file.** Plugins that require a recorded build stay on hold.
-  Restore read access or a valid backup. Moving the file aside resets **all**
-  build history. If you must do this, run `cmd=build force=true` before reloading
-  or existing installations will count as built.
+- **Unreadable file.** This includes a file that isn't valid JSON and one with
+  a number, a string or a boolean where a plugin's record should be. Plugins
+  that require a recorded build stay on hold, and clutch.rex never writes over
+  the file. Restore read access or a valid backup. Moving the file aside resets
+  **all** build history. If you must do this, run `cmd=build force=true` before
+  reloading or existing installations will count as built.
 
 ## Shell hooks
 

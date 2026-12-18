@@ -451,17 +451,26 @@ hasn't succeeded for its current commit.
 - **A machine-local `builds.json` under the state directory; hold back unbuilt plugins at load.**
 
 **Decision:** Each record holds the commit built, a fingerprint of the `build` spec, success, time,
-and any error. A plugin needs a build when it declares `build` and the record is missing, failed,
-or for a different commit or fingerprint. At load, the current commit is read from `.git` files
-without starting git. Plugins loaded from `dir`/`dev`, symlinks, and clutch.rex itself are never
-held back. Existing installs with no record are adopted as built at their current commit.
-`cmd=build` builds only what needs it (`force=true` for everything); sync builds what needs it.
+a count of the plugin's recorded builds, and any error. A plugin needs a build when it declares
+`build` and the record is missing, failed, or for a different commit or fingerprint. At load, the
+current commit is read from `.git` files without starting git. Plugins loaded from `dir`/`dev`,
+symlinks, and clutch.rex itself are never held back. Existing installs with no record are adopted
+as built at their current commit. `cmd=build` builds only what needs it (`force=true` for
+everything); sync builds what needs it.
 
 Revisited 2026-12-17 for Git reftable. Management operations resolve the current commit
 with a bounded, offline Git read when the file reader cannot resolve it. Adoption, explicit
 builds and submodule recovery retain that commit in their records. Config loading keeps
 its process-free reader, so commit-only drift in reftable is detected by management operations.
 Existing installations without a build record keep the same adoption policy.
+
+Revisited 2026-12-18 for block plugins (see 46). Each record now also counts the builds recorded
+for the plugin (`seq`), failed ones included. A pending record keeps the previous count, and the
+build's own record raises it by one. An adopted record has none. A file with an entry that isn't
+a table (a number, a string or a boolean) is invalid, like one that doesn't decode: the error is
+reported, plugins that need a record are held back, and the file is never written over. Before,
+such an entry stopped the config load. An entry that is `null` reads as no record, as it did
+before, and an empty list still means no records.
 
 Revisited 2026-12-10: adoption must never pick up a checkout clutch.rex itself just made. Install
 now writes a `pending` record (needs a build: "the build has not run yet") before moving a new
@@ -4114,3 +4123,132 @@ measured or found at the time.
 
 **Revisit if** Rex changes its Lua runtime or adds a second one, or LuaJIT
 stops being easy to install on the CI runners.
+
+## 46. Declare a plugin's block program only while the plugin may activate
+
+**Status:** Active (2026-12-18). Experimental until Rex documents `rex.plugin`.
+
+**Goal:** A plugin that clutch.rex installs and builds can run as a Rex block plugin. The user
+doesn't write an absolute path into the plugin root, and no block runs where the plugin's Lua
+would not.
+
+**What we measured** (Rex 1.1.0-preview.1 and snapshot 3416 on macOS, issue #79):
+
+- `rex.plugin` takes `name`, `command`, `env`, `settings`, and `auto_update`. It returns nothing
+  and never raises. An unknown member, a relative program, a name in upper case, or a name longer
+  than 64 bytes voids the entry with a warning. The first entry with a name wins, also when the
+  config itself made it before `setup()`.
+- Rex takes some entries that it can never start: a program without the executable bit, a script
+  whose `#!` line the system can't follow, settings that make the hello line longer than
+  8388608 bytes, and arguments with an environment past the system's limit. It keeps trying, and
+  `rex server status` and the server log say why.
+- The program starts in a state directory named after the block, not in the checkout.
+- A reload restarts a block whose program, arguments, environment, or settings changed. An
+  unchanged entry keeps running. A config with a mistake keeps the old block as it was.
+- The server looks at the program file about once a minute and restarts the block when the file
+  changed, whatever `auto_update` says.
+- `rex.plugin.restart` reaches no server while a config loads.
+- An exit counts as a crash, even with status 0. Rex starts a crashed block again after 2, 2, 4,
+  8 and 16 seconds. A reload that sets the same entry again starts that over.
+
+**Options considered:**
+
+- Plugin metadata declares the program, on by default. Rejected: the user doesn't agree to it,
+  and a lazy plugin gains a process.
+- Copies of the program named after their hash, prepared under the operation lock. Rejected for
+  now: they cost space, and a program that needs the files next to it breaks.
+- Call `rex.plugin.restart` after the run's reload. Rejected: it is a second API, and only the
+  server would know which blocks the reload declared.
+- A field in the user's spec, with a stamp in the environment. Chosen.
+
+**Decision:**
+
+- One `block` field in the user's spec. `clutch.lua` and `clutch.json` can't set it.
+- One pass, `Block.declare_all`, at the end of `Loader.startup`, during the config load only. A
+  coroutine declares nothing. The loader records no config chunk there (decision 24), and the
+  pass asks `coroutine.running()` itself as well.
+- The gates of activation (installed, `cond`, held back, lockfile rejection, strict and approval
+  checks), plus a successful build record that clutch.rex made when the plugin has `build`. A
+  record that was adopted or is pending isn't enough. A plugin that build tracking exempts
+  (`Builds.exempt`: a local checkout, `dev`, a symbolic link) needs no record. `strict_lockfile`
+  and revision approval check a block plugin that the config load hasn't loaded, such as a lazy
+  one, at the declaration. They do so even when a metadata read verified it earlier in the load.
+- The pass reads `builds.json` once, when a plugin first needs it, and judges each build by that
+  copy, not by the records the load read at its start. A run may have started or failed a build
+  since. The record must match the build step and the checked-out commit. When the file can't be
+  read, or holds a scalar where a record should be (decision 11), every block whose plugin needs
+  a record is refused with the reason. A block of a plugin without `build` still declares. In a
+  reftable checkout the commit isn't compared, as below.
+- The program runs in place. Its path is relative to the checkout and checked as text: no `..`,
+  `.`, `.git`, leading `/` or `~`, or backslash.
+- `settings` holds plain data with finite numbers only, since Rex ignores an entry with NaN or an
+  infinity.
+- clutch.rex refuses, before the call, what Rex would ignore. Rex gives no answer, so Status
+  would say declared for an entry Rex doesn't have. It doesn't predict whether Rex can start an
+  entry it takes. Rex reports that itself.
+- The block's name is `clutch.` and the plugin's name folded to lower case. A name longer than 64
+  bytes is refused with the reason, so a plugin's name can have at most 57. A second `setup()` in
+  the same config load doesn't declare a name again, since Rex keeps the first entry. The plugin
+  keeps the state of that first declaration, so Status says what Rex has. That holds when the
+  later `setup()` gives the plugin another block or none.
+- `CLUTCH_BLOCK_STAMP` holds the build record's commit, time and build count
+  (`<commit>.<time>.<seq>`), or the checked-out commit read from `.git`'s files. The count goes
+  up with every recorded build, so two builds of one commit in the same second still differ. A
+  record from before builds were counted has no count, and its stamp stays `<commit>.<time>`. A
+  run that changes the stamp ends in a reload, which restarts the block. Nothing calls
+  `rex.plugin.restart`.
+- No block on Windows yet. There, and on a Rex without `rex.plugin`, the log notes it once per
+  config load, also across a second `setup()`.
+- Rex support is found by looking for `rex.plugin`, never by version (as in decision 41).
+- The config-load record gets a line for each declared block, after `rex.plugin` returned. The
+  line holds the plugin, the block's name and the program, not the arguments. Sixty-four
+  arguments of 4 KiB each would make the record too large to hash within the load's five seconds.
+
+**Trade-offs:**
+
+- Rex's poll acts outside the gates. A rewritten program can start during a run, before its build
+  is recorded.
+- clutch.rex doesn't verify symbolic links or the program's bytes.
+- clutch.rex doesn't check whether Rex can start the program: the executable bit, the `#!` line,
+  or the size of the settings and the environment. Reading the mode needs a process at every
+  config load. Predicting the rest means copying Rex's JSON encoder and the system's rules for
+  starting a program, and a trial of such checks (2026-12-18) still let through programs that
+  macOS wouldn't start. Status says declared, and `rex server status` says the program could not
+  be started.
+- An entry the config itself makes under a block's name before `setup()` wins. Rex ignores
+  clutch.rex's entry and runs the config's command, and Status says declared. Nothing in Rex's Lua
+  lists the entries.
+- A reload that declares a block's entry again starts Rex's backoff over. So a block that keeps
+  crashing gets a fresh burst of starts after every reload, and a run that changed something
+  ends in one unless it has `reload=false`. Rex decides that.
+- A reload while a forced rebuild of a plugin runs stops its block, since the pending build
+  record holds the plugin back. The block returns at the next reload that sees the finished
+  build. That is the run's own, unless the run has `reload=false`.
+- Strict mode and revision approval cost a block plugin that the load hasn't loaded its checks at
+  every config load.
+- A program path that is a FIFO can stall the config load until Rex's five-second limit, since
+  the check opens the file. Starting a process to look at it would cost every load. A build that
+  leaves a FIFO at its program path is broken.
+- A failed build stops a block that worked.
+- A block plugin whose build record was assumed (adopted) rather than run needs one Rebuild before
+  its program starts.
+- An exempt plugin's program runs before anyone builds it. It restarts only at a reload after its
+  commit changes, or through Rex's poll.
+- A plugin without `build` in a reftable checkout has no stamp: the config load reads the commit
+  from `.git`'s files only (decision 11). Update and Restore don't restart its block. Only Rex's
+  poll does, when the program file changed.
+- A plugin with `build` in a reftable checkout is judged by its record alone. Without
+  `strict_lockfile` or revision approval the load has no commit to compare the record with, as
+  in the hold-back check at startup (decision 11).
+- Status says what the config load declared, not whether Rex runs the block. Live state comes
+  later.
+
+**Revisit if:**
+
+- Rex documents or changes `rex.plugin`.
+- `rex.plugin` says whether Rex took an entry, or Rex's Lua can list the entries.
+- `auto_update = false` starts to matter.
+- Rex offers a way to pin a program by its hash.
+- Block plugins are tried on Windows.
+- Authors ask to declare programs in metadata.
+- The config-load record retires.

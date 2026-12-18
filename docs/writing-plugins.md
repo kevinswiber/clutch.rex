@@ -373,6 +373,31 @@ to build stays unloaded until its [build succeeds](operations.md#build-steps)
 for the current commit. For a local checkout (`dir` or `dev = true`), run
 builds yourself.
 
+## Block programs (experimental)
+
+Rex 1.1 can run a long-lived program as a block plugin. Rex hasn't documented
+this yet, so it may change. Users opt in with the `block` field of their own
+spec, as with `build`. Publish the one line they copy, for example
+`block = "bin/weather"`, next to your build command.
+
+- Keep the program's path inside the repository stable. Users write it in
+  their specs.
+- Commit the program with its executable bit set, or produce it from your
+  build. clutch.rex declares it only after a successful build when the spec
+  has `build`. A local checkout (`dir` or `dev = true`) needs no build first.
+- The program starts in a state directory that Rex gives the block, not in
+  the checkout. Find your other files relative to the program's own path.
+- Rex starts the program directly, not through a shell. A script needs a `#!`
+  line and Unix line endings.
+- Rex counts an exit as a crash, even with status 0. Keep the program running.
+- The program's environment has `CLUTCH_BLOCK_STAMP`. Treat its value as
+  opaque. It changes when the checkout changes and with every build
+  clutch.rex records, which makes the reload after a run restart the program.
+  A plugin without `build` whose checkout uses Git's reftable format has none.
+- Don't put `block` in `clutch.lua` or `clutch.json`. A program only runs when
+  the user's spec names it. `clutch.lua` ignores the field with a warning, and
+  `clutch.json` rejects the whole manifest.
+
 ## Detached job launchers
 
 An eager plugin can call `require("clutch").set_job_launcher(path)` in its

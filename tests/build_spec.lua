@@ -284,4 +284,80 @@ T.test("a build record that can't be saved isn't saved by a later write either",
   T.assert_eq(T.records(opts).rs.pending, true, Util.inspect(T.records(opts)))
 end)
 
+T.test("builds.json with an entry that isn't a table is invalid: it holds back, and nothing writes over it", function()
+  local Builds = require("clutch.manage.builds")
+  local repo = T.make_repo("sc", "sc")
+  local opts = T.options(Util.join(T.tmp, "sc"))
+  local spec = { { url = repo.url, name = "sc", opts = {}, build = "true" } }
+  T.load(spec, opts, { "sc" })
+  T.assert_eq(#clutch.install().failed, 0)
+  local path = Util.join(opts.state_dir, "builds.json")
+  -- Scalar entries, and a document that is no table at all.
+  local contents = { '{"sc":true}\n', '{"sc":1}\n', '{"sc":"built"}\n', "null\n", "true\n" }
+  if type(rex) == "table" then
+    -- Rex's decoder checks the syntax too. A standalone Lua's is lenient, as it was before.
+    contents[#contents + 1] = '{"sc":{"seq":01}}\n'
+    contents[#contents + 1] = '{"sc":{"ok":true},}\n'
+  end
+  for _, content in ipairs(contents) do
+    assert(Fs.write_file(path, content))
+    Builds.reset()
+
+    local records, err = Builds.read_disk()
+    T.assert_eq(records, nil, content)
+    T.assert_true(err and err:find("invalid build records", 1, true), content .. tostring(err))
+
+    -- The config load's hold-back check reads the same file.
+    marks.__sc = nil
+    local ok, load_err = pcall(T.load, spec, opts, { "sc" })
+    T.assert_true(ok, content .. tostring(load_err))
+    local reason = Config.plugins.sc._.held_back
+    T.assert_true(reason and reason:find("Could not read build records", 1, true), content .. tostring(reason))
+    T.assert_eq(marks.__sc, nil, content .. "held back: setup() never ran")
+
+    -- So does an operation: it neither adopts the plugin nor writes over the file.
+    Builds.reset()
+    local nok, needs = pcall(Builds.needs_build, Config.plugins.sc, repo.head())
+    T.assert_true(nok, content .. tostring(needs))
+    T.assert_true(needs and needs:find("Could not read build records", 1, true), content .. tostring(needs))
+    local aok, aerr = pcall(Builds.adopt)
+    T.assert_eq(aok, false, content .. "adoption stops on the unreadable file")
+    T.assert_true(tostring(aerr):find("Could not read build records", 1, true), content .. tostring(aerr))
+    T.assert_eq(Builds.records.sc, nil, content .. "nothing adopted")
+    local saved, save_err = Builds.save()
+    T.assert_eq(saved, false, content)
+    T.assert_true(save_err and save_err:find("invalid build records", 1, true), content .. tostring(save_err))
+    T.assert_eq(Fs.read_file(path), content)
+  end
+end)
+
+T.test("builds.json: an empty list is no records, and a null entry or field is absent", function()
+  local Builds = require("clutch.manage.builds")
+  local opts = T.options(Util.join(T.tmp, "nullfield"))
+  T.load({}, opts, {})
+  local path = Util.join(opts.state_dir, "builds.json")
+  assert(Fs.write_file(path, "[]\n"))
+  local records, err = Builds.read_disk()
+  T.assert_eq(err, nil)
+  records = assert(records)
+  T.assert_eq(next(records), nil, Util.inspect(records))
+
+  local commit = string.rep("a", 40)
+  assert(Fs.write_file(path, '{"nf":{"commit":"' .. commit .. '","ok":true,"seq":null,"error":null}}\n'))
+  records, err = Builds.read_disk()
+  T.assert_eq(err, nil)
+  local rec = assert(records).nf
+  T.assert_eq(rec.commit, commit)
+  T.assert_eq(rec.ok, true)
+  T.assert_eq(rawget(rec, "seq"), nil, "a null field is absent")
+  T.assert_eq(rawget(rec, "error"), nil, "a null field is absent")
+  T.assert_eq(Builds.seq(rec), nil)
+
+  -- An entry that is `null` is no record, as a missing one.
+  assert(Fs.write_file(path, '{"nf":null}\n'))
+  records, err = Builds.read_disk()
+  T.assert_eq(err, nil)
+  T.assert_eq(assert(records).nf, nil)
+end)
+
 T.finish()
