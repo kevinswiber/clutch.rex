@@ -4,7 +4,6 @@
 --
 --   tests/run.sh rex tests/native_spec.lua
 --   luajit tests/native_spec.lua
---   lua5.4 tests/native_spec.lua
 
 local script_path = debug.getinfo(1, "S").source:gsub("^@", ""):gsub("\\", "/")
 local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."
@@ -90,7 +89,7 @@ local function with_fake(ops, fn, opts)
           end
         else
           fake.asked[#fake.asked + 1] = op
-          local result = { ops[op](Util.unpack(fields)) }
+          local result = { ops[op](unpack(fields)) }
           answer = result[1] ~= false and result
           if result[1] == nil then
             self.alive, self.code = false, result[2]
@@ -98,7 +97,7 @@ local function with_fake(ops, fn, opts)
           end
         end
         if answer then
-          self.waiting = self.waiting .. Native.encode(Util.unpack(answer))
+          self.waiting = self.waiting .. Native.encode(unpack(answer))
         end
       end
     end
@@ -174,7 +173,7 @@ end
 T.test("a message carries any bytes, in pieces or several at once", function()
   assert_eq(Native.encode("fs.list", "/srv/my plugins", "nofollow"), "37\n7:fs.list15:/srv/my plugins8:nofollow")
   local odd = { "", "a\nb", "\0\255", "3:abc", ("x"):rep(5000) }
-  local message = Native.encode(Util.unpack(odd))
+  local message = Native.encode(unpack(odd))
   for cut = 1, #message - 1, 97 do
     local fields, rest = Native.decode(message:sub(1, cut))
     assert_eq(fields, nil, "not whole yet")
@@ -421,7 +420,7 @@ T.test("a listing that can't be one is not used, and the helper is dropped", fun
   }) do
     with_fake({
       ["fs.list"] = function()
-        return "ok", fine[1], fine[2], fine[3], Util.unpack(bad)
+        return "ok", fine[1], fine[2], fine[3], unpack(bad)
       end,
     }, function(fake, logged)
       local dir = Util.join(T.tmp, "really")
@@ -683,7 +682,7 @@ T.test("a helper that can't tell whether the lock is held leaves it to the syste
   for _, answer in ipairs(answers) do
     with_fake({
       ["lock.held"] = function()
-        return Util.unpack(answer)
+        return unpack(answer)
       end,
       lock = function() end,
     }, function(fake)

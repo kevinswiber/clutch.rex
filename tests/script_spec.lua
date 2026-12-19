@@ -2,7 +2,6 @@
 --
 --   tests/run.sh rex tests/script_spec.lua
 --   luajit tests/script_spec.lua
---   lua5.4 tests/script_spec.lua
 --
 -- Under a standalone interpreter, when a `rex` binary is found, it also starts a scratch Rex
 -- server (temp socket, state, HOME, and XDG dirs) and runs bin/clutch.lua through `rex do`

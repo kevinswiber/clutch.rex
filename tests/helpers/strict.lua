@@ -6,7 +6,7 @@
 --   T.test("name", function() ... end)
 --   T.finish()                                               -- prints results, raises on failure
 --
--- In a suite run as a config load (`rex config check`, or LuaJIT and Lua 5.4), a require() made
+-- In a suite run as a config load (`rex config check`, or LuaJIT), a require() made
 -- synchronously by the suite's main chunk counts as the config load, as it does for a real
 -- config. `T.at_runtime` runs code off that chunk's stack, the way Rex runs an action or event
 -- callback after the config load. In a suite run with `rex do`, nothing is the config load.
@@ -18,9 +18,6 @@ local Util = require("clutch.core.util")
 local TestGit = require("helpers.git")
 local Tmp = require("helpers.tmp")
 local clutch = require("clutch")
-
----@diagnostic disable-next-line: deprecated -- Lua 5.1 has only `unpack`
-local unpack = table.unpack or unpack
 
 local M = {}
 

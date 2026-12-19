@@ -5,7 +5,7 @@
 set -eu
 
 exec docker run --rm --init -v "$PWD:/src:ro" -w /src alpine:3.24 sh -ec '
-  apk add --no-cache git luajit lua5.4
+  apk add --no-cache git luajit
   adduser -D tester
   su -s /bin/sh tester -c "$1"
 
@@ -25,12 +25,10 @@ exec docker run --rm --init -v "$PWD:/src:ro" -w /src alpine:3.24 sh -ec '
     fi
   done
 
-  for runtime in luajit lua5.4; do
-    "$runtime" -v
-    for spec in process_which fs_mkdir job oplock_helpers hold_handshake name_case promote shell_hooks update bootstrap; do
-      echo "==> $runtime tests/${spec}_spec.lua"
-      "$runtime" "/src/tests/${spec}_spec.lua"
-    done
+  luajit -v
+  for spec in process_which fs_mkdir job oplock_helpers hold_handshake name_case promote shell_hooks update bootstrap; do
+    echo "==> luajit tests/${spec}_spec.lua"
+    luajit "/src/tests/${spec}_spec.lua"
   done
 ' '
   set -eu
@@ -39,7 +37,5 @@ exec docker run --rm --init -v "$PWD:/src:ro" -w /src alpine:3.24 sh -ec '
   export PATH="$HOME/.local/bin:$PATH"
   rex version
   tests/run.sh rex
-  for runtime in luajit lua5.4; do
-    CLUTCH_BOOTSTRAP_REQUIRE_REX=1 "$runtime" tests/bootstrap_spec.lua
-  done
+  CLUTCH_BOOTSTRAP_REQUIRE_REX=1 luajit tests/bootstrap_spec.lua
 '

@@ -5,7 +5,6 @@
 --
 --   tests/run.sh rex tests/op_changes_spec.lua
 --   luajit tests/op_changes_spec.lua
---   lua5.4 tests/op_changes_spec.lua
 
 local script_path = debug.getinfo(1, "S").source:gsub("^@", "")
 local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."
@@ -33,8 +32,7 @@ local function lose_after(tbl, key, op, opts)
     return function(...)
       local r = { orig(...) }
       lost = true
-      ---@diagnostic disable-next-line: deprecated -- Lua 5.1 has only `unpack`
-      return (table.unpack or unpack)(r, 1, 4)
+      return unpack(r, 1, 4)
     end
   end, function()
     F.patched(Oplock, "ensure", function(ensure)

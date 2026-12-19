@@ -5,7 +5,6 @@
 --
 --   tests/run.sh rex tests/self_update_requires_ask_spec.lua
 --   luajit tests/self_update_requires_ask_spec.lua
---   lua5.4 tests/self_update_requires_ask_spec.lua
 --
 -- `Me.server_api_revision` is the real one here. Under `rex do`, the last test runs an
 -- installation's bin/clutch.lua with `rex do` against the runner's scratch Rex server. Holding

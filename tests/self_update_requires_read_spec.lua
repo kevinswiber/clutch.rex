@@ -5,7 +5,6 @@
 --
 --   tests/run.sh rex tests/self_update_requires_read_spec.lua
 --   luajit tests/self_update_requires_read_spec.lua
---   lua5.4 tests/self_update_requires_read_spec.lua
 
 local script_path = debug.getinfo(1, "S").source:gsub("^@", "")
 local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."

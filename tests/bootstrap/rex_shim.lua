@@ -1,5 +1,5 @@
 -- Minimal stand-in for Rex's config loader, for running an init.lua under plain
--- LuaJIT / Lua 5.1-5.4 when no `rex` binary is available (e.g. on CI runners).
+-- LuaJIT when no `rex` binary is available (e.g. on CI runners).
 --
 --   luajit tests/bootstrap/rex_shim.lua /path/to/rex/init.lua
 --

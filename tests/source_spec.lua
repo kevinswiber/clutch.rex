@@ -6,7 +6,6 @@
 --
 --   tests/run.sh rex tests/source_spec.lua
 --   luajit tests/source_spec.lua
---   lua5.4 tests/source_spec.lua
 
 local script_path = debug.getinfo(1, "S").source:gsub("^@", "")
 local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."
@@ -23,9 +22,7 @@ local T = require("helpers.build").new("source")
 
 io.stderr:write("Running clutch.rex source tests in " .. _VERSION .. "...\n")
 
--- `package.searchers` on Lua 5.2+, where `package.loaders` is gone.
----@diagnostic disable-next-line: deprecated
-local loaders = package.loaders or package.searchers
+local loaders = package.loaders
 
 --- Write `content` to `rel` under the test's directory and return the path.
 local function file(rel, content)

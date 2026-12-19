@@ -708,7 +708,7 @@ function M.which(name, extra_paths)
     candidates[#candidates + 1] = dir .. "/" .. name
   end
 
-  local answer = Native.call("proc.which", Util.unpack(candidates))
+  local answer = Native.call("proc.which", unpack(candidates))
   if answer and answer[1] ~= "" then
     bin_cache[name] = answer[1]
     return answer[1]

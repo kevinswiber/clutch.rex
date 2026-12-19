@@ -3,7 +3,6 @@
 --
 --   tests/run.sh rex tests/self_update_requires_spec.lua
 --   luajit tests/self_update_requires_spec.lua
---   lua5.4 tests/self_update_requires_spec.lua
 --
 -- A fake clutch.rex checkout stands in for the real one (tests/helpers/me_fixture.lua). The
 -- server's API revision comes from a stand-in for `Me.server_api_revision`. Reading

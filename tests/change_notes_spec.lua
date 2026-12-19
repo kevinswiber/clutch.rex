@@ -6,7 +6,6 @@
 --
 --   tests/run.sh rex tests/change_notes_spec.lua
 --   luajit tests/change_notes_spec.lua
---   lua5.4 tests/change_notes_spec.lua
 
 local script_path = debug.getinfo(1, "S").source:gsub("^@", "")
 local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."

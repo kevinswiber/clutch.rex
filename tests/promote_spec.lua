@@ -1,6 +1,6 @@
 -- Promoting a staged install never replaces or deletes an existing destination.
--- Runs under Rex GopherLua 5.1 (`tests/run.sh rex tests/promote_spec.lua`),
--- LuaJIT (`luajit tests/promote_spec.lua`), and Lua 5.4 (`lua5.4 tests/promote_spec.lua`).
+-- Runs under Rex GopherLua 5.1 (`tests/run.sh rex tests/promote_spec.lua`)
+-- and LuaJIT (`luajit tests/promote_spec.lua`).
 
 local script_path = debug.getinfo(1, "S").source:gsub("^@", "")
 local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."

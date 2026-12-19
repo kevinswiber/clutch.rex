@@ -5,7 +5,6 @@
 --
 --   tests/run.sh rex tests/self_update_spec.lua
 --   luajit tests/self_update_spec.lua
---   lua5.4 tests/self_update_spec.lua
 --
 -- A fake clutch.rex checkout stands in for the real one by pointing `Config.me` at it (see
 -- tests/helpers/me_fixture.lua); the real working tree is never touched.

@@ -7,7 +7,6 @@
 --
 --   tests/run.sh rex tests/shell_sync_spec.lua
 --   luajit tests/shell_sync_spec.lua
---   lua5.4 tests/shell_sync_spec.lua
 --
 -- Another process is played by fresh copies of the shell and lock modules (their own lock
 -- token and depth), run from hooks around filesystem calls, so interleavings are deterministic.

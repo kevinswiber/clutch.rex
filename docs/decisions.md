@@ -1523,7 +1523,7 @@ change. The two snapshots cost about ten file opens per configured plugin each, 
 builds.json and (under strict) the lockfile, per outermost operation; no process. A new step
 that writes a plugin's files must note `attempted` before it starts; new state a load reads
 must be added to `clutch.manage.state`. Rex's own GopherLua can't yield across `pcall`, so the quick test
-of an abandoned operation runs under LuaJIT and Lua 5.4; under Rex it is covered by
+of an abandoned operation runs under LuaJIT; under Rex it is covered by
 `tests/action_timeout_spec.lua`'s real action timeout.
 
 **Revisit if:** Users lose work to this, e.g. want edits stashed instead of discarded, or git
@@ -1954,11 +1954,10 @@ commit, kept since a commit's tree never changes), and the file, read once, must
 (`git cat-file blob <oid>`, one process per file). The loader then compiles those same bytes
 (`loadstring`, named the way `loadfile` names the file, so errors and tracebacks are unchanged)
 without reopening the file for execution. Rex can read it separately for hashing (decision 32).
-The loader first drops what that runtime's `loadfile` skips and its
-string compiler doesn't (a fifth review found Lua 5.4 loading a module with a UTF-8 BOM or a `#!`
-line through `loadfile` and refusing the same bytes): under PUC Lua a leading BOM (5.2 and later)
-and a first line starting with `#`, whose newline stays so line numbers don't shift. LuaJIT treats
-files and strings alike, and GopherLua skips neither, so there the bytes go in unchanged. That refuses modified files whether or not the edit is staged,
+The bytes go in unchanged: LuaJIT treats the start of a file and
+of a string alike, and GopherLua skips nothing in either. (A fifth review found Lua 5.4 loading a
+module with a UTF-8 BOM or a `#!` line through `loadfile` and refusing the same bytes, so the loader
+first dropped what PUC Lua's `loadfile` skips. Decision 45 removed that step with Lua 5.4.) That refuses modified files whether or not the edit is staged,
 untracked and ignored files, files reached through a directory link (tracked or not, since the
 tree lists no path through it), tracked symlinks (mode `120000`), and edits hidden by
 assume-unchanged or skip-worktree; and a change after the check never runs. A file that differs
@@ -1980,7 +1979,7 @@ the rest of the script got the config-load policy. Rex gives a `rex do` script
 `rex config check` nor a server's own config load has them (checked on a scratch server). The
 other candidate, `rex.call`, gives a different error in each kind of config load and adds a
 warning to the `rex config check` report. `bin/clutch.lua` runs under `rex do`, so its reads all
-get the per-file check. Outside Rex (the tests under LuaJIT and Lua 5.4) the outermost file counts
+get the per-file check. Outside Rex (the tests under LuaJIT) the outermost file counts
 as the config.
 
 **Coroutines (#92).** On scratch servers running Rex 1.0.1 and 1.1.0-preview.1, an action
@@ -2007,7 +2006,7 @@ leaves `coroutine.resume`, `coroutine.wrap`, and `coroutine.create` as they were
 doesn't touch shared state was found: Rex gives a config load and a later action the same `rex`
 fields (checked on a scratch server), and a coroutine doesn't know what resumed it. (Rex also
 can't resume a coroutine made during the config load after the load ends: it fails with "context
-canceled".) The tests run reads "after the config load" in a coroutine under all three runtimes;
+canceled".) The tests run reads "after the config load" in a coroutine under both runtimes;
 tests that only need "after the config load" run as `rex do` scripts.
 
 **Measured (inside Rex, macOS):** reading HEAD from files about 0.08 ms; the stack walk about
@@ -2108,8 +2107,8 @@ be outlived by a process that is suspended rather than dead.
 
 **Constraints:** Lua has no `flock`. Operations run in separate processes (actions, detached
 `rex do` scripts, terminal scripts). Rex stops the commands an action, handler, timer, or script
-started when it finishes, and kills an action after 30 seconds. Code must run under GopherLua,
-LuaJIT, and Lua 5.4.
+started when it finishes, and kills an action after 30 seconds. Code must run under GopherLua
+and LuaJIT.
 
 **Options considered:**
 - More rename choreography (fencing claimants, unbounded claim levels). Rejected: every variant
@@ -2127,7 +2126,7 @@ LuaJIT, and Lua 5.4.
 **Decision:**
 - `Oplock.acquire` starts the helper through `Process.hold`: inside Rex, `rex.exec.start` with
   `stdin = true` (the first output line arrives through the `stdout` callback while `h:wait(0.01)`
-  polls); under LuaJIT and Lua 5.4, `io.popen(..., "w")` with the helper's output sent through a
+  polls); under LuaJIT, `io.popen(..., "w")` with the helper's output sent through a
   FIFO, so the first line is read with a blocking read. Plain Lua can't mark the pipe
   close-on-exec, so a child the owner starts later (`os.execute`) inherits its write end and
   kept the helper, and the lock, after the owner exited (fourth review); and the FIFO open and
@@ -2374,7 +2373,7 @@ summary lines: no progress, nothing at the end, long errors cut off.
 - A full interactive window in the pane, as lazy.nvim and amber have (amber's is a Go program).
   Rejected for now: choosing a plugin or an action is what the palette already does, natively
   and with filtering, on every Rex app; redoing it means key handling and screen drawing in Lua
-  5.1 that must work in three runtimes. A binary is still rejected for decision 1's reason.
+  5.1 that must work in both runtimes. A binary is still rejected for decision 1's reason.
 - Run the operation inside the pane. Rejected: closing the pane would kill it halfway, and runs
   started at config load or from a terminal would have no pane.
 - **The palette chooses; a floating pane shows. The pane is a viewer of the background run.**
@@ -3670,7 +3669,7 @@ the preferred paths, including `REX_BIN_DIR`, even if the shell found a copy.
 Alpine CI checks that `/bin/test` is absent and `/usr/bin/test` works. It runs
 the tool discovery and exclusive directory creation tests alongside other
 [BusyBox compatibility tests](../tests/ci/test-alpine.sh) as an unprivileged
-user under LuaJIT and Lua 5.4. The same job now runs the full suite
+user under LuaJIT. The same job now runs the full suite
 under the musl build of Rex and checks the README bootstrap with Rex present.
 
 **Trade-offs.** On a system with no `test` in either place, every check probes
@@ -4072,3 +4071,37 @@ actual revision and says to upgrade Rex and try again.
 
 **Revisit if** config-load Lua can learn its server's API revision, Rex documents
 which revision brings which feature, or Rex lets a plugin declare the Rex it needs.
+
+## 45. Tests run under Rex and LuaJIT only
+
+**Goal.** Test what users run, and stop paying for a runtime nobody uses.
+Rex loads Lua only in GopherLua, which is Lua 5.1. The suite also ran under
+LuaJIT and Lua 5.4, and code had to work in all three.
+
+**Decision.** Drop Lua 5.4. Keep the Rex suite and one standalone runtime,
+LuaJIT. The standalone run isn't a second target for users. It drives the
+tests that can't run inside Rex: those that start a Rex server of their own,
+the bootstrap, and the cases kept out of config-load files for the 5-second
+limit. The code under test still runs in that server's GopherLua. It also
+helps triage. A test that fails under Rex and passes under LuaJIT points at
+GopherLua, like the `x = a.b and c` bug in Rex 1.0.1.
+
+Remove the code that only Lua 5.2 and later reached: the metadata sandbox's
+`load` with an environment, the `table.unpack` and `package.searchers`
+fallbacks, and the step that dropped what PUC Lua's `loadfile` skips before
+compiling checked bytes (decision 24). Luacheck no longer allows the 5.2
+names, so one that slips in fails lint instead of failing in Rex.
+
+**Considered.** Rex only: loses every test above. Lua 5.1 in place of LuaJIT:
+Homebrew has no formula for it, it can't yield across `pcall` any more than
+GopherLua can, so the quick test of an abandoned operation (decision 19)
+would have nowhere to run, and `tests/action_timeout_spec.lua` already
+needs LuaJIT. LuaJIT is also the faster of the two.
+
+**Trade-offs.** Nothing warns early if Rex moves to a newer Lua. The
+sandbox for a plugin's metadata file now has one path, `setfenv`, and it is
+the one Rex runs. Earlier entries mention Lua 5.4 where they record what was
+measured or found at the time.
+
+**Revisit if** Rex changes its Lua runtime or adds a second one, or LuaJIT
+stops being easy to install on the CI runners.

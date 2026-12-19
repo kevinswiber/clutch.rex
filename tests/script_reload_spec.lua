@@ -6,7 +6,6 @@
 --
 --   tests/run.sh rex tests/script_reload_spec.lua
 --   luajit tests/script_reload_spec.lua
---   lua5.4 tests/script_reload_spec.lua
 --
 -- Under a standalone interpreter, when a `rex` binary is found, it also runs bin/clutch.lua
 -- through `rex do` against a scratch Rex server whose config breaks once the plugin is
@@ -588,8 +587,7 @@ T.test("a background run whose config fails to load records that where it was re
 end)
 
 ---------------------------------------------------------------------------
--- Against a scratch server of its own (standalone interpreters only; the LuaJIT and Lua 5.4
--- runs cover it).
+-- Against a scratch server of its own (outside Rex only; the LuaJIT run covers it).
 ---------------------------------------------------------------------------
 
 local rex_bin, why_not = Server.find_rex()

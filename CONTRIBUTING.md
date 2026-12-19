@@ -46,8 +46,8 @@ and the Unix-specific mkdir and lock handshake tests.
 
 ### macOS and Linux
 
-Put `rex`, `luajit`, and `lua5.4` on your PATH. Run a focused
-test first, then all three suites before committing. Run the suites one at a time
+Put `rex` and `luajit` on your PATH. Run a focused
+test first, then both suites before committing. Run the suites one at a time
 so that other test processes don't compete with Rex's config load time limit.
 
 ```sh
@@ -55,8 +55,8 @@ so that other test processes don't compete with Rex's config load time limit.
 tests/run.sh rex "$PWD/tests/update_spec.lua"
 tests/run.sh luajit "$PWD/tests/win_spec.lua"
 
-# All three runtimes
-tests/run.sh rex && tests/run.sh luajit && tests/run.sh lua5.4
+# Both runtimes
+tests/run.sh rex && tests/run.sh luajit
 
 # The README bootstrap has its own test
 env CLUTCH_BOOTSTRAP_REQUIRE_REX=1 luajit tests/bootstrap_spec.lua
@@ -67,16 +67,15 @@ the Windows pane test expects the manager's checkout to have an absolute path
 when it builds the log viewer command.
 
 By default each suite runs several files in parallel. Use `tests/run.sh -j 1 luajit`
-to run one file at a time in order. The [CI workflow](.github/workflows/ci.yml)
-also runs the bootstrap under Lua 5.4.
+to run one file at a time in order.
 
 With Docker running, use `sh tests/ci/test-alpine.sh` from the repository root
 to run the Alpine CI job locally. It runs ten specs as an unprivileged user under
-both LuaJIT and Lua 5.4, with BusyBox's `test` in `/usr/bin` only. They cover tool
+LuaJIT, with BusyBox's `test` in `/usr/bin` only. They cover tool
 discovery, exclusive directory creation, background jobs, locking, plugin name
 case, checkout promotion, shell hooks, updates, and the README bootstrap with
 the Lua shim. The job then installs the checksum-verified musl build of Rex,
-runs the full Rex suite, and repeats the bootstrap under both interpreters
+runs the full Rex suite, and repeats the bootstrap
 with real Rex required.
 
 | To test | Where to look |

@@ -5,7 +5,6 @@
 --
 --   tests/run.sh rex tests/job_server_spec.lua
 --   luajit tests/job_server_spec.lua
---   lua5.4 tests/job_server_spec.lua
 --
 -- Under a standalone interpreter, when a `rex` binary is found, it also runs the real
 -- `clutch_sync` action on a scratch Rex server (temp socket, state, HOME, and XDG dirs), once
