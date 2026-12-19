@@ -3369,6 +3369,11 @@ manually. A missing explicit development checkout is an error.
 
 A detached launcher can die while its child keeps working. The worker asks a Windows
 PowerShell child for its parent PID through CIM, including for a run started by hand.
+It waits up to 30 seconds for that answer. It asks once per run and nothing limits a run,
+and a run without a recorded PID can never be found dead. A liveness check keeps its
+five-second limit because a viewer waits for it. On 2026-12-18 the worker's lookup once
+gave no PID on a hosted Windows runner while its limit was five seconds. That run was the
+slowest of 29, so a timeout is the likely cause. The lookup now says why it has no answer.
 Only a successful lookup that reports the .NET missing-process exception proves the PID
 is gone. A failed or blocked probe, a missing PID and PID reuse all keep the run.
 A crash before the worker records its PID can therefore still leave an unfinished record.

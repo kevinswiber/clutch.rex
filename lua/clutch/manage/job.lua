@@ -178,23 +178,30 @@ end
 --- never pruned before it finishes. On Windows the probe asks CIM for its parent. The native
 --- helper is such a child too, and knows its parent on every system.
 ---@param id string
+---@return number? pid the pid it recorded
+---@return string? reason why it recorded none
 function M.record_own_pid(id)
   if type(rex) ~= "table" or rex.exec == nil then
-    return
+    return nil, "not inside Rex"
   end
-  local pid
+  local pid, why
   local parent = Native.call("proc.parent")
   if parent then
     pid = tonumber(parent[1])
   elseif Platform.windows then
-    pid = Win.own_pid()
+    pid, why = Win.own_pid()
   else
     local res = Process.exec({ "/bin/sh", "-c", 'echo "$PPID"' }, { timeout = 5 })
     pid = res and res.ok and tonumber(Util.trim(res.stdout))
   end
-  if pid and pid > 1 then
-    Fs.write_file(M.pid_path(id), tostring(pid) .. "\n")
+  if not pid or pid <= 1 then
+    return nil, why or "the lookup gave no pid"
   end
+  local ok, err = Fs.write_file(M.pid_path(id), tostring(pid) .. "\n")
+  if not ok then
+    return nil, err or "the pid file could not be written"
+  end
+  return pid, nil
 end
 
 --- Decides whether pid `$1` exists, and prints `dead` only on positive evidence that it doesn't.

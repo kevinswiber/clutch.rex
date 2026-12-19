@@ -1142,34 +1142,65 @@ end)
 T.test("Windows PID checks need positive evidence and pass only data to PowerShell", function()
   local Job = require("clutch.manage.job")
   on(true, { SystemRoot = "C:/Windows" }, function()
-    local answer
+    local answer, refused
     with_commands(function(argv, opts)
       T.assert_true(argv[1]:find("powershell.exe", 1, true))
       T.assert_eq(argv[2], "-NoProfile")
       T.assert_eq(argv[3], "-NonInteractive")
       if opts.env then
+        -- A liveness check: a viewer waits for it, so it keeps the short limit.
         T.assert_eq(opts.env.CLUTCH_PID, "4242")
         T.assert_true(not argv[5]:find("4242", 1, true))
+        T.assert_eq(opts.timeout, 5)
+      else
+        -- The worker's own lookup: once per run, with the long limit.
+        T.assert_eq(opts.timeout, Win.OWN_PID_SECONDS)
       end
-      return answer
+      return answer, refused
     end, function()
+      -- Decision 33: a cold Windows PowerShell start has taken more than 5 seconds.
+      T.assert_eq(Win.OWN_PID_SECONDS, 30)
       T.assert_true(Job.alive(4242))
-      for _, res in ipairs({
-        { ok = false, stdout = "dead" },
-        { ok = true, timed_out = true, stdout = "dead" },
-        { ok = true, stderr = "denied", stdout = "dead" },
-        { ok = true, stdout = "other\ndead" },
-        { ok = true, stdout = "" },
+      for _, case in ipairs({
+        { { ok = false, code = 1, stdout = "dead", stderr = "broken\r\n" }, "failed (exit 1): broken" },
+        { { ok = true, timed_out = true, stdout = "dead" }, ("no answer in %d seconds"):format(Win.OWN_PID_SECONDS) },
+        { { ok = true, stderr = "denied", stdout = "dead" }, "wrote an error: denied" },
+        { { ok = true, stdout = "other\ndead" }, "answered: other\ndead" },
+        { { ok = true, stdout = "" }, "answered: " },
       }) do
-        answer = res
+        answer = case[1]
         T.assert_true(Job.alive(4242))
-        T.assert_eq(Win.own_pid(), nil)
+        local pid, why = Win.own_pid()
+        T.assert_eq(pid, nil)
+        T.assert_true(type(why) == "string" and why:find(case[2], 1, true) ~= nil, tostring(why))
       end
+      -- A PowerShell that can't be started says nothing about any process.
+      answer, refused = nil, "not found"
+      T.assert_true(Job.alive(4242))
+      local absent_pid, absent_why = Win.own_pid()
+      T.assert_eq(absent_pid, nil)
+      T.assert_true(tostring(absent_why):find("did not run: not found", 1, true) ~= nil, tostring(absent_why))
+      refused = nil
+      -- A word that isn't a number is no pid either.
       answer = { ok = true, stdout = "dead\r\n" }
+      local word_pid, word_why = Win.own_pid()
+      T.assert_eq(word_pid, nil)
+      T.assert_true(tostring(word_why):find("answered: dead", 1, true) ~= nil, tostring(word_why))
       T.assert_true(not Job.alive(4242))
       T.assert_true(Job.alive("4242&echo dead"))
       answer = { ok = true, stdout = "4242\r\n" }
       T.assert_eq(Win.own_pid(), 4242)
+    end)
+  end)
+  -- Without `SystemRoot` there is no PowerShell to name, and nothing is started.
+  on(true, {}, function()
+    with_commands(function()
+      error("started a command without SystemRoot")
+    end, function()
+      local pid, why = Win.own_pid()
+      T.assert_eq(pid, nil)
+      T.assert_eq(why, "SystemRoot is not set")
+      T.assert_true(Job.alive(4242))
     end)
   end)
 end)

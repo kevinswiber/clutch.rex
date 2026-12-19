@@ -464,34 +464,82 @@ M.HOLD = "2>nul 9>!A! ( >&9 echo !ID! 0& echo ok 0& more >nul& exit 0 ) & echo b
 --- Exits with 75 when a program holds `!A!` for writing, 0 otherwise.
 M.PROBE = "2>nul 9>>!A! ( exit 0 ) & exit 75"
 
+--- How long the worker waits for the lookup of its own PID, in seconds. It asks once per run and
+--- nothing limits a run, so Windows PowerShell gets the time a cold start needs on a slow
+--- machine. A run with no PID recorded is never taken for gone, so its record can stay
+--- unfinished for good (decision 33). Nothing a server or a viewer waits for may use this.
+M.OWN_PID_SECONDS = 30
+
+--- What a command wrote, for a reason: without the space around it, and cut to a few lines.
+---@param text? string
+---@return string
+local function said(text)
+  local s = (text or ""):gsub("^%s+", "")
+  s = s:gsub("%s+$", "")
+  if #s > 400 then
+    return s:sub(1, 400) .. "..."
+  end
+  return s
+end
+
 --- Only for run ownership, never during a config load. Invoke Windows PowerShell directly
 --- with a fixed script. An absent or restricted PowerShell leaves the answer unknown.
 ---@param script string
 ---@param env? table<string, string>
----@return string?
-local function probe(script, env)
+---@param seconds? number how long to wait (default 5)
+---@return string? answer one word, or nil when there is none
+---@return string? reason why there is none
+local function probe(script, env, seconds)
   local root = os.getenv("SystemRoot")
   if not root or root == "" then
-    return nil
+    return nil, "SystemRoot is not set"
   end
   local ps = root .. "/System32/WindowsPowerShell/v1.0/powershell.exe"
-  local res = Process.exec({ ps, "-NoProfile", "-NonInteractive", "-Command", script }, { timeout = 5, env = env })
-  if res and res.ok and not res.timed_out and (res.stderr or "") == "" then
-    return (res.stdout or ""):match("^%s*(%w+)%s*$")
+  local limit = seconds or 5
+  local res, err = Process.exec(
+    { ps, "-NoProfile", "-NonInteractive", "-Command", script },
+    { timeout = limit, env = env }
+  )
+  if not res then
+    return nil, "Windows PowerShell did not run: " .. tostring(err)
   end
-  return nil
+  if res.timed_out then
+    return nil, ("Windows PowerShell gave no answer in %d seconds"):format(limit)
+  end
+  if not res.ok then
+    return nil, ("Windows PowerShell failed (exit %s): %s"):format(tostring(res.code), said(res.stderr))
+  end
+  if (res.stderr or "") ~= "" then
+    return nil, "Windows PowerShell wrote an error: " .. said(res.stderr)
+  end
+  local word = (res.stdout or ""):match("^%s*(%w+)%s*$")
+  if not word then
+    return nil, "Windows PowerShell answered: " .. said(res.stdout)
+  end
+  return word, nil
 end
 
 --- The immediate parent of the probe is the actual rex do process. Its detached cmd
 --- launcher can exit independently, so the launcher's handle cannot identify the run.
----@return number?
+---@return number? pid
+---@return string? reason why there is none
 function M.own_pid()
-  local raw = probe([[
+  local raw, why = probe(
+    [[
     $ProgressPreference = 'SilentlyContinue'
     $ErrorActionPreference = 'Stop'
     (Get-CimInstance Win32_Process -Filter ('ProcessId=' + $PID)).ParentProcessId
-  ]])
-  return raw and raw:match("^%d+$") and tonumber(raw) or nil
+  ]],
+    nil,
+    M.OWN_PID_SECONDS
+  )
+  if not raw then
+    return nil, why
+  end
+  if not raw:match("^%d+$") then
+    return nil, "Windows PowerShell answered: " .. raw
+  end
+  return tonumber(raw), nil
 end
 
 --- Only a missing process is evidence of death. An exception of any other kind, including
