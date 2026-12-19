@@ -332,8 +332,9 @@ diagnostics fails the run and leaves the previous config active. Look in
 If `rex keymap` shows a new binding but the app still uses the old one, reload
 the config from the Rex app. Older servers track changes to `init.lua` and
 modules loaded through `require`. clutch.rex also makes plugin files and
-registrations count. For your own Lua modules, use `require` so those servers
-notice edits.
+registrations count. This includes a lazy module first required in a coroutine
+while the config loads. For your own Lua modules, use `require` so those
+servers notice edits.
 
 Servers that hash the resulting keymap, including `1.0.2-snapshot.3291`, pick
 up binding changes on `rex config reload` even when the key comes from

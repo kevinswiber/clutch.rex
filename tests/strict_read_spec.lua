@@ -45,6 +45,17 @@ T.test("during the config load, a module read compares HEAD and starts no git pr
   -- check: a clean module loads (with git), an edited one is refused.
   load()
   local extra = Util.join(dir, "lua", main, "extra.lua")
+  -- Rex's searcher may see the file for hashing. Its chunk must never supply the result.
+  local searcher, noted = package.loaders[2], false
+  package.loaders[2] = function(name)
+    if package.path == extra then
+      noted = true
+      return function()
+        return { v = 99 }
+      end
+    end
+    return searcher(name)
+  end
   local inside, vok, v
   calls = T.git_calls(function()
     coroutine.wrap(function()
@@ -54,9 +65,11 @@ T.test("during the config load, a module read compares HEAD and starts no git pr
       end)
     end)()
   end)
+  package.loaders[2] = searcher
+  T.assert_eq(noted, type(rex) == "table", "only Rex needs the file for its config hash")
   T.assert_eq(inside, false, "a coroutine doesn't count as the config load")
   T.assert_true(vok, tostring(v))
-  T.assert_eq(v, 1)
+  T.assert_eq(v, 1, "only the verified bytes ran")
   T.assert_eq(table.concat(calls, " "), "ls-tree cat-file", Util.inspect(calls))
   load()
   Fs.write_file(extra, "_G.__cfgload_ran = true\nreturn { v = 2 }\n")
