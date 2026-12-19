@@ -114,7 +114,7 @@ local function candidate(plugin, kind, compare, stage, check_job)
     end
     if compare then
       -- An explicit review of the installed revision still shows the full tree.
-      -- Only an update check can finish without asking for a decision.
+      -- Only an update check can finish with a short up-to-date report.
       local full = not current
         or (current == commit and (kind ~= "update" or Git.incomplete_reason(plugin) ~= nil))
         or not Git.origin_matches(plugin)
@@ -160,6 +160,58 @@ local function candidate(plugin, kind, compare, stage, check_job)
   return nil, "Choose Current, Restore or (for unpinned plugins) Update"
 end
 
+-- Store a single offline hint beside the v1 grant record. Old versions
+-- can continue to read that record. Losing the hint costs only a recheck.
+local function proposal_id(plugin, target, current, commit)
+  if target == "update" then
+    if not current or plugin.pin then
+      return nil
+    end
+  elseif target == "restore" or (target == "install" and not current) then
+    local restore = target == "restore"
+    local entry = (restore or Config.options.security.lockfile_install ~= false) and Lock.get(plugin) or nil
+    if entry and not Lock.check_entry(plugin.name, entry) then
+      return nil
+    end
+    if entry and (not entry.url or entry.url == plugin.url) then
+      if entry.commit ~= commit then
+        return nil
+      end
+      return Approval.proposal_id(plugin, target, current, commit, entry.commit)
+    elseif restore then
+      return nil
+    end
+  else
+    return nil
+  end
+  return Approval.proposal_id(plugin, target, current, commit)
+end
+
+function M.remember(plugin, target, current, commit)
+  if current == commit then
+    return
+  end
+  local id = proposal_id(plugin, target, current, commit)
+  if id then
+    Oplock.ensure()
+    Fs.write_in_dir(Approval.path(plugin) .. ".proposal", target .. " " .. commit .. " " .. id .. "\n", Oplock.ensure)
+  end
+end
+
+function M.proposal(plugin, current)
+  if not Approval.required(plugin) or plugin._.broken or (plugin._.installed and not current) then
+    return nil
+  end
+  local data = Fs.read_all(Approval.path(plugin) .. ".proposal", 256)
+  if not data then
+    return nil
+  end
+  local target, commit, id = data:match("^(%a+) (%x+) (%x+)\n$")
+  if id and commit ~= current and proposal_id(plugin, target, current, commit) == id then
+    return { target = target, commit = commit }
+  end
+end
+
 function M.run(opts, stage, check_job, run_build)
   Spec.update_state()
   local plugin
@@ -191,8 +243,11 @@ function M.run(opts, stage, check_job, run_build)
       return fail(reason)
     end
     local token, err, display = Approval.review(plugin, opts.target, preview, opts.job)
-    if err or (not token and not preview.up_to_date) then
+    if err or (not token and not preview.up_to_date and not preview.approved_for) then
       return fail(err or "Could not record the review")
+    end
+    if preview.approved_for then
+      M.remember(plugin, opts.target, preview.current, preview.target)
     end
     summary.preview, summary.token = preview, token
     summary.display = display
@@ -236,7 +291,7 @@ function M.run(opts, stage, check_job, run_build)
         return fail(reason)
       end
       ok, err = Approval.approve(plugin, record, result.current, result.target)
-      summary.commit = result.target
+      summary.current, summary.commit = result.current, result.target
       if ok and summary.target == "current" then
         Builds.reset()
         summary.needs_build = Builds.needs_build(plugin, result.target)

@@ -3,6 +3,7 @@ local Host = require("clutch.host")
 local Job = require("clutch.manage.job")
 local Manage = require("clutch.manage")
 local Pane = require("clutch.pane")
+local Review = require("clutch.review")
 local Shell = require("clutch.manage.shell")
 local Platform = require("clutch.core.platform")
 
@@ -117,6 +118,7 @@ local function plugin_subtitle(p)
   if p.dirty then
     parts[#parts + 1] = "dirty"
   end
+  parts[#parts + 1] = Review.proposal_label(p)
   return table.concat(parts, " · ")
 end
 
@@ -249,15 +251,28 @@ function M.show_revisions(ctx, status)
   local rows, by_id = {}, {}
   for _, p in ipairs(status.plugins) do
     if p.revision and not (p.local_plugin or p.dev or p.virtual or p.me) then
-      local action, target, label, rank = "review", "current", "Review installed", 3
-      if not p.installed then
+      local action, target, label, rank = "review", "current", "Review installed", 4
+      local proposal, operation = Review.proposal_label(p)
+      if not p.installed and not proposal then
         target, label, rank = "install", "Review install", 1
       elseif p.needs_approval then
         rank = 1
       elseif p.needs_build and p.revision_grant and p.has_build then
         action, label, rank = "build", "Build approved revision", 2
+      elseif proposal then
+        target, label, rank = p.approved_proposal.target, "Recheck " .. operation, 3
       elseif not p.pin then
         target, label = "update", "Check for changes"
+      end
+      local subtitle = p.revision_hold or p.needs_build or plugin_subtitle(p)
+      local detail = plugin_flag(p)
+      if rank == 3 then
+        if not p.installed or not p.revision_hold then
+          subtitle = proposal
+        end
+        if not p.installed or not detail then
+          detail = "approved"
+        end
       end
       local id = action .. ":" .. p.name
       by_id[id] = {
@@ -271,9 +286,9 @@ function M.show_revisions(ctx, status)
       rows[#rows + 1] = {
         id = id,
         title = label .. " · " .. p.name,
-        subtitle = p.revision_hold or p.needs_build or plugin_subtitle(p),
+        subtitle = subtitle,
         icon = action == "build" and "gear" or "branch",
-        detail = plugin_flag(p),
+        detail = detail,
       }
     end
   end
@@ -390,6 +405,9 @@ function M.show_plugin_detail(p, ctx)
     end
     if not p.installed then
       items[#items + 1] = { id = "install", title = "Install " .. p.name, icon = "plus" }
+      if p.locked_commit and p.revision then
+        items[#items + 1] = { id = "restore", title = "Restore Locked Commit", icon = "tag" }
+      end
     else
       if p.full_commit and not p.pin and not p.dev then
         items[#items + 1] = {
@@ -1043,9 +1061,13 @@ end
 ---@param ctx? ClutchContext the context of the action showing this (see `M.show_plugin_detail`)
 function M.show_home(ctx)
   local st = Host.call(ctx, "status")
-  local loaded, lazy_count, missing, unbuilt, pending = 0, 0, 0, 0, 0
+  local loaded, lazy_count, missing, unbuilt, pending, approved = 0, 0, 0, 0, 0, 0
   for _, p in ipairs(st.plugins) do
-    if p.needs_approval or (p.revision and not p.installed) then
+    local proposal = Review.proposal_label(p)
+    if proposal then
+      approved = approved + 1
+    end
+    if p.needs_approval or (p.revision and not p.installed and not proposal) then
       pending = pending + 1
     end
     if not p.installed then
@@ -1136,7 +1158,8 @@ function M.show_home(ctx)
     table.insert(items, 2, {
       id = "revisions",
       title = "Review Plugin Revisions…",
-      subtitle = "Review changes, approve a revision or build it",
+      subtitle = approved > 0 and (tostring(approved) .. " approved · Run Install, Update or Restore separately")
+        or "Review changes, approve a revision or build it",
       detail = pending > 0 and (tostring(pending) .. " to review") or nil,
       icon = "branch",
     })

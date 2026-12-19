@@ -182,6 +182,37 @@ function M.check(plugin, commit)
   return true, nil, id
 end
 
+-- A display hint must still have a real grant for the exact build, source,
+-- installation and commit. Also bind it to the starting checkout and the
+-- local selectors that picked the proposal. Never use it for authorization.
+function M.proposal_id(plugin, target, current, commit, pin)
+  -- The spec reports a mistyped selector but can retain its value.
+  -- A hint must never make a saved decision or a status read fail.
+  for _, field in ipairs({ "branch", "tag", "commit", "version" }) do
+    local value = plugin[field]
+    if value ~= nil and type(value) ~= "string" and not (field == "version" and type(value) == "boolean") then
+      return nil
+    end
+  end
+  local _, _, grant = M.check(plugin, commit)
+  if grant then
+    return digest(
+      fields(
+        "proposal-v1",
+        grant,
+        target,
+        current or "missing",
+        pin or "",
+        plugin.branch or "",
+        plugin.tag or "",
+        plugin.commit or "",
+        type(plugin.version),
+        tostring(plugin.version or "")
+      )
+    )
+  end
+end
+
 function M.current(plugin)
   if not M.required(plugin) then
     return true
@@ -253,7 +284,7 @@ function M.pane_token(job, nonce, body)
   return Sha.hex(fields("pane-v1", job, nonce, body))
 end
 
---- An up-to-date report returns neither a decision token nor an error.
+--- Reports for unchanged or already approved proposals need no decision token.
 function M.review(plugin, target, preview, job)
   local record, reason, missing = read(plugin)
   if missing then
@@ -288,6 +319,11 @@ function M.review(plugin, target, preview, job)
       end
     end
   end
+  -- An explicit review of the installed tree (including same-commit
+  -- repair and source changes) keeps its existing full review path.
+  if preview.target ~= preview.current and record.grants[id] then
+    preview.approved_for = target
+  end
   local bound = expected(id, target, preview.current)
   local token = Sha.hex(fields(bound, Git.check_ns(), tostring(os.clock())))
   local display
@@ -300,7 +336,7 @@ function M.review(plugin, target, preview, job)
     display = { body = body, nonce = token, token = bound_token }
     token = bound_token
   end
-  if preview.up_to_date then
+  if preview.up_to_date or preview.approved_for then
     -- The pane still verifies its job and exact bytes. No usable decision
     -- token is issued, and an earlier pending review stays intact.
     return nil, nil, display

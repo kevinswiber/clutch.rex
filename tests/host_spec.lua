@@ -576,6 +576,58 @@ T.test("review queue prioritizes pending decisions and only offers a bound Build
   end)
 end)
 
+T.test("approved proposals offer a host-bound recheck without counting another decision", function()
+  fixture(function(f)
+    local waiting = {
+      { name = "new", installed = false, revision = true },
+      { name = "updated", installed = true, revision = true },
+      { name = "locked", installed = false, revision = true, locked_commit = "bbbbbbb" },
+    }
+    for i, target in ipairs({ "install", "update", "restore" }) do
+      waiting[i].approved_proposal = { target = target, commit = ("b"):rep(40) }
+    end
+    f.replace(Manage, "status", function()
+      f.on_host()
+      return { root = "/plugins", to_clean = {}, review_site = "site", plugins = waiting }
+    end)
+    f.run("clutch", {
+      "remote",
+      function(menu)
+        eq(menu.items[2].id, "revisions")
+        eq(menu.items[2].detail, nil)
+        check(menu.items[2].subtitle:find("3 approved", 1, true))
+        return "revisions"
+      end,
+      function(menu)
+        eq(#menu.items, 3)
+        for i, op in ipairs({ "Restore", "Install", "Update" }) do
+          local row = menu.items[i]
+          check(row.title:find("Recheck " .. op, 1, true), row.title)
+          check(row.subtitle:find(("b"):rep(12), 1, true), row.subtitle)
+          check(row.subtitle:find("Run " .. op .. " separately", 1, true), row.subtitle)
+        end
+        return menu.items[1].id
+      end,
+    })
+    eq(#f.jobs, 1)
+    eq(f.jobs[1].args.site, "site")
+    eq(f.jobs[1].args.action, "review")
+    eq(f.jobs[1].args.target, "restore")
+    eq(f.jobs[1].args.plugin, "locked")
+    check(f.jobs[1].remote)
+    waiting[2].revision_hold = "tracked files changed"
+    f.run("clutch_revision", {
+      "remote",
+      function(menu)
+        eq(menu.items[3].detail, "check revision")
+        eq(menu.items[3].subtitle, waiting[2].revision_hold)
+        return nil
+      end,
+    })
+    eq(#f.jobs, 1)
+  end)
+end)
+
 T.test("a host without revision support gets no fallback operation", function()
   fixture(function(f)
     local ok, err = pcall(f.run, "clutch_revision", {
