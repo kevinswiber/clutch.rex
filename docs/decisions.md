@@ -1894,7 +1894,8 @@ run is detached.
 
 ## 24. `strict_lockfile` rechecks a plugin's checkout before reading new modules
 
-**Status:** Active (2026-12-10). Extended to metadata on 2026-12-15.
+**Status:** Active (2026-12-10). Extended to metadata on 2026-12-15. Corrected coroutine
+detection in [#92](https://github.com/kevinswiber/clutch.rex/issues/92).
 
 **Goal:** Under `security.strict_lockfile`, no module is read from a checkout that differs from
 the locked commit, including modules an already-loaded plugin first requires later, and modules
@@ -1940,8 +1941,11 @@ untracked or ignored `.lua` file, which a module root or `plugin/` could reach).
 `Git.info`, which ran `git log` and the first status, so the process count is unchanged. It
 records the commit it verified.
 
-`M.startup` records the config file's main chunk: the outermost file chunk (`what == "main"`,
-source ending in `.lua`) on the stack. `M.in_config_load()` walks the stack for that function.
+Before it parses the spec, `setup()` calls `Loader.record_config_chunk()`. On the main thread
+outside a `rex do` script, it records the outermost Lua function if it is a file chunk
+(`what == "main"`, source ending in `.lua`). `Loader.in_config_load()` looks for that function
+on the current stack.
+
 Every fresh read of a module or `plugin/*.lua` file from a plugin compares HEAD with the verified
 commit; a mismatch rejects the plugin. Outside the config load, the read is also checked against
 the verified commit itself, not the index: the file's path must be a regular file in that commit's
@@ -1949,10 +1953,11 @@ tree (mode `100644` or `100755`, from one `git ls-tree -r -z --full-tree <commit
 commit, kept since a commit's tree never changes), and the file, read once, must equal that blob
 (`git cat-file blob <oid>`, one process per file). The loader then compiles those same bytes
 (`loadstring`, named the way `loadfile` names the file, so errors and tracebacks are unchanged)
-instead of opening the file again. The bytes go in unchanged: LuaJIT treats the start of a file and
+without reopening the file for execution. Rex can read it separately for hashing (decision 32).
+The bytes go in unchanged: LuaJIT treats the start of a file and
 of a string alike, and GopherLua skips nothing in either. (A fifth review found Lua 5.4 loading a
 module with a UTF-8 BOM or a `#!` line through `loadfile` and refusing the same bytes, so the loader
-first dropped what PUC Lua's `loadfile` skips. Decision 44 removed that step with Lua 5.4.) That refuses modified files whether or not the edit is staged,
+first dropped what PUC Lua's `loadfile` skips. Decision 45 removed that step with Lua 5.4.) That refuses modified files whether or not the edit is staged,
 untracked and ignored files, files reached through a directory link (tracked or not, since the
 tree lists no path through it), tracked symlinks (mode `120000`), and edits hidden by
 assume-unchanged or skip-worktree; and a change after the check never runs. A file that differs
@@ -1969,16 +1974,24 @@ process but applies `export-subst` and smudge filters. Listing the tree once per
 per-file cost at one process.
 
 A third review found that a `rex do` script that calls `setup()` recorded its own main chunk, so
-the rest of the script got the config-load policy, and that a coroutine run during a real config
-load paid for the per-file git checks inside the five seconds. So `M.startup` records a chunk
-only when the outermost Lua function on the stack is a file's main chunk (so not from a callback
-or a coroutine that calls `setup()`) and `rex.args` is absent. Rex gives a `rex do` script
+the rest of the script got the config-load policy. Rex gives a `rex do` script
 `rex.args`, `rex.after`, `rex.every`, `rex.sleep`, `rex.stop`, and `rex.wait`; neither
 `rex config check` nor a server's own config load has them (checked on a scratch server). The
 other candidate, `rex.call`, gives a different error in each kind of config load and adds a
 warning to the `rex config check` report. `bin/clutch.lua` runs under `rex do`, so its reads all
 get the per-file check. Outside Rex (the tests under LuaJIT) the outermost file counts
 as the config.
+
+**Coroutines (#92).** On scratch servers running Rex 1.0.1 and 1.1.0-preview.1, an action
+calling `setup()` directly had `<rex body loop>` as its outermost source. The `.lua` suffix
+check already excluded it. In a coroutine started by either the action or the config, GopherLua
+reported the entry function as `what = "main"` with a `.lua` source. That made `setup()`
+record it and skip the per-file check on the same stack, even after startup.
+Before treating the frame as a config load we now check `coroutine.running()`. On the main
+thread Rex and LuaJIT return nil, and Lua 5.4 returns the thread and true. A thread without
+that true result leaves `Loader._config_chunk` empty. On both servers only the direct
+config call qualified, on initial load and on `rex config reload`. The separate frame
+used for Rex's config hash (decision 32) never authorizes skipping a file or origin check.
 
 A coroutine has its own stack, so a read from a coroutine that the config load runs counts as after
 the config load and gets the per-file check: more git inside the five seconds, never less
@@ -2025,11 +2038,11 @@ system) are refused. The first module read after the config load costs two git p
 plus those. Telling a config load from a script rests on `rex.args`, which Rex doesn't document as
 a signal; if a config load ever gets it, reads there get the per-file check (slower, not less
 safe). A callback that runs a file with `dofile()` while its own Lua frames sit below it doesn't
-record that file; but a callback whose outermost Lua frame is a file chunk (Rex calling a file
-directly) would count as a config load until it returns. A strict plugin's module first read from
-a coroutine during the config load (the config, a plugin's `config`, or `setup()` itself run in
-one) costs the per-file git processes, about 12 ms each, against the five-second limit; a plugin
-that lazy-loads many modules that way could make the load noticeably slower.
+record that file. If Rex ever calls a file directly on the main thread with no Lua frames
+below it, a `setup()` there would count as a config load until it returns. A strict plugin's
+module first read from a coroutine during config load costs the per-file git processes,
+about 12 ms each, against the five-second limit. A plugin that lazy-loads many modules
+that way could make the load noticeably slower.
 
 **Metadata (2026-12-15, #47).** Both the config and the management worker
 parse plugin metadata before startup. The worker stops there. Checking only
@@ -2074,6 +2087,8 @@ and pins longer. Losing a checkout with local edits would cost much more.
 cached until something changes; Rex adds a "config loaded" event or a way to tell callback context
 from config load (which would replace the stack walk and cover coroutines); `rex do`
 scripts stop getting `rex.args`; or users report the per-module cost after startup.
+Also revisit if Rex runs the config on another thread at startup or on reload.
+Check both paths with `tests/config_hash_spec.lua` and the strict read tests.
 
 ## 25. The operation lock is an OS file lock held by a helper process
 
@@ -2808,6 +2823,14 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   by the Windows service, runs in session 0, where no window reaches the desktop, so seeing
   none there proves nothing. Newer preview builds and stable weren't checked. What we do
   about it is in decision 41.
+  **Rex 1.1.0-preview.1** (checked 2026-12-18; commit 02a71f8d, API revision 57). The same
+  check on Windows 11 ARM64, with stable 1.0.1 as the control. Each build had a private server
+  started without a console (a second run confirmed it: `AttachConsole` on the server's PID
+  failed). Under the preview each program had a console without a window: through
+  `rex.exec`, `rex.exec.start`, a detached command, a child of `cmd`, and a command run during
+  config load. Under 1.0.1 each had a console window of its own, so the stable release still
+  opens them. The servers ran in session 0, so only the program's own report counts. Children
+  of `git` and a visible desktop weren't checked on these builds.
 - Decision 34 adds a PowerShell loader alongside zsh, bash and fish.
 - Windows now has a separate bootstrap with an inline reload (decision 33).
 - Not checked: a Windows in another language (the texts for a missing file are learned at
@@ -3243,8 +3266,15 @@ For the file:
   up to three times; one that needs its file later writes it at its next load.
 - The loader publishes at the end of `Loader.startup`, and again after a load the config asks
   for later (`require("clutch").load`), when something new was recorded. A load that recorded
-  nothing reads no file. Only under Rex and while the config loads: a standalone Lua and a
-  `rex do` script have no such hash, and write nothing.
+  nothing reads no file. A standalone Lua and a `rex do` script have no such hash and write
+  nothing.
+- When the config runs `setup()` in a coroutine, Rex 1.0.1 still hashes files read there.
+  Restricting publication to the main thread left the hash unchanged when a newly installed
+  plugin gained its spec's key. Publishing the record alone missed a binding changed inside
+  a checked module. Keep the outer file frame for hashing separately from the main-thread
+  check in decision 24. Give Rex the record and use `Source.note` for checked module files
+  on that stack. Discard the searcher's chunk and run only the verified bytes.
+  `tests/config_hash_spec.lua` checks both changes and an unchanged reload.
 
 **Trade-offs on servers that hash files:**
 - This leans on things Rex doesn't document: that the second `package.loaders` entry is its
@@ -3263,6 +3293,9 @@ For the file:
   includes the record's file when the state directory has one.
 - The Lua metadata file is read twice. JSON uses the selected bytes for the
   digest and the decoder.
+- A coroutine started by an action can look just like one started by the config.
+  Calling `setup()` in it can still write a record and give Rex files to hash, even
+  though that load's hash is already settled. Neither case relaxes the per-file checks.
 - A config load now writes a small file, `rex config check` included, when it did something
   for plugins that no file in the directory stands for. When it can't be written, the load
   warns and the hash covers the files only, as in the first version.
@@ -3419,7 +3452,12 @@ Snapshot 3317 still opens a window for a detached command, and snapshots 3365 an
 since weren't checked. The API stays for builds that open windows and for launchers that do
 something else.
 
-**Revisit if** that fix is in stable and no plugin registers a launcher for another reason.
+On Rex 1.1.0-preview.1 a detached command opens no window either (2026-12-18, decision 28),
+so a launcher isn't needed for that there. The API stays when 1.1 is stable too: windowless.rex
+checks for it before calling it, and removing it gains nothing.
+
+**Revisit if** no plugin registers a launcher any more. Until 2026-12-18 this named the fix
+reaching stable. The paragraph above considers that case, and the API stays.
 
 ## 37. Choose the plugin installation when the focused session is remote
 
@@ -3429,7 +3467,7 @@ In Rex for Mac and Windows the desktop loads the palette action even when a
 remote pane has focus. Both machines can have their own plugin configurations.
 Focus tells us where the session lives. It cannot tell us which plugins the
 user wants to change. Ask once at the start of a palette or key action by
-default (`ui.host = "ask"`). Users who always want the focused pane's
+default (`ui.host = "ask"`). Users who always want the focused session's
 installation can set `ui.host = "current"` on the desktop. This skips only
 the host question. It follows the same probe, identity checks and failure
 path as confirming the session host. An unknown value warns and asks.
@@ -3472,6 +3510,45 @@ and closed with `q`.
 needs support on both hosts. An unavailable viewer falls back to a picker on
 the same target, with the existing limits on reading long reports and hook
 text. Revisit if Rex supplies a native host choice for configuration actions.
+
+**Blocks on another host (2026-12-18, #79).** Rex 1.1 lets a session hold a
+block that runs on another of the server's hosts (`rex split --host`,
+`session.new_block{host = ...}`). We measured it on `1.0.2-snapshot.3416` with
+two scratch servers and a `unix://` socket as the host's endpoint, then
+repeated the main checks on a second pair:
+- An action's `ctx` is the same for a local block and a host block:
+  `block_id`, `client_id`, `origin` and `session_id`. There is no
+  `ctx.server`, and nothing names the host. Of the calls we looked at, only
+  `session.describe_block`, `list_blocks` and `view` carry it (`host`,
+  `host_id`).
+- Inside the action, `rex.call`, `rex.exec`, `rex.session.*` and a layer
+  opened with `rex.session.new_layer` all act on the session's server. Of the
+  calls we tried, only block methods (`rex.block(id):call(...)`) reached the
+  host.
+- `rex.server(HOST)` raises without a relaying client, and `rex.servers()` is
+  empty. The only way we found to reach the far side is running
+  `rex -S ENDPOINT` through `rex.exec`. Its action then sees a ctx with no
+  session and a new client ID on every connection. The probe and identity checks above cannot hold there:
+  the host doesn't know the session and block IDs, and the client ID check
+  fails across connections.
+
+Keep the behavior we had. A pane whose block runs on another host manages the
+installation of the server that owns the session. The session, its keymap,
+the palette and the actions belong to that server, and so do the commands and
+viewers an action starts. Nothing in `ctx` says the block is elsewhere, so
+asking would cost a `describe_block` call on every action. The remote
+protocol above cannot be pointed at a block's host. The wrapper in
+`actions.lua` decides by `ctx.server` alone. `tests/host_spec.lua` checks that
+such a pane asks nothing, looks nothing up and acts only on this installation.
+
+This gives up managing the block's host from that pane: its plugins, and the
+shell hooks its shell loads. To manage them, open a session on that host, or
+answer the host question from a pane of a session that lives there. As in any
+local pane, pickers and viewers name no host. We have not measured what Rex
+for Mac or Rex for Windows sends for such a block.
+
+**Revisit if** Rex names a block's host in `ctx`, or gives an action a way to
+reach a block's host with an identity it can check.
 
 ## 38. Reuse a desktop session for viewers opened from a remote pane
 
@@ -3686,7 +3763,28 @@ way follows every use.
   either. What `run` still adds is the PID recorded before the worker reports in (decision
   33). clutch.rex stops using them first, and native.rex drops them in a later release. A
   helper that leaves a mode out of `hello` is already handled: clutch.rex starts the command
-  itself. `lock` and the operations of `serve` stay.
+  itself. `lock` and the operations of `serve` stay. (2026-12-18: this no longer holds. Both
+  stay, as the next entry says.)
+- **`exec` stays after the window fix reaches stable** (2026-12-18). Rex 1.1.0-preview.1 has
+  the fix (decision 28), so the check that "Revisit if" asked for before dropping the prefix
+  was made on it, on Windows 11 ARM64 with stable 1.0.1 as the control: does Rex end a
+  command's children on a timeout, as the job object does? It doesn't. A grandchild kept
+  running after a `rex.exec` timeout, after `kill()` on a `rex.exec.start` handle, and after
+  the action ended, on both builds. While the grandchild held the command's output (`cmd`
+  running `ping` with its output in a file), `rex.exec` with `timeout = 2` didn't return at
+  all, and the action ran into the 30-second limit. Through the helper's `exec` the whole tree
+  ended and the call returned at 2 seconds, on both builds. On macOS, 1.1.0-preview.1 and
+  snapshot 3416 leave the grandchild running too, but the call returns about a second late
+  instead of not at all. So the prefix stays on every build. On a build with the fix the job
+  object is its reason: when a timeout or a kill makes Rex end the helper, what the command
+  started ends too, and a `rex.exec` with a timeout returns at that timeout. What a command
+  leaves running when it ends by itself stays, with or without the prefix. Background runs
+  don't get the prefix (`rex do` has a console), so it doesn't cover their fetches and clones.
+  How `rex.exec` under `rex do` behaves when a timed-out `git` leaves `ssh` or a credential
+  helper running wasn't checked.
+  `run` stays too, for the PID it records before the worker reports in (decision 33). What can
+  go once 1.1 is stable is only the Windows guide's advice to install a helper or a launcher to
+  hide windows.
 
 **What it saves** (milliseconds each through the library, without and with the
 Go helper; macOS and Windows 11 on the same Mac, Windows and Ubuntu 26.04 in
@@ -3720,9 +3818,11 @@ user's rights and `strict_lockfile` doesn't cover it. Under a standalone Lua the
 is none, because only Rex can write to a running command.
 
 **Revisit if** Rex gains a filesystem API or lets a command outlive an action
-while staying connected, or if keeping both ways costs more than it saves. Drop the `exec`
-prefix once the console window fix is in stable, after checking that Rex ends a command's
-children on a timeout as the helper's job object does.
+while staying connected, or if keeping both ways costs more than it saves. Look at the `exec`
+prefix again when a Rex build with the console window fix ends a command's descendants when a
+timeout or a kill ends the command, and returns from `rex.exec` at its timeout while a
+descendant holds the command's output, as the helper's job object does. Drop the prefix only
+when every Windows build clutch.rex supports does both, since it isn't chosen by build.
 
 ## 42. Preview one update by comparing committed Git objects
 
@@ -3861,7 +3961,118 @@ recall code already running. See [the migration steps](operations.md#approving-p
 **Revisit if** Rex provides a way to run approved plugins with fewer
 privileges, or installations need portable grants across hosts.
 
-## 44. Tests run under Rex and LuaJIT only
+## 44. A self-update is held back when it needs a newer Rex
+
+**Status:** Active (2026-12-18)
+
+**Goal.** Let clutch.rex drop a workaround once it needs a newer Rex (issue #79),
+without breaking installations that run an older one. Without a check, Update on
+Rex 1.0.x would swap in a clutch.rex that no longer works there. After that Update
+the lockfile pins the new commit, so Restore can't bring the old one back without
+an older copy of the lockfile.
+
+**What we measured** (Rex 1.0.1, 1.0.2-snapshot.3416 and 1.1.0-preview.1 on a Mac,
+1.1.0-snapshot.3513 on Windows):
+- Config-load Lua has no version string or API revision, and `rex.call` returns
+  nil there (decision 3).
+- `server.version` answers in actions and under `rex do`. Its `api_revision` was
+  31 on 1.0.1, 50 on snapshot 3416 and 57 on 1.1.0-preview.1.
+- The preview and the Windows snapshot are the same commit and build. One reports
+  `1.1.0-preview.1` and the other `1.1.0-snapshot.3513`, both with API revision 57.
+- `rex.args` is a table under `rex do` and nil in an action, on 1.0.1 and on
+  snapshot 3416.
+
+**Decision.** A clutch.rex checkout may have `requires.json` at its root:
+`{ "rex": { "api_revision": 50, "version": "1.1" } }`. `api_revision` is a
+positive whole number and is what is compared. `version` is optional and only
+shown in messages. Any other member makes the file invalid.
+
+Update and Restore check the staged checkout after `stage_me` and before the swap
+(`Me.check_requirement`, called at the start of `swap_me`). The staged commit
+decides, never the files in the checkout, which a checkout filter or attribute can
+make differ from it. clutch.rex lists the commit's whole root tree offline
+(`git ls-tree -z --full-tree HEAD`, at most 64 KiB), and the file has to be a
+regular file there. Its bytes are that blob's, read by object ID the way Preview
+Update reads blobs: offline, only after `git cat-file -s` says it has at most
+4 KiB, and only when the read gives exactly that many bytes. They are decoded with
+the strict JSON decoder. None of the new version's code runs.
+
+Nothing is required, and the server is not asked, only when git gave a complete
+listing that parses entry by entry and has no `requires.json`. An empty, cut short
+or malformed listing holds the update back, since a failed read can look like an
+empty one. So does a file that is there but can't be read whole, is too large,
+isn't valid JSON or has another shape. So does a server whose API revision can't
+be learned.
+
+The server's revision comes from `rex.call("server.version")`, asked only by
+`rex do bin/clutch.lua`, where the call goes to the server the run reloads.
+`bin/clutch.lua` sets `Me.asks_server` right before it calls `Script.main`.
+`Script.main` doesn't set it: tests and other scripts call it in a Lua state that
+goes on after it returns, and the flag would stay set there. An operation isn't
+told its action's `ctx`, so it can't know whether `rex.call` would reach another
+machine, and a config load reaches no server. Everywhere else the revision counts
+as unknown. `rex.args` doesn't decide it: Rex doesn't document that actions have
+none, and a later Rex that gave them one would let an action ask another machine.
+
+Holding back removes the staging directory and leaves the live checkout untouched.
+An old Rex holds back every Update, and each one stages a clone. So when the
+removal fails, the message says so and names the directory. The next run's sweep
+tries again.
+The lockfile keeps recording the clutch.rex that is installed. An Update still
+writes clutch.rex's entry from the live checkout, as every lockfile write does
+(`Lock.update`), also after a failed swap. Restore doesn't write the lockfile.
+clutch.rex fails in the summary with a message that names the required and the
+actual revision and says to upgrade Rex and try again.
+
+**Considered.**
+- Compare version strings. Rejected: the same build has a different version on
+  each channel, snapshot 3416 already has the three fixes issue #79 waits for
+  while it sorts below 1.1.0, and `Semver` puts any prerelease below its release
+  and compares prerelease labels as text (`preview.10` sorts below `preview.9`).
+  A build has one API revision whatever its channel, and it has only gone up
+  (31, 50, 57). It isn't documented as a feature marker, so the change that
+  raises the requirement looks up the first revision that has what it needs.
+- A field in `clutch.json`. Rejected: clutch.rex has no `clutch.json`, and its own
+  entry never reads plugin metadata. `clutch.json` rejects unknown
+  fields, so older versions would reject a plugin's whole document for a new one.
+  A field for every plugin would need a check at config load, and Rex gives config
+  load no version or revision to check against.
+- Check at config load with feature probes (`rex.plugin`, the `rex.block`
+  metatable). Rejected: they tell 1.0.1 apart but not a snapshot from a preview,
+  and by then the swap is done and the lockfile pins the new commit.
+- Check before the checkout. Rejected: clutch.rex is a partial clone, so the blob
+  may not be there until the checkout fetches it, and an offline read would then
+  hold the update back. Between staging and the swap the checkout has fetched the
+  blob, the target commit is fixed, and nothing visible has changed yet.
+- Read the file from the checkout. Rejected: a checkout filter or attribute, from
+  the new commit's `.gitattributes` or the user's git config, can make it say
+  something other than the commit does, or leave it out.
+- Ask `git ls-tree` for the one path. Rejected: "not there" is then an empty
+  answer, and a git that failed without saying so gives the same one.
+
+**Trade-offs.**
+- Check for Updates still lists the update, and every Update fails clutch.rex again
+  until Rex is upgraded. Pinning clutch.rex (`pin = true`) stops both.
+- Only the server the run reloads is asked. Another, older Rex server on the same
+  machine that uses the same plugin root loads the new checkout anyway.
+- A manual `git checkout`, a fresh bootstrap clone and a `REX_CLUTCH_PATH`
+  checkout don't check.
+- A clutch.rex from before this change doesn't check either. This change has to
+  reach users before any change that needs a newer Rex.
+- An update started through the Lua API, in an action or in a script other than
+  `bin/clutch.lua` (also one that calls `Script.main` itself), is held back
+  whenever the new version declares a requirement.
+- A Restore that is held back leaves the lockfile pinning a commit the checkout
+  isn't at. Pinning clutch.rex doesn't stop the message: Restore doesn't read
+  `pin`.
+- A held Restore's target is not kept. The next lockfile write, such as an
+  Update's, records the installed commit again. Restore from a copy of that
+  lockfile again after upgrading Rex.
+
+**Revisit if** config-load Lua can learn its server's API revision, Rex documents
+which revision brings which feature, or Rex lets a plugin declare the Rex it needs.
+
+## 45. Tests run under Rex and LuaJIT only
 
 **Goal.** Test what users run, and stop paying for a runtime nobody uses.
 Rex loads Lua only in GopherLua, which is Lua 5.1. The suite also ran under

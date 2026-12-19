@@ -16,7 +16,12 @@ local repo = src:match("^(.*)/bin/[^/]+$") or "."
 package.path = repo .. "/lua/?.lua;" .. repo .. "/lua/?/init.lua;" .. package.path
 
 local args = (type(rex) == "table" and type(rex.args) == "table") and rex.args or {}
-local code = require("clutch.script").main(args)
+local Script = require("clutch.script")
+-- Under `rex do` this run's `rex.call` goes to the server it reloads, which a self-update asks
+-- for its API revision (docs/decisions.md 44). Only this file says so: `Script.main` also runs in
+-- tests and other scripts, whose Lua state goes on after it returns.
+require("clutch.manage.me").asks_server = true
+local code = Script.main(args)
 io.stdout:flush()
 if code ~= 0 then
   if type(rex) == "table" and type(rex.stop) == "function" then

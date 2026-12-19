@@ -150,7 +150,7 @@ clutch.rex only updates its own [managed installation](operations.md#updating-cl
 Local background runs and reports open in floating panes by default. **Plugins: Manage…**
 still uses pickers to choose an action. From a remote session, you
 [choose the host](operations.md#choosing-a-host) unless you set `ui.host = "current"`
-to use the focused pane's server automatically. **This PC** opens a floating
+to use the focused session's server automatically. **This PC** opens a floating
 pane in a reusable **Clutch · This PC** session. Press Enter to close a short
 report. The Plugins tab stays open. Type `r` and press Enter to refresh it.
 Set `ui.pane.cross_host = "picker"` to stay in the remote session when choosing
@@ -187,11 +187,12 @@ Run** reopens the log.
 
 ## Console windows
 
-Snapshots 3365 and 3383 of Rex start console programs without a window, so none of the
-windows below open there, with or without a native helper. Preview.3 and the snapshots we
-checked up to 3317 still open them. We haven't checked newer previews or any stable release.
-The rest of this section is for builds that open windows. `rex server status` shows the
-version of the server your terminal uses. Rex for Windows can run another.
+Snapshots 3365 and 3383 of Rex and Rex 1.1.0-preview.1 start console programs without a
+window, so none of the windows below open there, with or without a native helper. Preview.3
+and the snapshots we checked up to 3317 still open them, and so does Rex 1.0.1, the current
+stable release. What this section says about hiding windows is for builds that open them.
+What it says about [timeouts](#timeouts-and-the-helper) is for every build. `rex server status`
+shows the version of the server your terminal uses. Rex for Windows can run another.
 
 **Plugins: Install**, **Plugins: Sync**, and other background operations can open
 two console windows. The first may flash briefly while Clutch reserves a run
@@ -221,6 +222,14 @@ If the pane can't find Git, a checkout path is relative, or the list is too long
 launch command, the server reads the logs instead. Without a native helper, that fallback,
 the picker and `rex do clutch_log` can still flash. When the pane runs Git, it shows any
 checkout that failed alongside the history it could read.
+
+### Timeouts and the helper
+
+A native helper is still useful on builds that open no windows. This needs native.rex 0.2.0
+or later too. When a command that the server waits for times out, such as Git behind
+**Plugins: Status**, the helper also ends the programs that command started. Rex itself ends
+only the command. We saw that on 1.0.1 and on 1.1.0-preview.1. While one of those programs
+keeps the command's output open, the action can wait until Rex stops it after 30 seconds.
 
 ## Files and builds
 

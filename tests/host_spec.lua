@@ -851,6 +851,135 @@ T.test("without a picker a remote key cannot implicitly start a local Sync", fun
   end)
 end)
 
+-- Rex 1.1 can run a block of a local session on another of the server's hosts
+-- (`rex split --host`). The action's ctx is the same as for a local block: no
+-- server and nothing that names the host. Of the calls we looked at, only
+-- describe_block, list_blocks and view do. The session, its actions and the
+-- panes they open belong to this server, so the wrapper decides by ctx.server
+-- alone and the pane manages this installation (docs/decisions.md 37). Asking,
+-- looking the block up or reaching for the block's host fails here.
+T.test("a block on another host in a local session asks nothing and manages this installation", function()
+  fixture(function(f)
+    local lookups, servers, reloads = {}, {}, 0
+    local status = { instance_id = f.instance, listeners = { { primary = true, endpoint = listener } } }
+    local host, host_id = "host:ubuntu", "ubuntu-host-id"
+    -- The answers have the shapes in meta/rex_methods.lua: describe_block puts
+    -- the block under `block`, list_blocks lists it under `blocks`, and view
+    -- nests it in a window's layer.
+    local block = {
+      block_id = "block:far",
+      label = "ubuntu",
+      placement = "placed",
+      window_id = "window:1",
+      layer_id = "layer:1",
+      host = host,
+      host_id = host_id,
+    }
+    local answers = {
+      ["session.describe_block"] = { block = block },
+      ["session.list_blocks"] = { blocks = { block } },
+      ["session.view"] = {
+        revision = 1,
+        session_id = "session:1",
+        active_window_id = "window:1",
+        windows = {
+          {
+            window_id = "window:1",
+            focused_block_id = "block:far",
+            layers = {
+              {
+                layer_id = "layer:1",
+                kind = "tiled",
+                bounds = { 0, 0, 1, 1 },
+                blocks = { { block_id = "block:far", label = "ubuntu", host = host, host_id = host_id } },
+                layout = { rect = { 0, 0, 1, 1 }, block_id = "block:far" },
+              },
+            },
+          },
+        },
+      },
+    }
+    local function note(what)
+      lookups[#lookups + 1] = what
+    end
+    for _, method in ipairs({ "describe_block", "list_blocks", "view" }) do
+      f.replace(rex.session, method, function()
+        note("session." .. method)
+        return answers["session." .. method]
+      end)
+    end
+    f.replace(rex, "block", function(id)
+      note("block " .. tostring(id))
+      return {
+        id = id,
+        call = function(_, method)
+          note("block method " .. tostring(method))
+          return {}
+        end,
+      }
+    end)
+    f.replace(rex, "call", function(method)
+      if method == "server.status" then
+        return status
+      end
+      note(tostring(method))
+      return answers[method]
+    end)
+    -- What Rex does when no relaying client listed the host: rex.servers() is
+    -- empty and rex.server raises.
+    f.replace(rex, "servers", function()
+      note("servers")
+      return {}
+    end)
+    f.replace(rex, "server", function(name)
+      servers[#servers + 1] = tostring(name)
+      error('rex.server: no server named "' .. tostring(name) .. '"', 0)
+    end)
+    f.replace(Manage, "reload_config", function(opts)
+      eq(opts.server, nil)
+      reloads = reloads + 1
+      return { reloaded = true }
+    end)
+    f.local_pane = true
+    local home = false
+    for name in pairs(f.actions) do
+      for _, origin in ipairs({ "palette", "key" }) do
+        local ctx = { origin = origin, session_id = "session:1", block_id = "block:far", client_id = "client:a" }
+        local menus, panes, jobs, reloaded = #f.menus, #f.panes, #f.jobs, reloads
+        f.run(name, {}, nil, ctx)
+        check(#f.menus + #f.panes + #f.jobs + reloads > menus + panes + jobs + reloaded, name .. " did nothing")
+        for i = menus + 1, #f.menus do
+          local menu = f.menus[i]
+          check(menu.placeholder ~= "Choose where to run this command", name .. " asked for a host")
+          for _, item in ipairs(menu.items) do
+            check(item.id ~= "remote" and item.id ~= "local", name .. " offered a host")
+          end
+          check(not menu.title:find("Remote · ", 1, true), menu.title)
+          check(not menu.title:find(here .. " · ", 1, true), menu.title)
+          home = home or menu.title == "Plugins (clutch)"
+        end
+        for i = panes + 1, #f.panes do
+          local command = f.panes[i]
+          check(command:find("--server " .. listener, 1, true), command)
+          check(command:find("back_client=client:a", 1, true), command)
+          check(not command:find("host=", 1, true), command)
+          check(not command:find("do -s ", 1, true), command)
+        end
+        for i = jobs + 1, #f.jobs do
+          check(not f.jobs[i].remote, name .. " started a run elsewhere")
+          check(f.jobs[i].ctx == ctx, name .. " replaced the action's context")
+        end
+      end
+    end
+    eq(table.concat(lookups, ", "), "")
+    eq(table.concat(servers, ", "), "")
+    eq(#f.calls, 0)
+    eq(reloads, 2)
+    check(home)
+    check(#f.jobs > 0 and #f.panes > 0)
+  end)
+end)
+
 local bin, why = Server.find_rex()
 if not bin then
   io.stderr:write("  SKIP  scratch server: " .. why .. "\n")

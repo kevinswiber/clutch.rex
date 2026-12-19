@@ -17,6 +17,7 @@ local coroutine_before = { resume = coroutine.resume, wrap = coroutine.wrap, cre
 
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
+local Loader = require("clutch.core.loader")
 local Util = require("clutch.core.util")
 local TestGit = require("helpers.git")
 local T = require("helpers.strict").new("strict_read")
@@ -47,7 +48,7 @@ T.test("during the config load, a module read compares HEAD and starts no git pr
   local inside, vok, v
   calls = T.git_calls(function()
     coroutine.wrap(function()
-      inside = require("clutch.core.loader").in_config_load()
+      inside = Loader.in_config_load()
       vok, v = pcall(function()
         return require(main .. ".extra").v
       end)
@@ -68,8 +69,21 @@ T.test("during the config load, a module read compares HEAD and starts no git pr
   T.assert_eq(marks.__cfgload_ran, nil)
   TestGit.run(dir, { "checkout", "-q", "--", "." })
 
+  -- This time the coroutine calls setup() itself. Rex reports its entry function as a
+  -- main chunk, but the first read on that same stack still needs the locked blob.
+  coroutine.wrap(function()
+    load()
+    local checked = T.git_calls(function()
+      T.assert_eq(require(main .. ".extra").v, 1)
+    end)
+    T.assert_eq(table.concat(checked, " "), "ls-tree cat-file", Util.inspect(checked))
+    T.assert_eq(Loader._config_chunk, nil)
+    T.assert_eq(Loader.in_config_load(), false)
+  end)()
+
   -- HEAD moved after the plugin loaded: refused without a git process.
   load()
+  T.assert_true(Loader.in_config_load(), "setup on the main thread records the config again")
   Fs.write_file(Util.join(dir, "lua", main, "extra.lua"), "_G.__cfgload_ran = true\nreturn { v = 3 }\n")
   TestGit.run(dir, { "commit", "-q", "-am", "drift" })
   local ok, err = pcall(require, main .. ".extra")

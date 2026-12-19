@@ -138,7 +138,7 @@ too and [enable project sharing on Ubuntu](docs/writing-plugins.md#a-remote-proj
 Sharing is off by default.
 
 **Which installation am I managing?** Each host keeps its own plugin specs,
-checkouts, lockfile, and shell hook approvals. With an Ubuntu pane focused,
+checkouts, lockfile, and shell hook approvals. With an Ubuntu session focused,
 try **Plugins: Status**. By default, Clutch
 [asks which host to manage](docs/operations.md#choosing-a-host) for palette
 commands and key bindings. Choose **ubuntu** to see Ubuntu’s plugins or
@@ -146,7 +146,8 @@ commands and key bindings. Choose **ubuntu** to see Ubuntu’s plugins or
 approvals apply only to the host you choose.
 
 The remote option needs a version of Clutch with host selection and actions
-enabled on both machines. Local panes skip the question.
+enabled on both machines. Local panes skip the question, and so does a pane
+that a local session runs on another host (`rex split --host`).
 
 ## Commands
 
@@ -327,7 +328,7 @@ require("clutch").setup({ { import = "plugins" } }, {
 | `actions.enabled` | `true` | Register the **Plugins:** commands |
 | `actions.category` | `"Plugins"` | Command Palette category for the built-in actions |
 | `actions.key` | `false` | Key for the **Plugins: Manage…** picker, e.g. `"cmd+shift+p"` |
-| `ui.host` | `"ask"` | From a remote pane, [choose the host](docs/operations.md#choosing-a-host) or set `"current"` to use the focused pane's server automatically |
+| `ui.host` | `"ask"` | In a remote session, [choose the host](docs/operations.md#choosing-a-host) or set `"current"` to use the focused session's server automatically |
 | `ui.pane` | Enabled | Set to `false` to show reports and background runs in pickers on this installation |
 | `ui.pane.bounds` | `{ 0.15, 0.15, 0.7, 0.7 }` | Position and size of the [floating pane](docs/operations.md#the-floating-pane) as fractions of the window, in the order x, y, width, height |
 | `ui.pane.cross_host` | `"session"` | When you choose the desktop from a remote pane, reuse a Clutch session or set `"picker"` to show results in the palette |
@@ -346,6 +347,12 @@ Unicode spellings that share a path when the source URL is unchanged. Resolve
 the named conflict and retry. A refused import preserves local edits and the pin.
 Review the lockfile diff before committing it. **Plugins: Restore from Lockfile**
 uses the lockfile currently on disk, so restore a previous copy first to roll back.
+
+A new clutch.rex can need a newer Rex than the server that runs the update.
+Update and Restore then keep the clutch.rex you have and report which Rex the new
+one needs. Upgrade Rex and run them again. Until you can, [pin clutch.rex](docs/operations.md#updating-clutchrex)
+so that Update and Check for Updates leave it alone. Restore ignores the pin and
+follows the lockfile, so restore from one that pins an older clutch.rex instead.
 
 - [Update or pin clutch.rex itself](docs/operations.md#updating-clutchrex)
 - [Retry a failed build](docs/operations.md#build-steps)

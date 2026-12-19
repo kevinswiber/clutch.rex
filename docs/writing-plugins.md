@@ -134,7 +134,7 @@ contains exactly one top-level module, clutch.rex uses that module.
 
 ## Where plugin code runs
 
-Suppose you’re using Rex for Mac with an Ubuntu pane focused. You want a
+Suppose you’re using Rex for Mac with an Ubuntu session focused. You want a
 picker that lists projects on Ubuntu. If you run `rex.exec` to list directories
 in your palette action, you’ll see files on the Mac.
 
@@ -145,7 +145,7 @@ For a local session, the same server does both jobs. In an action’s
 `ctx.server` names the session host when it differs from the server running
 the action. Check it each time the action runs.
 
-| What your action needs | Where it happens with the Ubuntu pane focused |
+| What your action needs | Where it happens with the Ubuntu session focused |
 | --- | --- |
 | Show a picker with `rex.ui.pick` | The Mac app presents it. |
 | Read a file with `io.open` or run a program with `rex.exec` | The Mac uses its own files and programs. |

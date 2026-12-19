@@ -52,7 +52,7 @@ callers get the data directly. `clutch_clean dry_run=true` is also a report.
 The host choice applies to Clutch’s own commands. Other plugins decide
 [where their features run](../README.md#local-and-remote-plugins).
 
-With an **ubuntu** pane focused in Rex for Mac, **Plugins: Sync** offers
+With an **ubuntu** session focused in Rex for Mac, **Plugins: Sync** offers
 two choices by default. **ubuntu** is selected first. Press Enter to confirm
 or Esc to cancel. The counts include clutch.rex itself.
 
@@ -61,13 +61,19 @@ or Esc to cancel. The counts include clutch.rex itself.
 | **ubuntu** | Ubuntu's plugin directory, lockfile and config | A floating pane in the Ubuntu session, or a picker if the pane is unavailable |
 | **This Mac** (**This PC** on Windows) | The desktop's plugin directory, lockfile and config | A floating pane in the desktop's **Clutch** session, or a picker if the pane is unavailable |
 
-#### Always use the focused pane's server
+From a pane that a local session runs on another host
+(`rex split --host ubuntu`), Clutch asks nothing and manages the plugins of
+the server that owns the session. To manage Ubuntu's plugins and the shell
+hooks its shell loads, open a session on Ubuntu.
+
+#### Always use the focused session's server
 
 To skip the host question, set `ui.host` to `"current"` in the desktop's
-existing `setup` options. With Ubuntu focused, **Plugins: Sync** now runs on
-Ubuntu. Focus a Mac pane to sync the Mac. If Clutch can't reach a compatible
-installation on Ubuntu, the command stops. Other menus and confirmations
-still appear.
+existing `setup` options. Clutch then manages the plugins of the server that
+owns the focused session. With an Ubuntu session focused, **Plugins: Sync**
+now runs on Ubuntu. In a Mac session it syncs the Mac, even from a pane that
+runs on Ubuntu. If Clutch can't reach a compatible installation on Ubuntu,
+the command stops. Other menus and confirmations still appear.
 
 ```lua
 ui = { host = "current" },
@@ -716,10 +722,11 @@ native helper. Local directories, development checkouts, symlinks and
 virtual plugins are outside the revision policy. Like
 [strict lockfile checks](#lockfile-integrity), verification adds local Git
 work at config load. Metadata and later module reads use checked bytes.
-During config load, module reads rely on the verified origin, commit and
-working tree checks. Clutch still checks the current commit, grant and
-build record for each new module. Outside config load it checks the origin
-again too. If you enable both options, the pin must match.
+Synchronous module reads during config load rely on the verified origin,
+commit and working tree checks. Clutch still checks the current commit,
+grant and build record for each new module. In a coroutine or after config
+load, it also rechecks the origin. If you enable both options, the pin must
+match.
 
 ### Restoring from the lockfile
 
@@ -825,6 +832,18 @@ the remote and branch tracking settings but leaves local branches and stashes
 behind. clutch.rex prepares the new version in a hidden `.staging-*` directory
 and checks any required signature. If preparation fails, the current checkout
 stays in place.
+
+A new version can need a newer Rex than the server the run reloads. Update and
+Restore then remove the staged copy, leave the current checkout as it is, and
+report clutch.rex as failed with the Rex version and API revision it needs. The
+lockfile keeps recording the clutch.rex that is installed. Upgrade Rex and run
+them again. Until you can, pin clutch.rex with the spec below: Update and Check
+for Updates then leave it alone, and the message stops. Restore doesn't read the
+pin. It puts clutch.rex at the lockfile's commit, so it reports the failure again
+until you upgrade Rex or restore from a lockfile that pins an older clutch.rex.
+A held Restore's target isn't kept: the next operation that writes the lockfile,
+such as Update, records the installed commit again. Keep a copy of the lockfile
+you restored from, and restore from it again after you upgrade Rex.
 
 To swap versions, clutch.rex moves the old directory to `.old-clutch.rex-*`,
 moves the new one into place, then removes the old one. If the run stops between
@@ -1159,8 +1178,9 @@ file still matches the approved digest. Clutch checks the repaired metadata
 before using its shell paths. Revoke approval to stop using the hook.
 
 On the first read of each module or `plugin/*.lua` file, HEAD must still be the
-verified commit. After config load, the loader also checks that the file is
-a regular file in the locked commit and runs the exact bytes it checked.
+verified commit. After config load or in a coroutine, the loader also checks
+that the file is a regular file in the locked commit and runs the exact bytes
+it checked. This includes a coroutine that calls `setup()` itself.
 Staged edits, tracked symlinks and converted line endings fail this check. It
 costs one Git process per file plus one per plugin.
 
