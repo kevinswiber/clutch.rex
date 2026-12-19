@@ -874,9 +874,11 @@ fetch between the spelling check and tag publication.
 Git can resolve `release` to a tag and `release/next` to a branch. Give each
 distinct exact shorthand source a numbered ref so those paths cannot collide,
 including when the URL changes ([#72](https://github.com/kevinswiber/clutch.rex/issues/72)).
-Reuse that ref for repeated mappings of the same source. The first fetch keeps
-fully qualified sources under their original names so an exact mapping and
-a wildcard mapping can still agree on the same source and destination.
+Reuse that ref for repeated mappings of the same source. If the local import
+fails on a URL change, show the configured names in place of the numbers
+in Git's message. The first fetch keeps fully qualified sources under their
+original names so an exact mapping and a wildcard mapping can still agree
+on the same source and destination.
 The separate fetch for excluded exact sources numbers every such source.
 
 When replaying those mappings, resolve `tags/release` as `refs/tags/release`

@@ -388,10 +388,11 @@ refs. For example, `origin/pr/1` follows the mapped pull request and
 `^refs/heads/skip/*` keeps new `skip/` branches out of `origin/`. You can
 still select an excluded branch in the spec. A tag named `release` and a branch
 named `release/next` can use those short source names during a move if they
-map to separate destinations such as `refs/remotes/origin/stable` and
-`refs/remotes/origin/next`. Use full destinations and, with exclusions, full source names such as
-`refs/heads/main`. If Clutch can't safely translate the mappings or they
-are too long for the command line, it stops before checkout.
+map to separate, fully qualified destinations such as
+`refs/remotes/origin/stable` and `refs/remotes/origin/next`. With exclusions,
+use full source names such as `refs/heads/main` too. If Clutch can't safely
+translate the mappings or they are too long for the command line, it stops
+before checkout.
 
 If two tracking refs would need the same path as both a file and a
 directory, such as `origin/pr` and `origin/pr/1`, Update names the conflict
