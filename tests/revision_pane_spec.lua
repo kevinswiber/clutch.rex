@@ -722,6 +722,59 @@ T.test("a busy decision follows its blocker as a read-only run", function()
   eq(blocked.follow, false)
 end)
 
+T.test("the blocker pane keeps the completed decision and names the follow-up that did not start", function()
+  local id = assert(Job.reserve())
+  assert(Job.write_run(id, { cmd = "sync", state = "finished", ok = true, finished_at = 1, summary = "other run" }))
+  assert(Fs.write_file(Job.exit_path(id), "0"))
+  for _, build in ipairs({ true, false }) do
+    local o, e, calls, out = viewer(build and { "a", "approve", "B", "q" } or { "s", "n", "q" })
+    local invoke, watch = e.invoke, e.watch
+    local blocker = build and id or "pruned"
+    local start, requests = nil, 0
+    e.invoke = function(name, args)
+      if name == "clutch_status" then
+        local plugin = build
+            and {
+              name = "null",
+              installed = true,
+              revision = true,
+              full_commit = sha,
+              revision_grant = grant,
+              has_build = true,
+              needs_build = "pending",
+            }
+          or { name = "other", installed = false, revision = true }
+        return { review_site = o.site, plugins = { plugin } }
+      end
+      if #calls > 0 then
+        requests = requests + 1
+        eq(args.action, build and "build" or "review")
+        eq(args.plugin, build and "null" or "other")
+        return { started = false, busy = true, blocker = blocker }
+      end
+      return invoke(name, args)
+    end
+    e.watch = function(a, env, refocus)
+      if a.id ~= blocker then
+        return watch(a)
+      end
+      eq(a.follow, false)
+      start = #out() + 1
+      return Watch.main(a, env, refocus)
+    end
+    eq(Review.main(o, e), 0, out())
+    eq(#calls, 1)
+    eq(requests, 1)
+    local pane = out():sub(assert(start))
+    check(pane:find("null · server", 1, true), pane)
+    check(pane:find(build and "Approved. Build required." or "Skipped this review", 1, true), pane)
+    local task = build and "Build approved revision · null" or "Review install · other"
+    local at = assert(pane:find("Not started · " .. task, 1, true), pane)
+    check(at < assert(pane:find(build and "other run" or "No background run pruned", 1, true)), pane)
+    check(not pane:find("Start unconfirmed", 1, true), pane)
+  end
+end)
+
 T.test("the viewer requires a successful launcher exit and never parses log text", function()
   local id = assert(Job.reserve())
   assert(

@@ -410,11 +410,12 @@ local function run(o, env, view, refocus, stopped)
     end
     return state
   end
-  local function watch(id, blocked)
+  local function watch(id, blocked, blocked_items)
     return (env.watch or Watch.main)({
       id = id,
       follow = not blocked,
       blocked = blocked,
+      blocked_items = blocked_items,
       keys = o.keys,
       pane = true,
       host = o.host,
@@ -438,9 +439,8 @@ local function run(o, env, view, refocus, stopped)
       error(tostring(err or "The selected host did not answer. Check its status before retrying."), 0)
     end
     if job.started ~= true or not Job.valid_id(job.id) then
-      if job.busy and Job.valid_id(job.blocker) then
-        watch(job.blocker, "revision")
-        return nil
+      if job.started ~= true and job.busy and Job.valid_id(job.blocker) then
+        return nil, "Another operation held the lock", job.blocker
       end
       if job.started == false then
         return nil, job.error or "Could not start the next step"
@@ -452,7 +452,7 @@ local function run(o, env, view, refocus, stopped)
   -- The connection can change between the last status check and the
   -- worker reply. Keep the completed step visible even if this one fails.
   local function start(action, data, previous)
-    local ok, id, refusal = pcall(submit, action, data)
+    local ok, id, refusal, blocker = pcall(submit, action, data)
     if ok and not refusal then
       return id
     end
@@ -462,6 +462,12 @@ local function run(o, env, view, refocus, stopped)
       items[#items + 1] = ""
       items[#items + 1] = (refusal and "Not started" or "Start unconfirmed") .. " · " .. previous.next_task
       stopped.items = items
+    end
+    if blocker then
+      -- The read-only viewer replaces this pane. Carry the outcome into
+      -- its banner even if the blocking job is pruned before it opens.
+      watch(blocker, "revision", previous and stopped.items)
+      return nil
     end
     error(refusal or id, 0)
   end
