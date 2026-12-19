@@ -3552,8 +3552,8 @@ repeated the main checks on a second pair:
   opened with `rex.session.new_layer` all act on the session's server. Of the
   calls we tried, only block methods (`rex.block(id):call(...)`) reached the
   host.
-- `rex.server(HOST)` raises without a relaying client, and `rex.servers()` is
-  empty. The only way we found to reach the far side is running
+- From the CLI, which relays nothing, `rex.server(HOST)` raises and
+  `rex.servers()` is empty. The only way we found to reach the far side is running
   `rex -S ENDPOINT` through `rex.exec`. Its action then sees a ctx with no
   session and a new client ID on every connection. The probe and identity checks above cannot hold there:
   the host doesn't know the session and block IDs, and the client ID check
@@ -3571,8 +3571,33 @@ such a pane asks nothing, looks nothing up and acts only on this installation.
 This gives up managing the block's host from that pane: its plugins, and the
 shell hooks its shell loads. To manage them, open a session on that host, or
 answer the host question from a pane of a session that lives there. As in any
-local pane, pickers and viewers name no host. We have not measured what Rex
-for Mac or Rex for Windows sends for such a block.
+local pane, pickers and viewers name no host.
+
+Rex for Mac sends the same `ctx` (2026-12-18, app `1.0.2-snapshot.2468` with
+its bundled server at `1.1.0-snapshot.3518`). We ran a probe action from the
+palette and from a key, in a local block and in a block on a scratch host that
+the config declared. All four runs had the same four keys and no `ctx.server`.
+`rex.call`, `rex.exec` and `describe_block` acted on the bundled server, and
+only the block method reached the host. So the wrapper's rule holds there.
+
+One thing differs in the app. `rex.servers()` listed three hosts in every run,
+also for the local block, and `rex.server(NAME)` reached each of them. They
+were the hosts saved in the app. It did not list the host the config declared,
+and `rex.server` refused that host's label and its ID. A non-empty
+`rex.servers()` therefore says nothing about the focused block. Don't use it
+to tell a remote pane.
+
+The app keeps its own host list, apart from the one the server stores and
+`rex hosts` shows. On the machine we measured, one host was in both under
+different IDs. Both lists held the same three labels, so the runs don't show
+which list the app sends. Rex for Mac is reported not to show a host added
+with `rex hosts add`, so expect the app's own list. We have not tried a host
+that is in only one of them.
+
+We have not tried a block on one of the listed hosts. Clutch forwards the
+session's own session and block IDs. If such a host knows the block under
+other IDs, as the scratch host did, the remote protocol fails there too. We
+have not measured Rex for Windows.
 
 **Revisit if** Rex names a block's host in `ctx`, or gives an action a way to
 reach a block's host with an identity it can check.
