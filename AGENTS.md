@@ -53,8 +53,8 @@ Notes for anyone, human or agent, changing clutch.rex itself. To use clutch.rex,
 | `lua/clutch/pane.lua` | The viewers share terminal setup, cleaning, wrapping and coloring lines, keys, focus, and the screen that scrolls |
 | `lua/clutch/manage/progress.lua` | The steps an operation reports while it runs (`Progress.emit`), printed as `> ` lines the run viewer turns into its status line |
 | `lua/clutch/types.lua` | lua-language-server annotations for specs; never loaded at runtime |
-| `meta/` | lua-language-server stubs for Rex's Lua API, never loaded at runtime: `rex_api.lua` is written by hand from the Lua reference, `rex_methods.lua` is generated |
-| `tools/` | `update-rex-meta.sh` and `rex_meta.lua`, which generate `meta/rex_methods.lua` from `rex api list --json`; `rex_api_probe.lua` (run by Rex) and `rex_api_check.lua`, with which the same script compares `meta/rex_api.lua` with the Rex it runs |
+| `meta/` | lua-language-server stubs for Rex's Lua API, never loaded at runtime: `rex_api.lua` is written by hand from the Lua reference, `rex_methods.lua` and `rex_api_strings.txt` (the names each function of the Lua API uses) are generated |
+| `tools/` | `update-rex-meta.sh` and `rex_meta.lua`, which generate `meta/rex_methods.lua` from `rex api list --json`; `rex_api_probe.lua` (run by Rex) and `rex_api_check.lua`, with which the same script compares `meta/rex_api.lua` with the Rex it runs; `rex_api_strings.py`, which reads `meta/rex_api_strings.txt` out of the Rex binary |
 | `tests/` | Test suites (see below) |
 | `examples/` | Example plugins and spec files; tests load some of them |
 
@@ -142,6 +142,7 @@ REX_CLUTCH_NATIVE=/path/to/clutch-native tests/run.sh rex        # every test wi
 python3 tests/ci/test-windows-runner.py                          # Windows selection, timeouts and shutdown (any OS)
 python3 tests/ci/test-runner.py                                   # the runner: closed-pipe cleanup (with Rex, scratch server shutdown); each file runs once
 python3 tests/ci/test-meta-cleanup.py                             # type generator cleanup when its log pipe closes
+python3 tests/ci/test-rex-api-strings.py                          # names read out of a small made-up Rex binary
 python3 tests/ci/test-rex-types.py                                # expected LuaLS diagnostics for the Rex API examples
 ```
 

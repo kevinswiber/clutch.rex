@@ -66,9 +66,9 @@ T.test("a session method that takes session_id gets a helper; one that doesn't g
     "---Do session.view.\n---@param args? RexSessionViewArgs\n---@return table? result\n---@return string? error"
   )
   has(text, "function RexSession.view(args) end")
-  lacks(text, "RexSession.list", "session.list acts on no session")
-  lacks(text, "pairing", "only `session.<name>` methods")
-  lacks(text, "status", "other namespaces")
+  lacks(text, "function RexSession.list", "session.list acts on no session")
+  lacks(text, "function RexSession.pairing", "only `session.<name>` methods")
+  lacks(text, "function RexSession.status", "other namespaces")
 end)
 
 T.test("every client method gets a helper, with client_id optional", function()
@@ -217,6 +217,82 @@ T.test("arrays, nested objects, anyOf, and references become named classes", fun
   T.assert_true(parent and child and parent < child, "parent class first")
 end)
 
+T.test("rex.call has a type for every server method", function()
+  local text = Meta.generate({
+    methods = {
+      method(
+        "session.view",
+        object({ session_id = { type = "string" } }, { "session_id" }),
+        object({ name = { type = "string" } }, { "name" })
+      ),
+      method("session.list", object({ limit = { type = "integer" } })),
+      method("client.list"),
+      method("server.status", nil, object({ pid = { type = "integer" } }, { "pid" })),
+      method("target.resolve", object({ block_id = { type = "string" } }, { "block_id" })),
+    },
+  })
+  has(text, "---@class RexCaller\n---@field call fun(")
+  -- The helper fills in session_id; rex.call doesn't.
+  has(text, "---@class RexCallSessionViewArgs: RexSessionViewArgs\n---@field session_id string\n")
+  has(text, '---@field call fun(method: "session.view", args: RexCallSessionViewArgs): RexSessionViewResult?, string?')
+  has(text, "---@class RexSessionListArgs\n---@field limit? integer\n")
+  has(text, '---@field call fun(method: "session.list", args?: RexSessionListArgs): table?, string?')
+  has(text, '---@field call fun(method: "client.list", args?: table): table?, string?')
+  has(text, '---@field call fun(method: "server.status", args?: table): RexServerStatusResult?, string?')
+  has(text, "---@class RexTargetResolveArgs\n---@field block_id string|RexBlockHandle\n", "a handle is an ID here too")
+  local _, views = text:gsub("%-%-%-@class RexSessionViewResult\n", "")
+  T.assert_eq(views, 1, "a helper's classes are declared once")
+end)
+
+T.test("each kind of block gets a handle class and rex.block.call types", function()
+  local function block_method(name, args, result)
+    return { name = name, description = "Do " .. name .. ".", args_schema = args, output_schema = result }
+  end
+  local doc = {
+    methods = {},
+    block_types = {
+      {
+        creator = "com.superlogical.terminal",
+        methods = {
+          block_method("write", object({ data = { type = "string" } }, { "data" })),
+          block_method("size", object({}), object({ columns = { type = "integer" } }, { "columns" })),
+          block_method("close", object({})),
+        },
+      },
+      { creator = "org.example.chart", methods = { block_method("draw", object({ x = { type = "number" } })) } },
+    },
+  }
+  local text = Meta.generate(doc)
+  has(text, "---@class RexTerminalBlock: RexBlockHandle\nlocal RexTerminalBlock = {}")
+  has(
+    text,
+    "---Do write.\n---@param args RexTerminalWriteArgs\n---@return table? result\n"
+      .. "---@return string? error\nfunction RexTerminalBlock:write(args) end"
+  )
+  has(
+    text,
+    "---@return RexTerminalSizeResult? result\n---@return string? error\nfunction RexTerminalBlock:size(args) end"
+  )
+  -- `b:close()` closes the block, whatever the block's own methods are called.
+  lacks(text, "function RexTerminalBlock:close")
+  has(text, '---@field call fun(creator: "com.superlogical.terminal", method: "close", args?: RexBlockCallTarget)')
+  -- LuaLS only misses a required field that the class itself has.
+  has(text, "---@class RexTerminalWriteCallArgs: RexTerminalWriteArgs, RexBlockCallTarget\n---@field data string\n")
+  has(
+    text,
+    '---@field call fun(creator: "com.superlogical.terminal", method: "write", args: RexTerminalWriteCallArgs): '
+      .. "table?, string?"
+  )
+  has(
+    text,
+    '---@field block fun(target?: string|RexBlockHandle, creator: "com.superlogical.terminal"): '
+      .. "RexTerminalBlock?, string?"
+  )
+  has(text, "---@class RexOrgExampleChartBlock: RexBlockHandle", "another vendor's creator")
+  local types = doc.block_types
+  T.assert_eq(Meta.generate({ methods = {}, block_types = { types[2], types[1] } }), text, "sorted by creator")
+end)
+
 T.test("the output doesn't depend on the order the server lists methods in", function()
   local a = method("session.attach", object({ session_id = { type = "string" } }, { "session_id" }))
   local b = method("session.view", object({ session_id = { type = "string" } }, { "session_id" }))
@@ -236,6 +312,7 @@ T.test("the committed meta/rex_methods.lua is generated output that loads", func
   has(text, "-- Generated by tools/rex_meta.lua from `rex api list --json`")
   has(text, "function RexSession.view(args) end")
   has(text, "function RexClient.perform(args) end")
+  has(text, "function RexTerminalBlock:write(args) end")
   local chunk, err = loadfile(path)
   T.assert_true(chunk ~= nil, tostring(err))
 end)

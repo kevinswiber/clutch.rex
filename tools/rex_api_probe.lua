@@ -131,6 +131,19 @@ local PROBES = {
       rex.ui.pick({ title = "t", items = { with({ id = "a" }, field) } })
     end,
   },
+  -- Rex raises this one instead of reporting it, and looks at the options before it looks for the
+  -- block, so no probe asks a server.
+  {
+    class = "RexBlockOptions",
+    has = function()
+      local mt = getmetatable(rex.block)
+      return type(mt) == "table" and mt.__call
+    end,
+    try = function(field)
+      local ok, err = pcall(rex.block, "clutch-probe", with({}, field))
+      print(ok and "" or tostring(err))
+    end,
+  },
   -- A matcher is only looked at once it is in a setting, and a setting can't hold WRONG. Adding a
   -- rule takes longer the more there are.
   {

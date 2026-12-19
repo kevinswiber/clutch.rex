@@ -23,3 +23,29 @@ rex.plugin({ name = "notes", command = { "/usr/local/bin/notes" }, env = { NOTES
 rex.plugin({ name = "notes" }) -- expect: missing-fields
 local restarted, restart_error = rex.plugin.restart("notes")
 print(restarted, restart_error)
+local term = assert(rex.block("tests", "com.superlogical.terminal"))
+term:write({ data = "ls\r" })
+term:write({}) -- expect: missing-fields
+term:write({ data = 1 }) -- expect: assign-type-mismatch
+local size = assert(term:size())
+---@type string
+local columns = size.columns -- expect: assign-type-mismatch
+local scoped = assert(rex.block(b, { type = "com.superlogical.terminal" }))
+---@cast scoped RexTerminalBlock
+scoped:write({}) -- expect: missing-fields
+local labeled = assert(rex.block("tests", { session = "build" }))
+labeled:call("write", { data = "x" })
+rex.block("tests", 5) -- expect: param-type-mismatch
+rex.block.call("com.superlogical.terminal", "write", { block_id = b, data = "x" })
+---@type RexTerminalSizeResult?
+local called = rex.block.call("com.superlogical.terminal", "size", { block_id = b })
+---@type RexServerStatusResult?
+local status = rex.call("server.status")
+---@type RexServerStatusResult?
+local list = rex.server("devbox").call("session.list") -- expect: assign-type-mismatch
+rex.call("session.view", { session_id = b.session_id })
+rex.call("session.view", {}) -- expect: missing-fields
+rex.call("session.new_split", { session_id = b.session_id }) -- expect: missing-fields
+rex.call("example.not_in_this_version", { anything = true })
+print(columns, called, status, list, pcall(rex.call, "server.status"))
+print(pcall(rex.block, "tests"), pcall(rex.block.call, "com.superlogical.terminal", "size"))
