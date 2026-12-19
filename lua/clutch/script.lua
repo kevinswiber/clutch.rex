@@ -996,22 +996,28 @@ main = function(args, opts)
     if announced then
       -- An announced run's id is `args.job`; a recorded run always has an id.
       ---@cast id string
-      Job.write_run(id, {
-        cmd = cmd,
-        state = "finished",
-        ok = false,
-        started_at = started,
-        finished_at = os.time(),
-        log = log,
-        summary = "  failed     " .. tostring(err),
-      })
+      Job.write_run(
+        id,
+        Job.describe({
+          cmd = cmd,
+          state = "finished",
+          ok = false,
+          started_at = started,
+          finished_at = os.time(),
+          log = log,
+          summary = "  failed     " .. tostring(err),
+        }, args, true, false)
+      )
     end
     return 1
   end
 
   if record then
     ---@cast id string
-    Job.write_run(id, { cmd = cmd, state = "running", started_at = started, log = log })
+    Job.write_run(
+      id,
+      Job.describe({ cmd = cmd, state = "running", started_at = started, log = log }, args, announced, true)
+    )
     if not announced or Platform.windows then
       Job.record_own_pid(id)
       if not announced then
@@ -1059,9 +1065,10 @@ main = function(args, opts)
     pcall(Job.record_missing_attempt)
   end
 
-  local status = {
+  local status = Job.describe({
     id = id,
     cmd = cmd,
+    operation_ok = not failed,
     -- Until the reload's outcome is known, the run isn't finished: if this process dies during
     -- the reload, Last Background Run shows the reload as pending rather than a success.
     state = will_reload and "reloading" or "finished",
@@ -1073,15 +1080,13 @@ main = function(args, opts)
     log = log,
     summary = M.format(cmd, res),
     reload = will_reload,
-  }
+  }, args, announced, true)
   if cmd == "revision" then
     status.review = not failed and res.display or nil
-    status.action, status.plugin = res.action, res.name
+    status.action, status.plugin, status.target =
+      res.action or args.action, res.name or args.plugin, res.target or args.target
     res.display = nil
   elseif cmd == "build" then
-    status.plugin = args.plugin
-    status.selection = args.plugin and "named" or "all"
-    status.force = args.force == true
     local scope = args.plugin and ("Named build · " .. require("clutch.pane").reveal(args.plugin))
       or (status.force and "Rebuild all plugins" or "Pending builds across all plugins")
     status.summary = "  scope      " .. scope .. "\n" .. status.summary

@@ -238,10 +238,17 @@ function M.register()
   register({
     name = "clutch_job",
     title = "Plugins: Last Background Run",
-    description = "Show the result and log of the last background Plugins operation.",
+    description = "Show the last Plugins run and log, or pass id for a private, structured result without the log.",
     category = category,
     keywords = "plugins clutch job log result background",
-    run = function(ctx)
+    args = { id = "string?", job = "string?" },
+    run = function(ctx, args)
+      if args and (args.id ~= nil or args.job ~= nil) then
+        if args.id ~= nil and args.job ~= nil then
+          return { state = "invalid", error = "Specify one Clutch job ID" }
+        end
+        return Job.result(args.id or args.job)
+      end
       if UI.is_interactive(ctx) then
         UI.show_job(ctx)
         return

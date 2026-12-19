@@ -136,9 +136,15 @@ function M.log_path(id)
 end
 
 ---@param path string
+---@param limit? integer
 ---@return table?
-local function read_json(path)
-  local content = Fs.read_file(path)
+local function read_json(path, limit)
+  local content
+  if limit then
+    content = Fs.read_all(path, limit)
+  else
+    content = Fs.read_file(path)
+  end
   if not content or content == "" then
     return nil
   end
@@ -289,6 +295,106 @@ function M.run(id)
   end
   -- Runs of earlier versions kept their status in `runs/<id>.json`.
   return read_json(Util.join(M.runs_dir(), id .. ".json"))
+end
+
+-- Carry only the requested scope and an opaque installation identifier
+-- through launch, execution and reload. A worker can read a different
+-- config from its launcher even when it writes to the same jobs directory.
+function M.describe(st, args, background, configured)
+  args = args or {}
+  st.background = background
+  if configured then
+    st.site = require("clutch.manage.approval").site()
+  end
+  if st.cmd == "revision" then
+    st.action = args.action
+    st.target = args.target
+    st.plugin = args.plugin
+    st.selection = args.plugin and "named" or nil
+  elseif st.cmd ~= "clean" and st.cmd ~= "self-update" and st.cmd ~= "status" and st.cmd ~= "health" then
+    st.plugin = args.plugin
+    st.selection = args.plugin and "named" or "all"
+    if st.cmd == "check" then
+      st.preview = args.preview == true
+    end
+  end
+  if args.force ~= nil or st.cmd == "build" then
+    st.force = args.force == true
+  end
+  return st
+end
+
+local phases = { started = true, running = true, reloading = true, finished = true }
+local actions = { review = true, approve = true, skip = true, revoke = true, build = true }
+local targets = { install = true, current = true, update = true, restore = true }
+
+-- Exact polling never follows last.json or a path supplied by a record.
+-- This is an allowlist. A review's display, token, summary, diagnostics,
+-- paths and log all stay private, including any future additions to them.
+function M.result(id)
+  if not M.valid_id(id) then
+    return { state = "invalid", error = "Expected a valid Clutch job ID" }
+  end
+  -- A launcher writes the exit file after the worker's last status write.
+  -- Read it first so a racing poll cannot pair an older phase with a new exit.
+  local exit_path = M.exit_path(id)
+  local raw, _, missing = Fs.read_all(exit_path, 32)
+  if not raw and not missing then
+    -- The launcher can finish writing between the read and the size check.
+    -- Retry once, still before reading the worker's final status.
+    raw, _, missing = Fs.read_all(exit_path, 32)
+  end
+  local st = read_json(M.run_path(id), 2 * 1024 * 1024)
+  if not st or st.id ~= id or not phases[st.state] or not M.COMMANDS[st.cmd] then
+    return { id = id, state = "unavailable", error = "Job missing, pruned or unreadable" }
+  end
+  local result = { id = id, cmd = st.cmd, state = st.state, terminal = false }
+  for _, k in ipairs({ "background", "force", "preview", "changed", "operation_ok", "reload", "reloaded" }) do
+    if type(st[k]) == "boolean" then
+      result[k] = st[k]
+    end
+  end
+  if type(st.site) == "string" and #st.site == 64 and st.site:match("^%x+$") then
+    result.site = st.site
+  end
+  if st.selection == "named" or st.selection == "all" then
+    result.selection = st.selection
+  end
+  if type(st.plugin) == "string" and st.plugin:match("^[%w_.%-, ]+$") then
+    result.plugin = st.plugin
+  end
+  if st.cmd == "revision" then
+    result.action = actions[st.action] and st.action or nil
+    result.target = targets[st.target] and st.target or nil
+  end
+  local code = raw and tonumber(raw:match("^%s*(%-?%d+)%s*$") or "")
+  if (raw and raw:find("%S") and not code) or (not raw and not missing) then
+    return { id = id, state = "unavailable", error = "Cannot verify the job exit" }
+  end
+  result.exit_code = code
+  if st.state == "finished" then
+    if type(st.finished_at) ~= "number" or type(st.ok) ~= "boolean" then
+      return { id = id, state = "unavailable", error = "Incomplete final job record" }
+    end
+    if st.background == nil and not code and not st.log then
+      return { id = id, state = "unavailable", error = "Cannot verify the exit of this older job" }
+    end
+    if code or st.background == false then
+      result.terminal = true
+      result.ok = st.ok
+        and st.operation_ok ~= false
+        and (not st.reload or st.reloaded == true)
+        and (not code or code == 0)
+    else
+      result.state = "exiting"
+    end
+  elseif code then
+    result.state, result.phase = "exited", st.state
+    result.terminal, result.ok = true, false
+  elseif st.state == "started" and type(st.started_at) == "number" then
+    result.unconfirmed = os.time() - st.started_at > M.CONFIRM_SECONDS
+  end
+  return result
 end
 
 --- Write run `id`'s status. Only run `id` itself (or `start`, before it exists) calls this.
@@ -746,7 +852,7 @@ end
 ---@param cmd string
 ---@param args? table<string, any> script arguments (plugin, force, dry_run, reload, ...)
 ---@param opts? {at_load?: boolean, ctx?: ClutchContext}
----@return {started: boolean, cmd: string, id?: string, log?: string, error?: string, busy?: string, blocker?: string, review_site?: string} `blocker`: with `busy`, the id of the background run that holds the lock, when the lock names one (`M.lock_holder`)
+---@return {started: boolean, cmd: string, id?: string, log?: string, error?: string, busy?: string, blocker?: string, site?: string, review_site?: string} `blocker`: with `busy`, the id of the background run that holds the lock, when the lock names one (`M.lock_holder`)
 function M.start(cmd, args, opts)
   opts = opts or {}
   if not M.COMMANDS[cmd] then
@@ -785,7 +891,8 @@ function M.start(cmd, args, opts)
   local log = M.log_path(id)
   -- Record and publish the run before it exists, so its own status writes always come later.
   local started_at = os.time()
-  M.write_run(id, { cmd = cmd, state = "started", started_at = started_at, log = log })
+  local start = M.describe({ cmd = cmd, state = "started", started_at = started_at, log = log }, args, true, true)
+  M.write_run(id, start)
   M.publish(id)
   -- Windows checks for abandoned runs in the script, off the config and action clocks. A config
   -- load leaves old runs to the next start from anywhere else: removing them can take too long.
@@ -855,18 +962,21 @@ function M.start(cmd, args, opts)
   end
   if not handle then
     local msg = err or ("Failed to start " .. M.script_path())
-    M.write_run(id, {
-      cmd = cmd,
-      state = "finished",
-      ok = false,
-      started_at = started_at,
-      finished_at = os.time(),
-      log = log,
-      summary = "  failed     could not start the background run: " .. tostring(msg),
-    })
+    M.write_run(
+      id,
+      M.describe({
+        cmd = cmd,
+        state = "finished",
+        ok = false,
+        started_at = started_at,
+        finished_at = os.time(),
+        log = log,
+        summary = "  failed     could not start the background run: " .. tostring(msg),
+      }, args, false, true)
+    )
     return { started = false, cmd = cmd, log = log, error = msg }
   end
-  return { started = true, cmd = cmd, log = log, id = id }
+  return { started = true, cmd = cmd, log = log, id = id, site = start.site }
 end
 
 ---@return string[]

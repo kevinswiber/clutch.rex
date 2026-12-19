@@ -1789,6 +1789,11 @@ during the reload call left a record saying it finished successfully.
 - A run that fails to start, or whose config can't be loaded, records that as a failed run.
 - Job.start and hand-started runs prune `jobs/runs/` to the newest 20 files (by the time at the
   start of the id), never removing the latest run's.
+- An explicit ID on `clutch_job` only reads that run's status and exit record.
+  Read the exit first so a poll cannot pair an old status with a newer exit.
+  Keep operation and reload results distinct, and require the launcher's exit
+  to confirm background success. Return only selected fields. Review contents,
+  tokens, log paths and arbitrary diagnostics stay out of the polling API.
 - An old-format `last.json` (a full status, from an earlier version) is still shown as is.
 
 **Trade-offs:**
