@@ -79,29 +79,6 @@ function M.get()
   return Config.me_plugin
 end
 
---- clutch.rex's entry when `opts.plugins` selects it (no filter selects everything).
----@param opts? ClutchPluginSelection
----@return table?
-function M.selected(opts)
-  local me = Config.me_plugin
-  if not me then
-    return nil
-  end
-  local wanted = opts and opts.plugins
-  if wanted == nil then
-    return me
-  end
-  if type(wanted) == "string" then
-    return wanted == M.NAME and me or nil
-  end
-  for _, name in ipairs(wanted) do
-    if name == M.NAME then
-      return me
-    end
-  end
-  return nil
-end
-
 --- Whether clutch.rex lives where the bootstrap puts it: a git checkout directly under the
 --- plugin root. Cheap; no git commands.
 ---@param me table

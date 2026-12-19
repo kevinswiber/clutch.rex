@@ -124,33 +124,57 @@ local function save_pending(plugin, commit)
   return ok, err
 end
 
+-- Resolve the complete filter before any part of an operation runs. In
+-- particular a failed selection must never reach Sync's root-wide Clean.
+-- Only explicitly named entries can repair rejected lockfile pins.
 ---@param opts? ClutchPluginSelection
----@return table[]
+---@return {plugins: table[], me?: table, named: table<string,boolean>, failed: table[]}
 local function select_plugins(opts)
-  local wanted = nil
-  if opts and opts.plugins then
-    wanted = {}
-    if type(opts.plugins) == "string" then
-      wanted[opts.plugins] = true
-    elseif type(opts.plugins) == "table" then
-      -- A list here; LuaLS doesn't narrow a field by its type() check.
-      ---@diagnostic disable-next-line: param-type-mismatch
-      for _, name in ipairs(opts.plugins) do
-        wanted[name] = true
+  local names = opts and opts.plugins
+  local me = Me.get()
+  local named, failed, list = {}, {}, {}
+  if names ~= nil then
+    if type(names) == "string" then
+      names = { names }
+    end
+    if not Util.is_list(names) or #names == 0 then
+      failed[1] = { name = "selection", error = "Expected one or more plugin names" }
+    else
+      local index = {}
+      for name in pairs(Config.plugins) do
+        index[Spec.fold_name(name)] = name
+      end
+      if me then
+        index[Spec.fold_name(me.name)] = me.name
+      end
+      for i = 1, #names do
+        local name = names[i]
+        local canonical = type(name) == "string" and index[Spec.fold_name(name)]
+        if canonical then
+          named[canonical] = true
+        elseif type(name) == "string" and name:match("^[%w%._%-]+$") then
+          failed[#failed + 1] = { name = name, error = "Unknown plugin" }
+        else
+          failed[#failed + 1] = { name = "selection", error = "Invalid plugin name at position " .. i }
+        end
       end
     end
+    if #failed > 0 then
+      return { plugins = {}, named = {}, failed = failed }
+    end
+    if me and not named[me.name] then
+      me = nil
+    end
   end
-
-  local list = {}
   for _, plugin in pairs(Config.plugins) do
-    if not wanted or wanted[plugin.name] then
+    if names == nil or named[plugin.name] then
       list[#list + 1] = plugin
     end
   end
   table.sort(list, function(a, b)
     return a.name < b.name
   end)
-  return list
+  return { plugins = list, me = me, named = named, failed = failed }
 end
 
 --- Why a build command failed: its stderr, else its stdout, else its exit status.
@@ -448,7 +472,7 @@ end
 --- another revision.
 ---@param opts? {plugins?: string[]|string, lockfile?: boolean, locked?: boolean, restore?: boolean}
 ---@return {installed: table[], skipped: string[], failed: table[], built: string[]}
-local function install_unlocked(opts)
+local function install_unlocked(opts, selection)
   opts = opts or {}
   Spec.update_state()
   Fs.mkdir_p(Config.options.root)
@@ -462,7 +486,7 @@ local function install_unlocked(opts)
   local jobs = {}
   local to_install = {}
 
-  for _, plugin in ipairs(select_plugins(opts)) do
+  for _, plugin in ipairs(selection.plugins) do
     if plugin._.is_local or plugin.virtual then
       summary.skipped[#summary.skipped + 1] = plugin.name
     elseif plugin._.installed then
@@ -1051,27 +1075,6 @@ local function swap_me(me, staged, list)
   return ok, err
 end
 
---- The plugins an update names explicitly (`opts.plugins`: the API's `plugins`, `plugin=` of
---- `bin/clutch.lua`, a plugin's picker, `cmd=self-update` for clutch.rex). Only these may have a
---- rejected lockfile entry replaced. An update of everything, and the update step of a Sync
---- that names no plugin, name none; a Sync that names plugins names them for its update step.
----@param opts table
----@return table<string, boolean>
-local function named_plugins(opts)
-  local named = {}
-  if opts.plugins == nil then
-    return named
-  end
-  if type(opts.plugins) == "string" then
-    named[opts.plugins] = true
-  elseif type(opts.plugins) == "table" then
-    for _, name in ipairs(opts.plugins) do
-      named[name] = true
-    end
-  end
-  return named
-end
-
 --- When `name`'s lockfile entry is rejected and this update may not replace it, fail it in
 --- `summary` (nothing fetched or checked out, the entry left as is) and return true. Moving the
 --- checkout while keeping the bad pin would leave the two disagreeing, and silently rewriting
@@ -1119,7 +1122,7 @@ end
 --- prepared in a staging directory and swapped in only once it is checked out and verified.
 ---@param me table
 ---@param summary table
----@param named table<string, boolean> the plugins this update names (see `named_plugins`)
+---@param named table<string, boolean> the plugins this update names (see `select_plugins`)
 local function update_me(me, summary, named)
   local ok, reason, kind = Me.manageable(me)
   -- A checkout outside the plugin root (or not one clutch.rex can read) isn't managed here, and
@@ -1197,7 +1200,7 @@ end
 --- Update installed remote plugins (skipping pinned and local plugins).
 ---@param opts? {plugins?: string[]|string, lockfile?: boolean, force?: boolean}
 ---@return {updated: table[], up_to_date: string[], pinned: string[], skipped: string[], failed: table[], built: string[]}
-local function update_unlocked(opts)
+local function update_unlocked(opts, selection)
   opts = opts or {}
   sweep_staging()
   Spec.update_state()
@@ -1213,10 +1216,10 @@ local function update_unlocked(opts)
 
   local jobs = {}
   local candidates = {}
-  local me = Me.selected(opts)
-  local named = named_plugins(opts)
+  local me = selection.me
+  local named = selection.named
 
-  for _, plugin in ipairs(select_plugins(opts)) do
+  for _, plugin in ipairs(selection.plugins) do
     -- Local, dev and virtual plugins have no lockfile entry to keep (Lock.update drops theirs),
     -- and a plugin that isn't installed is Install's business (it refuses a rejected entry).
     if plugin._.is_local or plugin.virtual or not plugin._.installed or not Git.is_repo(plugin.dir) then
@@ -1518,7 +1521,7 @@ end
 --- Restore plugins to exact commits recorded in `clutch-lock.json`.
 ---@param opts? {plugins?: string[]|string, force?: boolean}
 ---@return {restored: table[], installed: table[], unchanged: string[], skipped: string[], failed: table[], built: string[]}
-local function restore_unlocked(opts)
+local function restore_unlocked(opts, selection)
   opts = opts or {}
   Lock.reset()
   local lock = Lock.load()
@@ -1541,7 +1544,7 @@ local function restore_unlocked(opts)
   end
   Spec.update_state()
 
-  for _, plugin in ipairs(select_plugins(opts)) do
+  for _, plugin in ipairs(selection.plugins) do
     local entry = lock[plugin.name]
     if fresh[plugin.name] then
       -- Reported above.
@@ -1558,7 +1561,7 @@ local function restore_unlocked(opts)
   end
 
   -- clutch.rex last, staged and swapped like an update, and only when it may change itself.
-  local me = Me.selected(opts)
+  local me = selection.me
   if me then
     local entry = lock[me.name]
     local ok, reason = Me.manageable(me)
@@ -1665,7 +1668,13 @@ function M.check(opts)
   end
   local jobs = {}
   local candidates = {}
-  local plugins = select_plugins(opts)
+  local selection = select_plugins(opts)
+  if #selection.failed > 0 then
+    summary.failed = selection.failed
+    summary.invalid_selection = true
+    return summary
+  end
+  local plugins = selection.plugins
   local ns = Git.check_ns()
 
   for _, plugin in ipairs(plugins) do
@@ -1681,7 +1690,7 @@ function M.check(opts)
   end
 
   -- clutch.rex is checked like any plugin, but only when it may update itself.
-  local me = Me.selected(opts)
+  local me = selection.me
   if me then
     local ok, reason = Me.manageable(me)
     if not ok then
@@ -1764,6 +1773,15 @@ local function empty(fields)
   return summary
 end
 
+local function stopped_sync(inst)
+  return {
+    install = inst,
+    clean = empty(CLEAN_FIELDS),
+    update = empty(UPDATE_FIELDS),
+    build = empty(BUILD_FIELDS),
+  }
+end
+
 --- Run `install`, `clean`, and `update` in sequence (mirrors `:Lazy sync`), then build the
 --- plugins that still need a build (a failed or changed build the other steps didn't retry).
 ---@param opts? {plugins?: string[]|string, force?: boolean}
@@ -1773,12 +1791,7 @@ local function sync_unlocked(opts)
   Builds.begin()
   local inst = M.install({ plugins = opts.plugins, lockfile = false })
   if unsettled(inst) then
-    return {
-      install = inst,
-      clean = empty(CLEAN_FIELDS),
-      update = empty(UPDATE_FIELDS),
-      build = empty(BUILD_FIELDS),
-    }
+    return stopped_sync(inst)
   end
   -- An update can introduce new requests after Sync's cleanup step. Always
   -- leave removal to a separate Clean in this mode, even with discovery off.
@@ -1828,12 +1841,12 @@ end
 --- `refused` (Sync's update left them alone for a rejected lockfile entry) are skipped too.
 ---@param opts? {plugins?: string[]|string, force?: boolean, needed?: boolean, skip_attempted?: boolean, reported?: table<string, boolean>, refused?: table<string, boolean>}
 ---@return {built: string[], up_to_date: string[], skipped: string[], failed: table[]}
-local function build_unlocked(opts)
+local function build_unlocked(opts, selection)
   opts = opts or {}
   Builds.reset()
   local all = opts.force == true or (opts.plugins ~= nil and not opts.needed)
   local summary = { built = {}, up_to_date = {}, skipped = {}, failed = {}, skip_reasons = {} }
-  for _, plugin in ipairs(select_plugins(opts)) do
+  for _, plugin in ipairs(selection.plugins) do
     if not plugin._.installed or not plugin.build then
       summary.skipped[#summary.skipped + 1] = plugin.name
       summary.skip_reasons[plugin.name] = plugin._.installed and "no build step" or "not installed"
@@ -1883,9 +1896,10 @@ local function busy(fields)
 end
 
 ---@param fn function
----@param fields string[]|fun(err: string): table
-local function locked(fn, fields)
-  local on_busy = type(fields) == "function" and fields or busy(fields)
+---@param fields string[]
+---@param on_busy? fun(err: string): table
+local function locked(fn, fields, on_busy)
+  on_busy = on_busy or busy(fields)
   return function(opts)
     if
       fn ~= revision_unlocked
@@ -1901,18 +1915,40 @@ local function locked(fn, fields)
       -- This call took the lock (it isn't one of Sync's steps re-entering it): it owns the
       -- acquisition's change list and hands it on. Tied to the hold, not to a counter.
       local outermost = hold.depth == 1
-      -- Only a build from the review can change checkout files. It gets
-      -- the usual before/after comparison, including on failure.
-      local compare_state = fn ~= revision_unlocked or (opts and opts.action == "build")
-      local before_ok, before
       if outermost then
         last_changes = hold.changes
         Builds.reset()
         Lock.reset()
-        -- The state a config load reads, before anything changes (see the top of this file).
-        if compare_state then
-          before_ok, before = pcall(State.snapshot)
+      end
+      -- Rejected names start no operation. Even an unreadable snapshot must
+      -- not cause a reload (and possibly an automatic install) in that case.
+      local selection
+      if fn ~= clean_unlocked and fn ~= revision_unlocked then
+        selection = select_plugins(opts)
+        -- Restore and Sync include clutch.rex only in the steps that
+        -- manage it. It cannot be installed or built on its own.
+        if outermost and selection.named[Me.NAME] and (fn == install_unlocked or fn == build_unlocked) then
+          selection.failed[1] = { name = Me.NAME, error = "Use Update clutch.rex to manage this checkout" }
         end
+        if #selection.failed > 0 then
+          local result = empty(fields)
+          result.failed = selection.failed
+          if fn == sync_unlocked then
+            result = stopped_sync(result)
+          end
+          result.invalid_selection = true
+          if outermost then
+            result.changes = {}
+          end
+          return result
+        end
+      end
+      -- Only a build from the review can change checkout files. It gets
+      -- the usual before/after comparison, including on failure.
+      local compare_state = fn ~= revision_unlocked or (opts and opts.action == "build")
+      local before_ok, before
+      if outermost and compare_state then
+        before_ok, before = pcall(State.snapshot)
       end
       --- Add what differs on disk now from the first snapshot to the acquisition's list. Runs on
       --- both exits, after a lost lock too (a difference the new owner made costs one reload).
@@ -1942,7 +1978,7 @@ local function locked(fn, fields)
         -- and plugins this operation installed without a `build` get one afterwards. (Each
         -- operation refreshes `plugin._.installed` itself.)
         Builds.adopt()
-        local r = fn(opts)
+        local r = fn(opts, selection)
         Builds.adopt()
         return r
       end)
@@ -1976,7 +2012,7 @@ M.clean = locked(clean_unlocked, CLEAN_FIELDS)
 --- Restore plugins to locked commits. See `restore_unlocked`.
 M.restore = locked(restore_unlocked, { "restored", "installed", "unchanged", "skipped", "failed", "built" })
 --- Install, clean, update, and build. See `sync_unlocked`.
-M.sync = locked(sync_unlocked, function(err)
+M.sync = locked(sync_unlocked, INSTALL_FIELDS, function(err)
   return {
     busy = err,
     install = busy(INSTALL_FIELDS)(err),
@@ -1995,13 +2031,14 @@ M.revision = locked(revision_unlocked, {})
 ---@param opts? ClutchPluginSelection
 ---@return {name: string, dir: string}[]
 function M.log_repos(opts)
+  local selection = select_plugins(opts)
   local out = {}
-  for _, plugin in ipairs(select_plugins(opts)) do
+  for _, plugin in ipairs(selection.plugins) do
     if plugin.dir and not plugin.virtual and plugin._.installed and Git.is_repo(plugin.dir) then
       out[#out + 1] = { name = plugin.name, dir = plugin.dir }
     end
   end
-  local me = Me.selected(opts)
+  local me = selection.me
   if me and me.dir and Git.is_repo(me.dir) then
     out[#out + 1] = { name = me.name, dir = me.dir }
   end
@@ -2042,7 +2079,7 @@ function M.status()
   Lock.load()
   Builds.reset()
   local plugins = {}
-  for _, plugin in ipairs(select_plugins()) do
+  for _, plugin in ipairs(select_plugins().plugins) do
     local git_info = (plugin.dir and not plugin.virtual and plugin._.installed and Git.is_repo(plugin.dir))
         and Git.info(plugin.dir)
       or nil
@@ -2171,8 +2208,12 @@ function M.verify(opts)
 
   -- clutch.rex is verified like a plugin when it lives in the plugin root. A development
   -- checkout elsewhere is yours to manage, so it is listed as skipped instead.
-  local plugins = select_plugins(opts)
-  local me = Me.selected(opts)
+  local selection = select_plugins(opts)
+  for _, failure in ipairs(selection.failed) do
+    issues[#issues + 1] = { name = failure.name, problems = { failure.error } }
+  end
+  local plugins = selection.plugins
+  local me = selection.me
   if me then
     local ok, reason = Me.in_place(me)
     if ok then
@@ -2256,6 +2297,7 @@ function M.verify(opts)
 
   return {
     ok = #issues == 0,
+    invalid_selection = #selection.failed > 0 or nil,
     verified = verified,
     issues = issues,
     skipped = skipped,
@@ -2314,7 +2356,7 @@ function M.health()
   Lock.reset()
   Builds.reset()
   local lock = Lock.load()
-  for _, plugin in ipairs(select_plugins()) do
+  for _, plugin in ipairs(select_plugins().plugins) do
     if plugin._.broken then
       record("error", plugin.name, plugin._.broken)
     elseif not plugin._.installed then

@@ -2948,6 +2948,11 @@ every machine.
   filesystem that tells the two apart can hold. So where names are told apart, the old
   directory of a respelled plugin goes at the first Clean after the plugin is installed under
   its new spelling (Sync installs, then cleans), as for any rename.
+- Resolve the entire list of names before starting a named management operation.
+  Match through `Spec.fold_name` and use each configured spelling once, including
+  for approval, build and pin records. A typo must stop even a mixed list, since a
+  partial Sync could still remove directories. Install and Build reject a request
+  that names clutch.rex itself. Its checkout has its own update path.
 - Two plugins whose names differ only in letter case are refused on every system: the second
   is ignored with an error (`Spec:add_fragment`). One plugin may be respelled.
 - The ignored one keeps what it has (the same review): its directory is never listed for

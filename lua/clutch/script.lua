@@ -1044,7 +1044,7 @@ main = function(args, opts)
   local changed = M.changed(cmd, res) or noted > 0
   local failed = (not rok) or M.failed(cmd, res)
   local will_reload = changed and args.reload ~= false
-  if INSTALLS[cmd] then
+  if INSTALLS[cmd] and not res.invalid_selection then
     -- So the reload below doesn't start another `install.missing` run for plugins that failed.
     pcall(Job.record_missing_attempt)
   end

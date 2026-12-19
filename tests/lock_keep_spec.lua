@@ -100,10 +100,10 @@ T.test("only an update or a sync that names a plugin repairs its rejected entry 
   -- What repairs it: naming the plugin, in an update or in a Sync.
   local repairs = {
     function()
-      return clutch.update({ plugins = { "ri" } })
+      return clutch.update({ plugins = { "RI" } })
     end,
     function()
-      return clutch.sync({ plugins = { "ri" } }).update
+      return clutch.sync({ plugins = { "Ri" } }).update
     end,
   }
   local n = 0
@@ -182,7 +182,7 @@ T.test("clutch.rex's own rejected entry is repaired only by an update that names
     -- What `cmd=self-update` (and Update clutch.rex in the picker) runs: an update naming it.
     clutch.setup({ { up.url } }, opts)
     require("clutch.manage.lock").reset()
-    local res = clutch.update({ plugins = { "clutch.rex" } })
+    local res = clutch.update({ plugins = { "Clutch.rex" } })
     T.assert_eq(#res.failed, 0, Util.inspect(res))
     T.assert_eq(fx.head(me_dir), second, "the named update moved it")
     local fixed = Util.json_decode(entry_text(opts, "clutch.rex"))
