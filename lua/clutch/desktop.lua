@@ -43,6 +43,9 @@ function M.open(ctx, request, bounds)
 end
 
 -- Everything below runs under rex do. In particular, server.status is local.
+---@param method string
+---@param args? table
+---@return table
 local function call(method, args)
   local result, err = rex.call(method, args or {})
   assert(type(result) == "table", err or method)

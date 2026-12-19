@@ -6,7 +6,9 @@
 #
 # Starts a scratch Rex server (temp socket, state, HOME, and XDG dirs), asks it to describe its
 # API (`rex api list --json`), runs tools/rex_meta.lua on the answer, runs tools/rex_api_probe.lua
-# in that Rex and tools/rex_api_check.lua on what it found, and stops the server. It never talks to
+# in that Rex and tools/rex_api_check.lua on what it found, and stops the server. It also updates
+# meta/rex_api_strings.txt, the names that each function of the Lua API uses, and lists what
+# changed there (tools/rex_api_strings.py, which needs python3 and Rex for macOS on Apple silicon). It never talks to
 # your own Rex server, so the result depends only on the Rex version. Set CLUTCH_TEST_REX to pick
 # the rex binary and LUA to pick the interpreter (default luajit).
 #
@@ -76,6 +78,22 @@ version=$("$rex_bin" --autostart=false version 2>/dev/null | head -n 1)
 "$lua" "$root/tools/rex_meta.lua" "$base/list.json" "$version" > "$base/rex_methods.lua" || exit 1
 cp "$base/rex_methods.lua" "$root/meta/rex_methods.lua" || exit 1
 echo "wrote meta/rex_methods.lua from $version" >&2
+
+# Where to look for what the check below can't see, such as a new positional argument.
+strings="$root/meta/rex_api_strings.txt"
+if python3 -I "$root/tools/rex_api_strings.py" "$(command -v "$rex_bin")" "$version" > "$base/strings"; then
+  [ -f "$strings" ] || : > "$strings"
+  python3 -I "$root/tools/rex_api_strings.py" --diff "$strings" "$base/strings" > "$base/changes" || exit 1
+  cp "$base/strings" "$strings" || exit 1
+  if [ -s "$base/changes" ]; then
+    echo "names that functions of the Lua API gained (+) or lost (-); try each gain in Rex:" >&2
+    cat "$base/changes" >&2
+  else
+    echo "the functions of the Lua API use the same names as before" >&2
+  fi
+else
+  echo "left meta/rex_api_strings.txt as it was" >&2
+fi
 
 # The probe asks one thing per config load, which starts nothing and needs no server.
 CLUTCH_WORDS="$base/words"

@@ -114,6 +114,10 @@ jobs:
         if: matrix.runtime == 'luajit'
         run: python3 tests/ci/test-meta-cleanup.py
 
+      - name: Check the reader of names in the Rex binary
+        if: matrix.runtime == 'luajit'
+        run: python3 tests/ci/test-rex-api-strings.py
+
       - name: Bootstrap E2E test
         if: matrix.runtime != 'rex'
         env:

@@ -103,8 +103,8 @@ python3 tests/ci/test-rex-types.py  # check which example calls LuaLS accepts an
 The type checker reads Rex's Lua API from stubs in `meta/`. Rex never loads
 these files at runtime. Update `meta/rex_api.lua` by hand from the
 [Lua reference](https://www.superlogical.com/rex/docs/reference/lua).
-After a Rex update, regenerate the session and client method signatures in
-`meta/rex_methods.lua` using the `rex` on your `PATH`.
+After a Rex update, regenerate `meta/rex_methods.lua` using the `rex` on your `PATH`.
+It has the types of the session and client methods, `rex.call`, and the methods of blocks.
 
 ```sh
 tools/update-rex-meta.sh
@@ -120,6 +120,12 @@ The check can't see positional arguments, results, callback arguments or
 descriptions, so take those from the reference or try the function. It can also miss
 a new option or a new method of a handle: it finds both by trying the names in the Rex
 binary, and a few aren't stored there as separate words.
+
+For those, the script also updates `meta/rex_api_strings.txt`, which lists the names that each
+function of the Lua API uses, and prints what each function gained or lost since the last
+update. A gain says where to look, not what changed: try the function in Rex before you change
+the stubs. This part reads only Rex for macOS on Apple silicon; with any other Rex the file
+stays as it was.
 
 ## Pull requests
 

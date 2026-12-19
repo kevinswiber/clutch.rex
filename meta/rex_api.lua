@@ -149,7 +149,9 @@ function RexTimer:cancel() end
 ---@return boolean
 function RexTimer:active() end
 
----A block handle. `b:method(args)` calls the block's method of that name.
+---A block handle. `b:method(args)` calls the block's method of that name. A handle from
+---`rex.block(target, creator)` has the creator's own class, such as `RexTerminalBlock`, in which
+---those methods are typed. One from `rex.block(target, { type = creator })` needs a `---@cast`.
 ---@class RexBlockHandle
 ---@field id string
 ---@field session_id string
@@ -171,18 +173,27 @@ function RexBlockHandle:event(ev) end
 ---@return string? error
 function RexBlockHandle:call(name, args) end
 
----@class RexBlock
----@overload fun(target?: string, creator?: string): RexBlockHandle?, string?
-local RexBlock = {}
+-- Not in the Lua reference (rex 1.1.0-snapshot.3518), which only has the creator's name.
+---@class RexBlockOptions
+---@field type? string The creator's full name, such as `com.superlogical.terminal`.
+---@field session? string|RexBlockHandle Where to look the target up. Not with a handle as the target.
 
----@param creator string
----@param method string
----@param args? table
----@return table? result
----@return string? error
-function RexBlock.call(creator, method, args) end
+---@class RexBlockCallTarget
+---@field block_id? string|RexBlockHandle Defaults to the current block.
+---@field session_id? string
 
--- `rex.session.<method>` and `rex.client.<method>` are declared in `rex_methods.lua`, which
+-- What `rex` and `rex.server(label)` both have. `rex_methods.lua` adds a type of `call` for each
+-- server method, one of `block` for each creator, and one of `RexBlock.call` for each block method.
+-- `rex.block` is a table that can be called, so it has both of the types below.
+---@class RexCaller
+---@field call fun(method: string, args?: table): table?, string?
+---@field block fun(target?: string|RexBlockHandle, options?: string|RexBlockOptions): RexBlockHandle?, string?
+---@field block RexBlock
+
+---@class RexBlock: function
+---@field call fun(creator: string, method: string, args?: table): table?, string?
+
+-- `rex.session.<method>` and `rex.client.<method>` are declared in `rex_methods.lua` too, which
 -- tools/rex_meta.lua generates from the server's API description.
 
 ---@class RexSession
@@ -291,14 +302,11 @@ local RexPlugin = {}
 ---@return string? error
 function RexPlugin.restart(name) end
 
----@class RexServer
+---@class RexServer: RexCaller
 ---@field session RexSession
----@field block RexBlock
----@field call fun(method: string, args?: table): table?, string?
 
----@class Rex
+---@class Rex: RexCaller
 ---@field exec RexExec
----@field block RexBlock
 ---@field session RexSession
 ---@field client RexClient
 ---@field layout RexLayout
@@ -345,14 +353,6 @@ function rex.action(action) end
 ---@return any result
 ---@return string? error
 function rex.invoke(name, args) end
-
--- Calling Rex
-
----@param method string
----@param args? table
----@return table? result
----@return string? error
-function rex.call(method, args) end
 
 -- Events (scripts only)
 
