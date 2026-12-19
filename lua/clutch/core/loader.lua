@@ -66,8 +66,13 @@ function M.find_mod_file(dir, modname)
   return nil
 end
 
----@type function? the main chunk of the config file that ran `M.startup`
+---@type function? the main chunk of the config file that called `setup`
 M._config_chunk = nil
+
+--- Rex can hash files read in a coroutine started by the config. This frame is only
+--- for giving Rex those files and the registration record (decision 32).
+---@type function?
+local hash_chunk
 
 --- Whether `M.startup` has run to its end in this load of the config.
 M._started = false
@@ -79,13 +84,15 @@ local function in_rex_script()
   return type(rex) == "table" and rex.args ~= nil
 end
 
---- Remember the config file's main chunk, when this is a config load: the outermost Lua function
---- on the call stack is a file's main chunk, and this isn't a `rex do` script. Rex runs the config
---- file as a chunk and stops its load after five seconds; actions, keys, and events run later,
---- from Rex's own loop, with that chunk no longer on the stack. A `rex do` script, a callback,
---- or a coroutine that calls setup records nothing, so all its reads count as after the config
---- load. Outside Rex (the tests under LuaJIT and Lua 5.4), the outermost file counts as the config.
+--- Rex runs the config file as a chunk on the main thread. Actions, keys and events run
+--- later from Rex's own loop. A script, a callback or a coroutine that calls setup gets
+--- the per-file checks. Outside Rex the outermost file on the main thread counts as the config.
 function M.record_config_chunk()
+  M._config_chunk = nil
+  hash_chunk = nil
+  if in_rex_script() then
+    return
+  end
   local outer
   local level = 2
   while true do
@@ -98,21 +105,23 @@ function M.record_config_chunk()
     end
     level = level + 1
   end
-  local src = outer and type(outer.source) == "string" and outer.source:gsub("^@", "") or ""
-  if in_rex_script() or not outer or outer.what ~= "main" or not src:find("%.lua$") then
-    M._config_chunk = nil
-    return
+  if outer and outer.what == "main" and type(outer.source) == "string" and outer.source:find("%.lua$") then
+    -- GopherLua also calls a coroutine's entry function "main". Keep feeding the hash
+    -- there, but never let that skip a file check or reuse an approval's origin check.
+    if type(rex) == "table" then
+      hash_chunk = outer.func
+    end
+    -- On the main thread Rex and LuaJIT return nil, Lua 5.4 the thread and true.
+    local co, main = coroutine.running()
+    if not co or main then
+      M._config_chunk = outer.func
+    end
   end
-  M._config_chunk = outer.func
 end
 
---- Whether the config load is still running: the config file's main chunk is on the call stack,
---- so this call happens synchronously inside it (setup, eager loading, or the rest of the
---- config after setup). False inside a coroutine, which has its own stack, even one the config
---- load resumes: its reads get the per-file check (slower, never less safe).
+---@param chunk function?
 ---@return boolean
-function M.in_config_load()
-  local chunk = M._config_chunk
+local function on_stack(chunk)
   if not chunk then
     return false
   end
@@ -130,6 +139,13 @@ function M.in_config_load()
   return false
 end
 
+--- Whether this call happens synchronously inside the config file, including after setup.
+--- A coroutine has its own stack and gets the per-file check even if the config resumed it.
+---@return boolean
+function M.in_config_load()
+  return on_stack(M._config_chunk)
+end
+
 --- The directory of the files `Source.publish` has Rex read: one for each thing a config load
 --- did for plugins, named after the SHA-256 of what it did.
 ---@return string
@@ -138,10 +154,10 @@ function M.did_dir()
 end
 
 --- Give Rex what the config load did for plugins so far (`Source.did`), when there is something
---- it doesn't have yet. Only under Rex and only while the config loads: the hash that this
---- feeds is Rex's hash of that load, and a standalone Lua or a `rex do` script has none.
+--- it doesn't have yet. Only Rex can use it, and only during a config load. A coroutine
+--- started by an action can look the same, but Rex has settled its hash by then.
 local function publish_did()
-  if type(rex) ~= "table" or not Source.pending() or not M.in_config_load() then
+  if not Source.pending() or not on_stack(hash_chunk) then
     return
   end
   local ok, err = Source.publish(M.did_dir())
@@ -206,8 +222,7 @@ end
 --- `loadfile` names the file (`@path` in PUC Lua and LuaJIT; GopherLua uses the name as is), and
 --- without what `loadfile` would skip (`as_loadfile_reads`), so the chunk compiles the same way
 --- and errors, line numbers, tracebacks, and `M.record_config_chunk` see the same thing. Else from
---- the file itself, through `Source.load`, so older Rex servers count it as part of the config:
---- every read during the config load comes this way (`check_module_read` returns no bytes then).
+--- the file itself, through `Source.load`, so older Rex servers count it as part of the config.
 ---@param file string
 ---@param bytes string?
 ---@return function? chunk
@@ -215,6 +230,11 @@ end
 local function compile(file, bytes)
   if not bytes then
     return Source.load(file)
+  end
+  if on_stack(hash_chunk) then
+    -- As for checked metadata, let Rex hash the file but discard the searcher's chunk.
+    -- Only the bytes verified above may run.
+    Source.note(file)
   end
   if not file_chunk_prefix then
     -- A literal that always compiles.
@@ -861,6 +881,7 @@ end
 
 function M.reset()
   M._config_chunk = nil
+  hash_chunk = nil
   M._loading = {}
   M._mod_owners = {}
   M._roots = {}
