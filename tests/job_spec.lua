@@ -411,8 +411,10 @@ T.test("an unfinished run whose process is alive, or unknown, is never pruned by
   setup("prune_alive")
   if windows then
     local unknown = fake_run(Job.ABANDON_SECONDS * 3, "started")
-    Job.record_own_pid(unknown)
+    local recorded, why = Job.record_own_pid(unknown)
+    assert_true(recorded ~= nil, "no pid recorded: " .. tostring(why))
     local own = assert(tonumber(Fs.read_file(Job.pid_path(unknown))))
+    assert_eq(own, recorded, "the pid file holds what the call returned")
     Job.prune_runs()
     assert_true(Job.alive(own) and Fs.is_dir(Job.run_dir(unknown)), "the current process is alive")
     return
@@ -529,12 +531,16 @@ if not windows then
     assert_true(Fs.read_file(Job.exit_path(res.id)) == "0\n", "exit still recorded")
     -- A run started by hand records the rex do process it runs in (only inside Rex).
     local id = reserve()
-    Job.record_own_pid(id)
+    local own_pid, own_why = Job.record_own_pid(id)
     if type(rex) == "table" then
-      local own = Fs.read_file(Job.pid_path(id))
-      assert_true(own and Job.alive(assert(tonumber(own:match("^(%d+)")))), "the rex do process: " .. tostring(own))
+      local own = assert(Fs.read_file(Job.pid_path(id)), "no pid recorded: " .. tostring(own_why))
+      local recorded = assert(tonumber(own:match("^(%d+)")), "the rex do process: " .. own)
+      assert_true(Job.alive(recorded), "the rex do process: " .. own)
+      assert_eq(own_pid, recorded, "the call returns the pid it recorded")
     else
       assert_eq(Fs.read_file(Job.pid_path(id)), nil, "not recorded outside Rex")
+      assert_eq(own_pid, nil)
+      assert_eq(own_why, "not inside Rex")
     end
   end)
 else
