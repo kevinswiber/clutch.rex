@@ -61,24 +61,19 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        runtime: [luajit, lua5.4, rex]
+        runtime: [luajit, rex]
     env:
       RUNTIME: ${{ matrix.runtime }}
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install LuaJIT and Lua 5.4 (Linux)
+      - name: Install LuaJIT (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y luajit lua5.4
+        run: sudo apt-get update && sudo apt-get install -y luajit
 
-      - name: Install LuaJIT and Lua 5.4 (macOS)
+      - name: Install LuaJIT (macOS)
         if: runner.os == 'macOS'
-        # Homebrew's `lua` is 5.5 now; `lua@5.4` is keg-only, so expose it as `lua5.4`.
-        run: |
-          brew install luajit lua@5.4
-          mkdir -p "$RUNNER_TEMP/bin"
-          ln -sf "$(brew --prefix lua@5.4)/bin/lua" "$RUNNER_TEMP/bin/lua5.4"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+        run: brew install luajit
 
       # The standalone rex CLI binary from the Rex release channel. If the download fails,
       # the rex-based steps are skipped and the bootstrap test falls back to its Lua shim.
@@ -91,7 +86,6 @@ jobs:
         run: |
           git --version
           luajit -v
-          lua5.4 -v
           command -v rex || echo "rex: not installed"
 
       - name: Run runtime suite

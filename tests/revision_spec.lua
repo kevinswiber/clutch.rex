@@ -55,7 +55,7 @@ T.test("an unreviewed, skipped or stale update leaves the approved plugin active
   local metadata = "return { opts = { message = 'unreviewed' } }\n"
   repo.commit("clutch.lua", metadata)
   local new = repo.commit("build.sh", "echo new > built.txt\n")
-  local fn = type(setfenv) == "function" and type(loadstring) == "function" and "loadstring" or "load"
+  local fn = "loadstring"
   local compiled = false
   local F = require("helpers.force").new(T)
   F.patched(_G, fn, function(compile)

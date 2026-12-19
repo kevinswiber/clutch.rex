@@ -3,7 +3,6 @@
 --
 --   tests/run.sh rex tests/rex_api_check_spec.lua
 --   luajit tests/rex_api_check_spec.lua
---   lua5.4 tests/rex_api_check_spec.lua
 
 local script_path = debug.getinfo(1, "S").source:gsub("^@", "")
 local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."
@@ -358,7 +357,7 @@ T.test(
 local function run_probe(start, words)
   local text = Fs.read_file(root_dir .. "/tools/rex_api_probe.lua")
   T.assert_true(type(text) == "string", "tools/rex_api_probe.lua exists")
-  local chunk = assert((loadstring or load)("local rex, os, io, print = ...\n" .. tostring(text)))
+  local chunk = assert(loadstring("local rex, os, io, print = ...\n" .. tostring(text)))
   local printed = {}
   local ok, err = pcall(chunk, {
     exec = { start = start },

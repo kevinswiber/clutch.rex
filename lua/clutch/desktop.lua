@@ -77,7 +77,7 @@ local function create(path, cli, listener)
   local command = Job.script_argv(cli, "home", nil, listener)
   if not Platform.windows then
     -- The home pane sleeps in a blocking read when idle.
-    command = { "/bin/sh", "-c", 'stty -icanon -echo min 1 time 0 2>/dev/null; exec "$@"', "sh", Util.unpack(command) }
+    command = { "/bin/sh", "-c", 'stty -icanon -echo min 1 time 0 2>/dev/null; exec "$@"', "sh", unpack(command) }
   end
   Oplock.ensure()
   local created = call("session.create", {

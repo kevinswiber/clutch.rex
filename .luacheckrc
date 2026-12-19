@@ -2,9 +2,6 @@ std = "lua51"
 
 read_globals = {
   rex = { other_fields = true },
-  -- Lua 5.2+ names, each used with its 5.1 fallback: the code also runs under Lua 5.4.
-  table = { fields = { "unpack" } },
-  package = { fields = { "searchers" } },
 }
 
 files["tests/**"] = {

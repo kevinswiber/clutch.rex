@@ -6,7 +6,6 @@
 --
 --   tests/run.sh rex tests/win_spec.lua
 --   luajit tests/win_spec.lua
---   lua5.4 tests/win_spec.lua
 
 local script_path = debug.getinfo(1, "S").source:gsub("^@", ""):gsub("\\", "/")
 local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."
@@ -1139,7 +1138,7 @@ end)
 T.test("Windows bootstrap detaches, honors data roots and never clones a missing development path", function()
   local guide = assert(Fs.read_file(root_dir .. "/docs/windows.md")):gsub("\r", "")
   local code = assert(guide:match("```lua\n(.-)\n```"))
-  local compile = loadstring or load
+  local compile = loadstring
   local run = assert(compile("local rex, io, os = ...\n" .. code))
   local vars = { LOCALAPPDATA = "C:\\local & data", SystemRoot = "C:\\Windows" }
   local calls = 0

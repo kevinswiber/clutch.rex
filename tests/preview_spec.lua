@@ -54,7 +54,7 @@ T.test("shows changed scripts and metadata from fixed commits, leaves local chan
   repo.commit("custom.lua", pending)
   repo.commit("clutch.json", '{"name":"metadata"}\n')
   local new = repo.commit("build.sh", "echo new\n")
-  local loader = type(setfenv) == "function" and type(loadstring) == "function" and "loadstring" or "load"
+  local loader = "loadstring"
   local compile = rawget(_G, loader)
   local compiled = false
   rawset(_G, loader, function(bytes, ...)

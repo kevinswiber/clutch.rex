@@ -6,7 +6,6 @@
 --
 --   rex config check tests/hold_back_load_spec.lua
 --   luajit tests/hold_back_load_spec.lua
---   lua5.4 tests/hold_back_load_spec.lua
 
 local script_path = debug.getinfo(1, "S").source:gsub("^@", "")
 local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."

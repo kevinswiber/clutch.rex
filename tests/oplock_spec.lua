@@ -3,7 +3,6 @@
 --
 --   tests/run.sh rex tests/oplock_spec.lua
 --   luajit tests/oplock_spec.lua
---   lua5.4 tests/oplock_spec.lua
 --
 -- Other processes are played by fresh copies of the module (each has its own helper process and
 -- re-entrancy depth), so they contend for the lock exactly as separate processes do. A crash is

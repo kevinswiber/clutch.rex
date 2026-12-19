@@ -2,7 +2,7 @@
 # Run test files under one runtime and report every failure at the end.
 #
 #   tests/run.sh [-j N] rex [FILE...]      Rex's GopherLua (see below)
-#   tests/run.sh [-j N] luajit [FILE...]   any other interpreter on PATH, e.g. lua5.4
+#   tests/run.sh [-j N] luajit [FILE...]   LuaJIT, standalone
 #
 # FILE defaults to every tests/*_spec.lua except bootstrap_spec.lua, which runs only under a
 # standalone interpreter (CI runs it on its own; inside Rex it refuses to run).
@@ -30,7 +30,7 @@
 set -u
 
 usage() {
-  echo "usage: tests/run.sh [-j N] rex|luajit|lua5.4|... [FILE...]" >&2
+  echo "usage: tests/run.sh [-j N] rex|luajit [FILE...]" >&2
   exit 2
 }
 

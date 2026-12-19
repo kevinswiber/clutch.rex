@@ -8,8 +8,8 @@
 --
 -- Starts a scratch Rex server (temp socket, state, HOME, and XDG dirs) whose config defines two
 -- actions, runs one past the action limit, then runs the other. This takes about 35 seconds, so
--- it runs once: under LuaJIT, when a `rex` binary is found. The code under test runs in the
--- server's GopherLua whatever runs this file, so Lua 5.4 and `tests/run.sh rex` skip it (under
+-- it runs under LuaJIT, when a `rex` binary is found. The code under test runs in the
+-- server's GopherLua whatever runs this file, so `tests/run.sh rex` skips it (under
 -- `rex do` the runner's own scratch server has a fixed config). Set CLUTCH_TEST_NO_SERVER=1 to
 -- skip it, or CLUTCH_TEST_REX to pick the binary. CI runs it in the LuaJIT step.
 

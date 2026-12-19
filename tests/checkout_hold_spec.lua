@@ -7,7 +7,6 @@
 --
 --   tests/run.sh rex tests/checkout_hold_spec.lua
 --   luajit tests/checkout_hold_spec.lua
---   lua5.4 tests/checkout_hold_spec.lua
 
 local script_path = debug.getinfo(1, "S").source:gsub("^@", "")
 local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."

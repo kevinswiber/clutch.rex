@@ -3,10 +3,6 @@ local Platform = require("clutch.core.platform")
 ---@class ClutchCoreUtil
 local M = {}
 
--- `table.unpack` on Lua 5.2 and later; `unpack` on Lua 5.1 and LuaJIT.
----@diagnostic disable-next-line: deprecated
-M.unpack = table.unpack or unpack
-
 local home = Platform.home()
 
 ---@param path string

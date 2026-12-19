@@ -1087,22 +1087,11 @@ local function load_sandboxed_data_file(pkg_path, content)
   if content:sub(1, 1) == "\27" then
     return nil, "binary bytecode chunks are not allowed in plugin metadata"
   end
-  local env = {}
-  local chunk, lerr
-  if type(setfenv) == "function" then
-    local loader = loadstring or load
-    chunk, lerr = loader(content, "@" .. pkg_path)
-    if chunk then
-      setfenv(chunk, env)
-    end
-  else
-    -- Lua 5.2+ `load` (no `setfenv`): text only, with `env` as the chunk's environment.
-    ---@diagnostic disable-next-line: param-type-mismatch, redundant-parameter
-    chunk, lerr = load(content, "@" .. pkg_path, "t", env)
-  end
+  local chunk, lerr = loadstring(content, "@" .. pkg_path)
   if not chunk then
     return nil, tostring(lerr)
   end
+  setfenv(chunk, {})
   -- Older Rex servers need to see the file too. Run only the chunk from the checked bytes.
   Source.note(pkg_path)
   local ok, ret = pcall(chunk)

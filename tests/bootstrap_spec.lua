@@ -1,7 +1,6 @@
 -- End-to-end test of the README's first-run bootstrap snippet.
 --
 --   luajit tests/bootstrap_spec.lua
---   lua5.4 tests/bootstrap_spec.lua
 --
 -- It runs only under a standalone interpreter, as CI runs it, and refuses to run inside Rex: the
 -- config loads it starts are the ones under Rex's 5-second limit, not this orchestration (fixture
@@ -522,9 +521,7 @@ if wanted.shim then
   if type(arg) == "table" and type(arg[-1]) == "string" then
     candidates[#candidates + 1] = arg[-1]
   end
-  for _, c in ipairs({ "luajit", "lua5.4", "lua5.1", "lua" }) do
-    candidates[#candidates + 1] = c
-  end
+  candidates[#candidates + 1] = "luajit"
   local bin
   for _, c in ipairs(candidates) do
     bin = which(c)
@@ -535,7 +532,7 @@ if wanted.shim then
   if bin then
     modes[#modes + 1] = { name = "shim", bin = bin }
   else
-    skip("bootstrap [shim]", "no standalone Lua interpreter (luajit, lua5.4, lua5.1, lua) on PATH")
+    skip("bootstrap [shim]", "no LuaJIT (set CLUTCH_TEST_LUA, or put `luajit` on PATH)")
   end
 end
 

@@ -35,7 +35,7 @@ function M.command(argv)
   if Platform.windows then
     return argv
   end
-  return { "/bin/sh", "-c", M.SH, "sh", Util.unpack(argv) }
+  return { "/bin/sh", "-c", M.SH, "sh", unpack(argv) }
 end
 
 local ESC = "\27"

@@ -618,10 +618,6 @@ function M.release()
   end
 end
 
--- `table.unpack` on Lua 5.2 and later; `unpack` on Lua 5.1 and LuaJIT.
----@diagnostic disable-next-line: deprecated
-local unpack = table.unpack or unpack
-
 local function pack(...)
   return { n = select("#", ...), ... }
 end

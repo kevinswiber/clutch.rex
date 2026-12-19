@@ -5,7 +5,6 @@
 --
 --   tests/run.sh rex tests/name_case_spec.lua
 --   luajit tests/name_case_spec.lua
---   lua5.4 tests/name_case_spec.lua
 
 local script_path = debug.getinfo(1, "S").source:gsub("^@", ""):gsub("\\", "/")
 local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."

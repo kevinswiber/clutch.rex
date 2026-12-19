@@ -51,7 +51,7 @@ function M.launch(argv, opts)
     return argv
   end
   if argv[2] == "run" and argv[3] == "--" then
-    return { Util.unpack(argv, 4) }
+    return { unpack(argv, 4) }
   end
   local args = {}
   for key in table.concat(argv, " "):gmatch("!(CLUTCH_C%d+)!") do
