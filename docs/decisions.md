@@ -1557,6 +1557,18 @@ reply body was treated as success.
 the run that triggered the reload. If the reload starts another run, **Plugins: Last Background
 Run** shows the newer run; the older run's reload outcome is in its own status file and log.
 
+**Status after a reload** (2026-12-18). Report `status_source` and
+`runtime_observed` so a caller can tell a captured spec from an initialized
+runtime. Keep the old flags. For `activation`, a hold takes precedence over
+an error and an error over a successful load. A hold cannot unload code
+that already ran. A lazy registration describes readiness at startup.
+A spec capture reports unknown activation.
+
+Keep the revision verified by this runtime in `runtime_commit` separate
+from the checkout's current `full_commit`. Without a verified revision
+we cannot say which commit ran. Neither observation proves plugin health.
+Revisit this limit if startup records a commit for every checkout.
+
 **Revisit if:** Rex gives scripts a way to tell plugin-caused diagnostics from others, or a
 notification call to report reload failures directly.
 

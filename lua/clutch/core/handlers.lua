@@ -197,6 +197,9 @@ function M.setup(loader)
     if plugin._.cond ~= false and plugin._.installed and not plugin._.held_back and plugin.lazy then
       M.register_actions(plugin, loader, true)
       M.register_keys(plugin, loader, true)
+      -- A later rescan can find a newly installed plugin that missed
+      -- this startup. Its lazy triggers need a reload before use.
+      plugin._.on_demand = true
     end
   end
 end

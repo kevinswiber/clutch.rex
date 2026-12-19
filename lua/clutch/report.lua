@@ -314,6 +314,10 @@ local function held_over(p)
     .. ": run Plugins: Reload Rex Config"
 end
 
+local function runtime_differs(p)
+  return type(p.runtime_commit) == "string" and type(p.full_commit) == "string" and p.runtime_commit ~= p.full_commit
+end
+
 --- One plugin's state as the Status table shows it: the label, how it ranks (problems first),
 --- the label's color, and for a problem what is wrong.
 ---@param p table one of `Manage.status().plugins`
@@ -341,6 +345,9 @@ local function plugin_state(p)
     return p.held_back and "held back" or "unbuilt", 5, "yellow", held(p, reason)
   elseif p.dependency_hold then
     return "held back", 5, "yellow", nil
+  elseif runtime_differs(p) then
+    local reason = "The running config verified a different commit. Check the last reload."
+    return p.held_back and "held back" or "check reload", 5, "yellow", held(p, reason)
   elseif p.held_back then
     -- `held_back` is the running config's state; the checkout and the build were just read
     -- from disk and are fine. The plugin is no healthier for that until the config reloads.
@@ -614,6 +621,12 @@ local function status_plugin(res, name)
     )
   elseif p.branch then
     fact("branch", one_line(p.branch))
+  end
+  if runtime_differs(p) then
+    fact("runtime", one_line(p.runtime_commit) .. " (different from the checkout)", "yellow")
+    if not view.mark then
+      view.mark, view.headline = "warn", "Check the last reload"
+    end
   end
   if p.locked_commit then
     local differs = type(p.full_commit) == "string" and p.full_commit:sub(1, #p.locked_commit) ~= p.locked_commit
