@@ -69,8 +69,8 @@ end
 ---@type function? the main chunk of the config file that called `setup`
 M._config_chunk = nil
 
---- Rex can hash files read in a coroutine started by the config. This frame is only
---- for giving Rex those files and the registration record (decision 32).
+--- Once setup records this frame, give Rex checked files on any stack. Publish the
+--- registration record only while this frame is on the stack (decision 32).
 ---@type function?
 local hash_chunk
 

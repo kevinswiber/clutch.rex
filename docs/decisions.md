@@ -3292,6 +3292,9 @@ For the file:
   keys. The operations and plugin guides recommend `require` for compatibility.
 - A lazy module first loaded after the config returns has no effect on that load's hash.
   Its spec can declare the keys and actions that trigger the load.
+- After `setup()`, a call to `require("clutch").load` on another stack does not publish
+  the registration record. Rex still sees the files Clutch loads. If a plugin changes
+  a binding without loading a file, the hash can stay the same.
 - Any change to a loaded file changes the hash, also one that changes no key (a comment). Every
   client then fetches its keymap once more than it needed to.
 - A file whose path has a `;` or a `?` in it isn't covered: `package.path` can't name it. That
