@@ -54,16 +54,29 @@ jobs:
         run: python3 tests/ci/test-rex-types.py
 
   test:
-    name: test (${{ matrix.os }}, ${{ matrix.runtime }})
+    name: test (${{ matrix.os }}, ${{ matrix.runtime }}${{ matrix.channel == 'preview' && ', preview' || '' }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 20 || 15 }}
+    # A preview of Rex can break on its own: its jobs report the failure and don't fail the run.
+    continue-on-error: ${{ matrix.channel == 'preview' }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
         runtime: [luajit, lua5.4, rex]
+        channel: [stable]
+        # The Rex suite again with the next release's preview, to find what it changes before
+        # it is the stable release.
+        include:
+          - os: ubuntu-latest
+            runtime: rex
+            channel: preview
+          - os: macos-latest
+            runtime: rex
+            channel: preview
     env:
       RUNTIME: ${{ matrix.runtime }}
+      REX_CHANNEL: ${{ matrix.channel }}
     steps:
       - uses: actions/checkout@v7
 
@@ -82,9 +95,10 @@ jobs:
 
       # The standalone rex CLI binary from the Rex release channel. If the download fails,
       # the rex-based steps are skipped and the bootstrap test falls back to its Lua shim.
+      # A preview job has nothing else to run, so there a failed download fails the job.
       - name: Install rex CLI
         id: rex
-        continue-on-error: true
+        continue-on-error: ${{ matrix.channel != 'preview' }}
         run: tests/ci/install-rex.sh
 
       - name: Show tool versions
@@ -147,9 +161,16 @@ jobs:
         run: luajit tests/bootstrap_spec.lua
 
   windows:
-    name: test (Windows, Rex)
+    name: test (Windows, Rex${{ matrix.channel == 'preview' && ', preview' || '' }})
     runs-on: windows-latest
     timeout-minutes: 45
+    continue-on-error: ${{ matrix.channel == 'preview' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [stable, preview]
+    env:
+      REX_CHANNEL: ${{ matrix.channel }}
     steps:
       - uses: actions/checkout@v7
       - name: Install Rex CLI
