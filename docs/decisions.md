@@ -4318,8 +4318,10 @@ ARM64 VM with 4 vCPUs and Git 2.55.0.windows.3; one config load, counted at `rex
 - Drop the check at the load when `hold_back_unbuilt` made it. Not taken: `init` hooks and the
   plugins loaded earlier run in between, and a module read during a config load skips the blob
   comparison (decision 24). That check is the only one that sees what they did.
-- For a plugin with a metadata file, drop the check in `hold_back_unbuilt`. Open: only
-  clutch.rex's own code and other plugins' metadata run between the two. Saves 3 commands.
+- For a plugin with a metadata file, drop the check in `hold_back_unbuilt`. Open: other
+  plugins' metadata is read between the two, and when a package adds a fragment the spec is
+  rebuilt, which calls each plugin's `cond` again. That check is the one that sees what a
+  `cond` did. Saves 3 commands.
 - Start `remote get-url` and `ls-tree` for all plugins before the metadata is read. Open: the
   tree would be listed before the origin answer is in.
 - One `git status` for both questions, with the `.lua` filter in Lua. Open: the listing names
