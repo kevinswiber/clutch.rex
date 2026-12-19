@@ -3936,3 +3936,114 @@ recall code already running. See [the migration steps](operations.md#approving-p
 
 **Revisit if** Rex provides a way to run approved plugins with fewer
 privileges, or installations need portable grants across hosts.
+
+## 44. A self-update is held back when it needs a newer Rex
+
+**Status:** Active (2026-12-18)
+
+**Goal.** Let clutch.rex drop a workaround once it needs a newer Rex (issue #79),
+without breaking installations that run an older one. Without a check, Update on
+Rex 1.0.x would swap in a clutch.rex that no longer works there. After that Update
+the lockfile pins the new commit, so Restore can't bring the old one back without
+an older copy of the lockfile.
+
+**What we measured** (Rex 1.0.1, 1.0.2-snapshot.3416 and 1.1.0-preview.1 on a Mac,
+1.1.0-snapshot.3513 on Windows):
+- Config-load Lua has no version string or API revision, and `rex.call` returns
+  nil there (decision 3).
+- `server.version` answers in actions and under `rex do`. Its `api_revision` was
+  31 on 1.0.1, 50 on snapshot 3416 and 57 on 1.1.0-preview.1.
+- The preview and the Windows snapshot are the same commit and build. One reports
+  `1.1.0-preview.1` and the other `1.1.0-snapshot.3513`, both with API revision 57.
+- `rex.args` is a table under `rex do` and nil in an action, on 1.0.1 and on
+  snapshot 3416.
+
+**Decision.** A clutch.rex checkout may have `requires.json` at its root:
+`{ "rex": { "api_revision": 50, "version": "1.1" } }`. `api_revision` is a
+positive whole number and is what is compared. `version` is optional and only
+shown in messages. Any other member makes the file invalid.
+
+Update and Restore check the staged checkout after `stage_me` and before the swap
+(`Me.check_requirement`, called at the start of `swap_me`). The staged commit
+decides, never the files in the checkout, which a checkout filter or attribute can
+make differ from it. clutch.rex lists the commit's whole root tree offline
+(`git ls-tree -z --full-tree HEAD`, at most 64 KiB), and the file has to be a
+regular file there. Its bytes are that blob's, read by object ID the way Preview
+Update reads blobs: offline, only after `git cat-file -s` says it has at most
+4 KiB, and only when the read gives exactly that many bytes. They are decoded with
+the strict JSON decoder. None of the new version's code runs.
+
+Nothing is required, and the server is not asked, only when git gave a complete
+listing that parses entry by entry and has no `requires.json`. An empty, cut short
+or malformed listing holds the update back, since a failed read can look like an
+empty one. So does a file that is there but can't be read whole, is too large,
+isn't valid JSON or has another shape. So does a server whose API revision can't
+be learned.
+
+The server's revision comes from `rex.call("server.version")`, asked only by
+`rex do bin/clutch.lua`, where the call goes to the server the run reloads.
+`bin/clutch.lua` sets `Me.asks_server` right before it calls `Script.main`.
+`Script.main` doesn't set it: tests and other scripts call it in a Lua state that
+goes on after it returns, and the flag would stay set there. An operation isn't
+told its action's `ctx`, so it can't know whether `rex.call` would reach another
+machine, and a config load reaches no server. Everywhere else the revision counts
+as unknown. `rex.args` doesn't decide it: Rex doesn't document that actions have
+none, and a later Rex that gave them one would let an action ask another machine.
+
+Holding back removes the staging directory and leaves the live checkout untouched.
+An old Rex holds back every Update, and each one stages a clone. So when the
+removal fails, the message says so and names the directory. The next run's sweep
+tries again.
+The lockfile keeps recording the clutch.rex that is installed. An Update still
+writes clutch.rex's entry from the live checkout, as every lockfile write does
+(`Lock.update`), also after a failed swap. Restore doesn't write the lockfile.
+clutch.rex fails in the summary with a message that names the required and the
+actual revision and says to upgrade Rex and try again.
+
+**Considered.**
+- Compare version strings. Rejected: the same build has a different version on
+  each channel, snapshot 3416 already has the three fixes issue #79 waits for
+  while it sorts below 1.1.0, and `Semver` puts any prerelease below its release
+  and compares prerelease labels as text (`preview.10` sorts below `preview.9`).
+  A build has one API revision whatever its channel, and it has only gone up
+  (31, 50, 57). It isn't documented as a feature marker, so the change that
+  raises the requirement looks up the first revision that has what it needs.
+- A field in `clutch.json`. Rejected: clutch.rex has no `clutch.json`, and its own
+  entry never reads plugin metadata. `clutch.json` rejects unknown
+  fields, so older versions would reject a plugin's whole document for a new one.
+  A field for every plugin would need a check at config load, and Rex gives config
+  load no version or revision to check against.
+- Check at config load with feature probes (`rex.plugin`, the `rex.block`
+  metatable). Rejected: they tell 1.0.1 apart but not a snapshot from a preview,
+  and by then the swap is done and the lockfile pins the new commit.
+- Check before the checkout. Rejected: clutch.rex is a partial clone, so the blob
+  may not be there until the checkout fetches it, and an offline read would then
+  hold the update back. Between staging and the swap the checkout has fetched the
+  blob, the target commit is fixed, and nothing visible has changed yet.
+- Read the file from the checkout. Rejected: a checkout filter or attribute, from
+  the new commit's `.gitattributes` or the user's git config, can make it say
+  something other than the commit does, or leave it out.
+- Ask `git ls-tree` for the one path. Rejected: "not there" is then an empty
+  answer, and a git that failed without saying so gives the same one.
+
+**Trade-offs.**
+- Check for Updates still lists the update, and every Update fails clutch.rex again
+  until Rex is upgraded. Pinning clutch.rex (`pin = true`) stops both.
+- Only the server the run reloads is asked. Another, older Rex server on the same
+  machine that uses the same plugin root loads the new checkout anyway.
+- A manual `git checkout`, a fresh bootstrap clone and a `REX_CLUTCH_PATH`
+  checkout don't check.
+- A clutch.rex from before this change doesn't check either. This change has to
+  reach users before any change that needs a newer Rex.
+- An update started through the Lua API, in an action or in a script other than
+  `bin/clutch.lua` (also one that calls `Script.main` itself), is held back
+  whenever the new version declares a requirement.
+- A Restore that is held back leaves the lockfile pinning a commit the checkout
+  isn't at. Pinning clutch.rex doesn't stop the message: Restore doesn't read
+  `pin`.
+- A held Restore's target is not kept. The next lockfile write, such as an
+  Update's, records the installed commit again. Restore from a copy of that
+  lockfile again after upgrading Rex.
+
+**Revisit if** config-load Lua can learn its server's API revision, Rex documents
+which revision brings which feature, or Rex lets a plugin declare the Rex it needs.

@@ -832,6 +832,18 @@ behind. clutch.rex prepares the new version in a hidden `.staging-*` directory
 and checks any required signature. If preparation fails, the current checkout
 stays in place.
 
+A new version can need a newer Rex than the server the run reloads. Update and
+Restore then remove the staged copy, leave the current checkout as it is, and
+report clutch.rex as failed with the Rex version and API revision it needs. The
+lockfile keeps recording the clutch.rex that is installed. Upgrade Rex and run
+them again. Until you can, pin clutch.rex with the spec below: Update and Check
+for Updates then leave it alone, and the message stops. Restore doesn't read the
+pin. It puts clutch.rex at the lockfile's commit, so it reports the failure again
+until you upgrade Rex or restore from a lockfile that pins an older clutch.rex.
+A held Restore's target isn't kept: the next operation that writes the lockfile,
+such as Update, records the installed commit again. Keep a copy of the lockfile
+you restored from, and restore from it again after you upgrade Rex.
+
 To swap versions, clutch.rex moves the old directory to `.old-clutch.rex-*`,
 moves the new one into place, then removes the old one. If the run stops between
 the moves, the next Install or Update tries to put the old checkout back.
