@@ -926,8 +926,8 @@ T.test("a block on another host in a local session asks nothing and manages this
       return answers[method]
     end)
     -- What Rex does for the CLI, which lists no server: rex.servers() is empty and
-    -- rex.server raises. Rex for Mac lists its stored hosts there, but not the
-    -- block's host unless it is one of them (decision 37).
+    -- rex.server raises. In our Rex for Mac probe rex.servers() was not empty, and
+    -- it left out the block's host, which the config declared (decision 37).
     f.replace(rex, "servers", function()
       note("servers")
       return {}

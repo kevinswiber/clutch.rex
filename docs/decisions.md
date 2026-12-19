@@ -3580,11 +3580,19 @@ the config declared. All four runs had the same four keys and no `ctx.server`.
 `rex.call`, `rex.exec` and `describe_block` acted on the bundled server, and
 only the block method reached the host. So the wrapper's rule holds there.
 
-One thing differs in the app. `rex.servers()` listed the app's stored hosts in
-every run, also for the local block, and `rex.server(NAME)` reached each of
-them. It did not list the host the config declared, and `rex.server` refused
-that host's label and its ID. A non-empty `rex.servers()` therefore says
-nothing about the focused block. Don't use it to tell a remote pane.
+One thing differs in the app. `rex.servers()` listed three hosts in every run,
+also for the local block, and `rex.server(NAME)` reached each of them. They
+were the hosts saved in the app. It did not list the host the config declared,
+and `rex.server` refused that host's label and its ID. A non-empty
+`rex.servers()` therefore says nothing about the focused block. Don't use it
+to tell a remote pane.
+
+The app keeps its own host list, apart from the one the server stores and
+`rex hosts` shows. On the machine we measured, one host was in both under
+different IDs. Both lists held the same three labels, so the runs don't show
+which list the app sends. Rex for Mac is reported not to show a host added
+with `rex hosts add`, so expect the app's own list. We have not tried a host
+that is in only one of them.
 
 We have not tried a block on one of the listed hosts. Clutch forwards the
 session's own session and block IDs. If such a host knows the block under
