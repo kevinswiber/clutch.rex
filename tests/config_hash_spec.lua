@@ -103,8 +103,8 @@ local function bindings_of(server, expected_hash)
   return keymap.bindings
 end
 
-local function binding_for(server, name)
-  for _, binding in ipairs(bindings_of(server)) do
+local function binding_for(server, name, expected_hash)
+  for _, binding in ipairs(bindings_of(server, expected_hash)) do
     if binding.action == name then
       return binding
     end
@@ -349,10 +349,10 @@ else
     end)
   end)
 
-  T.test("setup in a coroutine keeps declared keys and checked modules in the config hash", function()
-    local base = Util.join(T.tmp, "thread")
+  local function check_thread_hash(name, lazy, around)
+    local base = Util.join(T.tmp, name)
     local declared = Util.join(base, "declared")
-    local repo = T.make_repo("cokeys", "cokeys")
+    local repo = T.make_repo(name, "cokeys")
     local function revision(key)
       return repo.commit(
         "lua/cokeys/init.lua",
@@ -370,13 +370,13 @@ else
       base,
       ([[
       {
-        { url = %q, name = "cokeys", opts = {} },
+        { url = %q, name = "cokeys", lazy = %s, opts = {} },
         { dir = %q, name = "declared", lazy = true,
           actions = { { name = "declared_act", title = "Declared", run = function() end } },
           keys = { { "ctrl+cmd+8", "declared_act" } } },
       }
-    ]]):format(repo.url, declared),
-      { before = "coroutine.wrap(function()", after = "end)()", strict = true }
+    ]]):format(repo.url, tostring(lazy), declared),
+      around
     )
     local checkout = Util.join(base, "data", "cokeys")
     TestGit.run(base, { "clone", "-q", repo.url, checkout })
@@ -388,18 +388,40 @@ else
     select_revision(first)
     Server.with({ rex = rex_bin, base = base, config = config }, function(server)
       local initial = config_of(server).hash
-      T.assert_eq(binding_for(server, "co_act").keys[1], "ctrl+cmd+6")
+      T.assert_eq(binding_for(server, "co_act", initial).keys[1], "ctrl+cmd+6")
       T.assert_true(not has_action(server, "declared_act"))
       write(Util.join(declared, "README.md"), "# declared\n")
       local installed = reload(server).hash
-      T.assert_eq(binding_for(server, "declared_act").keys[1], "ctrl+cmd+8")
+      T.assert_eq(binding_for(server, "declared_act", installed).keys[1], "ctrl+cmd+8")
+      T.assert_eq(binding_for(server, "co_act", installed).keys[1], "ctrl+cmd+6")
       select_revision(second)
       local changed = reload(server).hash
-      T.assert_eq(binding_for(server, "co_act").keys[1], "ctrl+cmd+7")
+      T.assert_eq(binding_for(server, "co_act", changed).keys[1], "ctrl+cmd+7")
       T.assert_true(installed ~= initial, "the spec's key changes the hash")
       T.assert_true(changed ~= installed, "the checked module's key changes the hash")
       T.assert_eq(reload(server).hash, changed, "an unchanged reload keeps the hash")
+      T.assert_eq(binding_for(server, "co_act", changed).keys[1], "ctrl+cmd+7")
     end)
+  end
+
+  T.test("setup in a coroutine keeps declared keys and checked modules in the config hash", function()
+    check_thread_hash("thread", false, { before = "coroutine.wrap(function()", after = "end)()", strict = true })
+  end)
+
+  T.test("a coroutine first requiring a lazy module after setup changes the hash with its key", function()
+    check_thread_hash(
+      "lazy_thread",
+      true,
+      { after = "coroutine.wrap(function() require('cokeys') end)()", strict = true }
+    )
+  end)
+
+  T.test("the config first requiring a lazy module after coroutine setup changes the hash with its key", function()
+    check_thread_hash("lazy_main", true, {
+      before = "coroutine.wrap(function()",
+      after = "end)()\nrequire('cokeys')",
+      strict = true,
+    })
   end)
 
   -- Whatever decides that a plugin gets its actions and keys: none of these changes a file

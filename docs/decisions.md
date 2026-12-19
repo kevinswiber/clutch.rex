@@ -3240,9 +3240,9 @@ For the file:
   searcher gives no chunk (there is none, the path has a `;` or a `?`, the file doesn't
   compile), it calls `loadfile`, so errors are the ones `loadfile` gives. A relative path (a
   plugin given as `./name`) goes to the searcher as it is.
-- The loader compiles plugin modules and `plugin/*.lua` files with it, and the spec reader the
-  imported spec files. Under `strict_lockfile`, a read after the config load still compiles the
-  bytes that were checked (decision 24); the hash is settled by then.
+- The loader uses it for plugin modules and `plugin/*.lua` files, and the spec reader for
+  imported spec files. When strict locking or revision approval checks a file's bytes, the
+  loader compiles those bytes itself (decision 24).
 - A plugin's metadata file (`clutch.lua`) is still compiled from the bytes that were read and
   checked, in its sandbox. `Source.note(file)` then has the searcher read the file too, and
   drops the chunk without running it.
@@ -3272,9 +3272,14 @@ For the file:
   Restricting publication to the main thread left the hash unchanged when a newly installed
   plugin gained its spec's key. Publishing the record alone missed a binding changed inside
   a checked module. Keep the outer file frame for hashing separately from the main-thread
-  check in decision 24. Give Rex the record and use `Source.note` for checked module files
-  on that stack. Discard the searcher's chunk and run only the verified bytes.
-  `tests/config_hash_spec.lua` checks both changes and an unchanged reload.
+  check in decision 24. Publish the record on the stack that called `setup()`.
+- A config can call `setup()` on one stack and first `require` a lazy module on another
+  ([#94](https://github.com/kevinswiber/clutch.rex/issues/94)). On Rex 1.0.1 the binding
+  changed but the hash stayed the same whether the coroutine ran `setup()` or `require`.
+  Once `setup()` records a frame for hashing, give Rex checked files through `Source.note`
+  on either stack. Discard the searcher's chunk and run only the verified bytes.
+  `tests/config_hash_spec.lua` checks the binding and hash together across both changes
+  and an unchanged reload.
 
 **Trade-offs on servers that hash files:**
 - This leans on things Rex doesn't document: that the second `package.loaders` entry is its
@@ -3285,8 +3290,8 @@ For the file:
 - What a plugin or the user's own config loads another way still isn't in the hash: a file
   loaded with `dofile`, `loadfile`, or `load`, and a data file that `setup()` reads to decide
   keys. The operations and plugin guides recommend `require` for compatibility.
-- A lazy plugin's modules aren't read during the config load, so they aren't in the hash. Its
-  keys and actions come from its spec, which is.
+- A lazy module first loaded after the config returns has no effect on that load's hash.
+  Its spec can declare the keys and actions that trigger the load.
 - Any change to a loaded file changes the hash, also one that changes no key (a comment). Every
   client then fetches its keymap once more than it needed to.
 - A file whose path has a `;` or a `?` in it isn't covered: `package.path` can't name it. That
@@ -3294,8 +3299,9 @@ For the file:
 - The Lua metadata file is read twice. JSON uses the selected bytes for the
   digest and the decoder.
 - A coroutine started by an action can look just like one started by the config.
-  Calling `setup()` in it can still write a record and give Rex files to hash, even
-  though that load's hash is already settled. Neither case relaxes the per-file checks.
+  Rex's searcher can read and compile a checked file again after config load, when the
+  hash is already settled. Calling `setup()` in an action coroutine can still write a
+  record. Neither case relaxes the per-file checks.
 - A config load now writes a small file, `rex config check` included, when it did something
   for plugins that no file in the directory stands for. When it can't be written, the load
   warns and the hash covers the files only, as in the first version.

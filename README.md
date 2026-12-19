@@ -217,7 +217,8 @@ return { "kevinswiber/panes.rex", opts = {} }
 
 An empty `opts` table calls the plugin's `setup()` with its defaults. Use
 `lazy = true` for a plugin you can load on demand. Declare its action or key in
-the spec so Rex knows the trigger before the plugin loads.
+the spec so Rex knows the trigger before the plugin loads. Calling `require`
+from the config loads the module right away, even inside a coroutine.
 If `rex keymap` shows the new key but the app still uses the old one, see
 [config reloads](docs/operations.md#config-reloads).
 
