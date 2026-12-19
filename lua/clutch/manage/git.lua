@@ -797,6 +797,17 @@ local DEFAULT_MAPPING = "+refs/heads/*:refs/remotes/origin/*"
 local TRACKING_MAPPING = "^(%+?)([^:]+):(refs/remotes/[^:]+)$"
 local MAX_REFSPEC_BYTES = 8192
 
+-- Git can resolve "release" to a tag and "release/next" to a branch.
+-- Give each exact shorthand its own ref, reused for duplicate mappings.
+-- Keep wildcard captures and fully qualified sources in a separate tree.
+local function stage_source(ns, from, shorthand, index)
+  if from:match("^refs/") or from:find("*", 1, true) then
+    return ns .. "mapped/" .. from
+  end
+  shorthand[from] = shorthand[from] or (ns .. "short/" .. index)
+  return shorthand[from]
+end
+
 -- The heads and tags snapshot cannot tell whether a shorthand resolved in
 -- another namespace. Let Git compare the actual sources of overlapping
 -- mappings in the same fetch. Two different refs at the same commit still
@@ -888,14 +899,7 @@ function M.ordinary_refspecs(dir, ns)
             to = "refs/heads/" .. to
           end
         end
-        local staged = ns .. "mapped/" .. from
-        -- Git can resolve "release" to a tag and "release/next" to a
-        -- branch. Keep exact shorthand sources out of the shared tree,
-        -- reusing one ref when the same source is mapped more than once.
-        if not from:match("^refs/") and not from:find("*", 1, true) then
-          shorthand[from] = shorthand[from] or (ns .. "short/" .. (#plan.mappings + 1))
-          staged = shorthand[from]
-        end
+        local staged = stage_source(ns, from, shorthand, #plan.mappings + 1)
         plan.fetch[#plan.fetch + 1] = "+" .. from .. ":" .. staged
         plan.mappings[#plan.mappings + 1] = { from = from, to = to, staged = staged, force = force }
       end
@@ -927,7 +931,7 @@ function M.ordinary_refspecs(dir, ns)
 end
 
 --- A source change must wait for checkout before publishing tracking refs.
---- Fetch the mapped sources under their own names alongside heads and tags.
+--- Stage mapped sources separately from the heads and tags used for selection.
 --- Apply exclusions only on the local fetch, so even an excluded branch can
 --- still supply the target. Use the same mappings for preflight and adoption.
 ---@param dir string
@@ -958,24 +962,24 @@ function M.source_refspecs(dir, ns)
   if mappings == DEFAULT_MAPPING .. "\0" then
     return { ns = ns, extra = {}, tracking = { "+" .. ns .. "heads/*:refs/remotes/origin/*" } }
   end
-  local prefix = ns .. "tracking/"
   local exclusions = ("\0" .. mappings):find("\0^", 1, true)
-  local extra, tracking = {}, {}
+  local extra, tracking, shorthand = {}, {}, {}
   -- Leave other namespaces alone. In particular, never let a tag
   -- mapping force or prune tags during source adoption.
   for spec in mappings:gmatch("[^%z]+") do
     local force, name, dest = spec:match(TRACKING_MAPPING)
     local exclude = spec:match("^%^([^:]+)$")
     if exclude then
-      tracking[#tracking + 1] = "^" .. prefix .. exclude
+      tracking[#tracking + 1] = "^" .. ns .. "mapped/" .. exclude
     elseif name then
       -- Git applies exclusions to the expanded name. Staging "main"
       -- under that spelling would bypass an exclusion of refs/heads/main.
       if exclusions and not name:match("^refs/") then
         return nil, "Use fully qualified source refs with exclusions in remote.origin.fetch before changing sources"
       end
-      extra[#extra + 1] = "+" .. name .. ":" .. prefix .. name
-      tracking[#tracking + 1] = force .. prefix .. name .. ":" .. dest
+      local staged = stage_source(ns, name, shorthand, #extra + 1)
+      extra[#extra + 1] = "+" .. name .. ":" .. staged
+      tracking[#tracking + 1] = force .. staged .. ":" .. dest
     elseif spec:find(":.") and not spec:match("^[^:]+:refs/[^/*:]+/") then
       return nil, "Use a fully qualified destination in remote.origin.fetch before changing sources"
     end
@@ -1472,9 +1476,14 @@ local function check_tracking_paths(dir, source, ignore_case, unresolved)
     return mapped
   end
 
-  local prefix = source.ns .. (#source.extra == 0 and "heads/" or "tracking/")
   local format = "--format=%(refname)%09%(objectname)%09%(symref)"
-  local refs = M.read_objects(dir, { "for-each-ref", format, prefix, "refs/remotes/" })
+  local args = { "for-each-ref", format, "refs/remotes/" }
+  if #source.extra == 0 then
+    args[#args + 1] = source.ns .. "heads/"
+  else
+    Util.list_extend(args, { source.ns .. "mapped/", source.ns .. "short/" })
+  end
+  local refs = M.read_objects(dir, args)
   if not refs or not refs.ok or refs.truncated then
     return false, "Could not list tracking refs before changing sources"
   end
@@ -1484,7 +1493,7 @@ local function check_tracking_paths(dir, source, ignore_case, unresolved)
     if not ref or not M.is_full_sha(oid) then
       return false, "Could not read a tracking ref before changing sources"
     end
-    if ref:sub(1, #prefix) == prefix then
+    if ref:sub(1, #source.ns) == source.ns then
       if not excluded(ref) then
         for _, m in ipairs(mappings) do
           local dest = mapped_ref(m.from, m.to, ref)
@@ -1782,6 +1791,15 @@ function M.adopt_source(plugin, source, dry_run)
     return false, err
   end
   ok, err = copy(source.tracking, true)
+  if not ok and err then
+    -- Git names the private refs in a destination conflict. Each shorthand's
+    -- number is the position of its first fetch refspec in source.extra.
+    local prefix = source.ns:gsub("([^%w])", "%%%1")
+    err = err:gsub(prefix .. "short/(%d+)", function(index)
+      local spec = source.extra[tonumber(index)]
+      return spec and spec:match("^%+([^:]+):")
+    end)
+  end
   if not ok or dry_run then
     return ok, err
   end

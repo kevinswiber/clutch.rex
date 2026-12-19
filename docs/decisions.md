@@ -871,11 +871,14 @@ commands to ordinary updates and retains the existing second fetch when
 exclusions would hide selector refs. It avoids an unguarded second remote
 fetch between the spelling check and tag publication.
 
-Git can resolve `release` to a tag and `release/next` to a branch. During
-an ordinary Update with an unchanged URL, give each distinct exact shorthand
-source a numbered ref so those paths cannot collide. The first fetch keeps
-fully qualified sources under their original names so an exact mapping and
-a wildcard mapping can still agree on the same source and destination.
+Git can resolve `release` to a tag and `release/next` to a branch. Give each
+distinct exact shorthand source a numbered ref so those paths cannot collide,
+including when the URL changes ([#72](https://github.com/kevinswiber/clutch.rex/issues/72)).
+Reuse that ref for repeated mappings of the same source. If the local import
+fails on a URL change, show the configured names in place of the numbers
+in Git's message. The first fetch keeps fully qualified sources under their
+original names so an exact mapping and a wildcard mapping can still agree
+on the same source and destination.
 The separate fetch for excluded exact sources numbers every such source.
 
 When replaying those mappings, resolve `tags/release` as `refs/tags/release`
@@ -1003,10 +1006,11 @@ the switch before tags are added.
 Use the checkout's `remote.origin.fetch` for that local import. Pruning all
 of `origin/*` against just the fetched heads could delete a live pull
 request and create an excluded branch. The default mapping can reuse the
-private heads. For custom mappings, stage their sources under a separate
-`tracking/` subtree in the same fetch. Only the private heads and tags
-can supply an update target. Apply the original destinations, force flags
-and exclusions together in the local fetch from that subtree. This limits
+private heads. For custom mappings, stage fully qualified names and wildcard
+matches under `mapped/` and exact shorthand names under `short/`. Check both
+sets of destinations together before checkout. Only the private heads and
+tags can supply an update target. Apply the original destinations, force flags
+and exclusions together in the local fetch from those refs. This limits
 pruning to mapped remote-tracking refs. An existing origin with no mapping
 keeps its refs. A missing origin gets Git's default mapping alongside
 any mappings from the user's global Git config.
