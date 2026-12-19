@@ -267,6 +267,24 @@ for _, mode in ipairs({ "api", "script" }) do
   end)
 end
 
+T.test("a rejected selection cannot trigger a reload on an unreadable build record", function()
+  local base = Util.join(T.tmp, "rejected")
+  local config = setup(base, { { name = "known", virtual = true } }, T.options(base))
+  local guard = Util.join(Job.dir(), "install-missing")
+  local previous = "0\nprevious\n"
+  assert(Fs.write_file(guard, previous))
+  assert(Fs.write_file(Builds.path(), ""))
+
+  local code, reloads, last = script("sync", config, { plugin = "known,typo" })
+  T.assert_eq(code, 1)
+  T.assert_true(last.summary:find("typo", 1, true), last.summary)
+  T.assert_eq(reloads, 0, "no operation started")
+  T.assert_eq(last.changed, false)
+  T.assert_eq(#Manage.changes(), 0)
+  T.assert_eq(Fs.read_file(guard), previous, "the failed selection was not an install attempt")
+  T.assert_eq(Fs.read_file(Builds.path()), "")
+end)
+
 T.test("an unreadable build record survives Clean and a fresh config load", function()
   local base, name = Util.join(T.tmp, "record-read"), "records"
   local repo = T.make_repo(name, name)

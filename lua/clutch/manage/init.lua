@@ -1915,18 +1915,40 @@ local function locked(fn, fields, on_busy)
       -- This call took the lock (it isn't one of Sync's steps re-entering it): it owns the
       -- acquisition's change list and hands it on. Tied to the hold, not to a counter.
       local outermost = hold.depth == 1
-      -- Only a build from the review can change checkout files. It gets
-      -- the usual before/after comparison, including on failure.
-      local compare_state = fn ~= revision_unlocked or (opts and opts.action == "build")
-      local before_ok, before
       if outermost then
         last_changes = hold.changes
         Builds.reset()
         Lock.reset()
-        -- The state a config load reads, before anything changes (see the top of this file).
-        if compare_state then
-          before_ok, before = pcall(State.snapshot)
+      end
+      -- Rejected names start no operation. Even an unreadable snapshot must
+      -- not cause a reload (and possibly an automatic install) in that case.
+      local selection
+      if fn ~= clean_unlocked and fn ~= revision_unlocked then
+        selection = select_plugins(opts)
+        -- Restore and Sync include clutch.rex only in the steps that
+        -- manage it. It cannot be installed or built on its own.
+        if outermost and selection.named[Me.NAME] and (fn == install_unlocked or fn == build_unlocked) then
+          selection.failed[1] = { name = Me.NAME, error = "Use Update clutch.rex to manage this checkout" }
         end
+        if #selection.failed > 0 then
+          local result = empty(fields)
+          result.failed = selection.failed
+          if fn == sync_unlocked then
+            result = stopped_sync(result)
+          end
+          result.invalid_selection = true
+          if outermost then
+            result.changes = {}
+          end
+          return result
+        end
+      end
+      -- Only a build from the review can change checkout files. It gets
+      -- the usual before/after comparison, including on failure.
+      local compare_state = fn ~= revision_unlocked or (opts and opts.action == "build")
+      local before_ok, before
+      if outermost and compare_state then
+        before_ok, before = pcall(State.snapshot)
       end
       --- Add what differs on disk now from the first snapshot to the acquisition's list. Runs on
       --- both exits, after a lost lock too (a difference the new owner made costs one reload).
@@ -1951,24 +1973,6 @@ local function locked(fn, fields, on_busy)
       local ok, res = pcall(function()
         if fn == revision_unlocked then
           return fn(opts)
-        end
-        local selection
-        if fn ~= clean_unlocked then
-          selection = select_plugins(opts)
-          -- Restore and Sync include clutch.rex only in the steps that
-          -- manage it. It cannot be installed or built on its own.
-          if outermost and selection.named[Me.NAME] and (fn == install_unlocked or fn == build_unlocked) then
-            selection.failed[1] = { name = Me.NAME, error = "Use Update clutch.rex to manage this checkout" }
-          end
-          if #selection.failed > 0 then
-            local result = empty(fields)
-            result.failed = selection.failed
-            if fn == sync_unlocked then
-              result = stopped_sync(result)
-            end
-            result.invalid_selection = true
-            return result
-          end
         end
         -- Plugins installed before build tracking get a record before anything changes them,
         -- and plugins this operation installed without a `build` get one afterwards. (Each
