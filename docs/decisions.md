@@ -4286,3 +4286,89 @@ would not.
 - Block plugins are tried on Windows.
 - Authors ask to declare programs in metadata.
 - The config-load record retires.
+
+## 47. A strict check starts its Git commands together
+
+**Status:** Active (2026-12-19). Issue #103.
+
+**Goal:** More approved or locked plugins fit in the five seconds of a config load, with every
+check still made, on the same checkout, between the same two points of the load.
+
+**What we measured** (Rex 1.1.0-snapshot.3518; a Mac with 14 cores and Git 2.54; a Windows 11
+ARM64 VM with 4 vCPUs and Git 2.55.0.windows.3; one config load, counted at `rex.exec`):
+
+- With `security.require_revision_approval` an eager plugin costs 8 Git commands and a lazy one
+  5. A plugin that has a metadata file costs 12 and 9: `Strict.clean` runs before the metadata
+  is read, again in `Loader.hold_back_unbuilt`, and again when the plugin loads. With
+  `strict_lockfile` alone the counts are 3 and 1, or 6 and 4 with a metadata file.
+- The time is Git starting. `git --version`, which opens no repository, takes 9.5 ms on the Mac
+  and 35 ms on Windows. A `git status` takes 10.5 and 36. Through the native helper's `exec`
+  (decision 41) a command takes about 60 ms on Windows.
+- One load cost 106 ms for each approved eager plugin on the Mac and about 340 ms on Windows,
+  or 500 ms there with the native helper. That is 14 plugins in five seconds on that machine.
+- The three commands of one `Strict.clean`, started together: 31 to 12 ms on the Mac, 110 to
+  58 ms on Windows. The checks of all plugins in `hold_back_unbuilt`, started together: 5 ms
+  for each plugin on the Mac, and nothing more on Windows, where starting processes is the
+  limit.
+- `rex.exec.start` followed by `wait()` returns the same `ok`, `code`, `stdout`, `stderr` and
+  `timed_out` as `rex.exec`, on Rex 1.0.1 and on the snapshot.
+
+**Options considered:**
+
+- Drop the check at the load when `hold_back_unbuilt` made it. Not taken: `init` hooks and the
+  plugins loaded earlier run in between, and a module read during a config load skips the blob
+  comparison (decision 24). That check is the only one that sees what they did.
+- For a plugin with a metadata file, drop the check in `hold_back_unbuilt`. Open: only
+  clutch.rex's own code and other plugins' metadata run between the two. Saves 3 commands.
+- Start `remote get-url` and `ls-tree` for all plugins before the metadata is read. Open: the
+  tree would be listed before the origin answer is in.
+- One `git status` for both questions, with the `.lua` filter in Lua. Open: the listing names
+  every ignored file, so it needs a limit, and the match moves from Git's pathspec to our code.
+- Have the native helper make the checks. It pays the same start cost while it runs Git, and
+  pure Lua has to stay complete.
+- Start the checks of all eager plugins before the first one loads. Rejected: that is the
+  first option under another name.
+- Start the commands of one check together, and the checks of `hold_back_unbuilt` together.
+  Chosen.
+
+**Decision:**
+
+- `Strict.clean` starts its two or three commands, then reads the answers in the order it used
+  to ask them. The first failure in that order is the verdict, as before. All of them are
+  waited for, also after a failure and when a start, a wait or the caller's code raises: the
+  error goes on once nothing is left running, and no further verdict is given.
+- `Strict.check_all` makes `Strict.check` for a list of plugins, with at most
+  `Strict.TOGETHER` (4) plugins' commands under way. More gave nothing on either machine.
+  `Loader.hold_back_unbuilt` uses it. No `init`, module or metadata of any plugin runs inside
+  that loop.
+- The check when a plugin loads stays one plugin at a time. So does every other caller of
+  `Strict.check`.
+- A started command goes through `Git.exec` and `Process.exec` with `wait = false`
+  (`Git.begin`, `Process.begin`). A test that counts Git commands or stands in for one sees
+  it there, as it sees a command that is waited for.
+- A command that didn't start, gave no answer, failed, ran out of time or was cut short is
+  never "clean". Rex reports a command that ran out of time as failed (`ok = false`, on 1.0.1
+  and on the snapshot). The check asks `timed_out` too.
+- A started command gets the options of the same command when it is waited for, all but
+  `wait`.
+- Outside Rex, and with a stand-in for commands (`Process._backend`), nothing runs beside Lua.
+  A started command has finished when the call returns, so the order of the answers is the
+  only difference.
+
+**Measured after** (the whole load, for each plugin): approved and eager 106 to about 60 ms
+on the Mac and 340 to about 235 ms on Windows, or 500 to 314 ms with the native helper.
+Approved and lazy 62 to 38 ms and 215 to 167 ms. Approved, eager, with a `clutch.lua` 159 to
+93 ms and 498 to 347 ms. About 21 approved eager plugins fit in five seconds on the Windows
+machine.
+
+**Trade-offs:**
+
+- When the first command already fails, the other two run anyway.
+- Up to 12 Git processes run at once in `hold_back_unbuilt`, and twice as many processes on
+  Windows with the native helper.
+- Two `git status` in one checkout can both try to refresh the index. The one that loses the
+  lock skips the refresh. Neither answer changes.
+- The command counts are as before. Windows gains about a third, not the Mac's half.
+
+**Revisit if** one of the open options is decided, Rex gets a way to ask Git several questions
+in one process, or a machine shows `Strict.TOGETHER` to be too many or too few.

@@ -636,18 +636,23 @@ function M.hold_back_unbuilt()
   if Approval.enabled() then
     -- Decide before init or lazy registration, including when pkg.enabled
     -- is false. A plugin must not initialize with a held dependency either.
+    local unchecked = {}
     for _, plugin in pairs(Config.plugins) do
       if Approval.required(plugin) and not plugin._.held_back then
         if not plugin._.installed then
           plugin._.held_back = "Review and approve installation first"
         else
-          local ok, err = Strict.check(plugin)
-          if not ok then
-            plugin._.held_back = err
-          end
+          unchecked[#unchecked + 1] = plugin
         end
       end
     end
+    -- No `init`, module or metadata of any plugin runs from here to the last verdict, so the
+    -- checks of several plugins can be under way at once (`Strict.check_all`).
+    Strict.check_all(unchecked, function(plugin, ok, err)
+      if not ok then
+        plugin._.held_back = err
+      end
+    end)
     local changed = true
     while changed do
       changed = false
