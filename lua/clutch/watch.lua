@@ -132,7 +132,7 @@ end
 ---@field alive? fun(pid: number): boolean (default: `Job.alive`)
 
 --- Follow a run until it ends. Returns 0 when it succeeded, 1 otherwise.
----@param o? {id?: string, back_client?: string, desktop_record?: string, host?: string, pane?: boolean, keys?: boolean, blocked?: string, follow?: boolean} follow returns a completed background job to another view
+---@param o? {id?: string, back_client?: string, desktop_record?: string, host?: string, pane?: boolean, keys?: boolean, blocked?: string, blocked_items?: (string|ClutchPaneItem)[], follow?: boolean} follow returns a completed background job to another view
 ---@param env? ClutchWatchEnv
 ---@param refocus? fun(sleep?: fun(seconds: number)) shared across the steps of one viewer
 ---@return integer
@@ -235,7 +235,14 @@ function M.main(o, env, refocus)
   if pane then
     local title = "Plugins: " .. (M.TITLES[st and st.cmd] or "Background Run")
     write(Pane.start(Pane.host_title(title, o.host)))
-    if blocked then
+    if o.blocked_items then
+      -- The review pane handed us a completed decision and the task that
+      -- could not start. Keep both above the other run's output.
+      for _, line in ipairs(Pane.layout(o.blocked_items, math.max(1, (columns() or width) - 1))) do
+        write(line .. "\n")
+      end
+      write(YELLOW .. "Another operation held the lock. Try again once it finishes." .. RESET .. "\n")
+    elseif blocked then
       write(YELLOW .. blocked .. RESET .. "\n")
     end
     local notes = {}

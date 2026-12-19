@@ -165,6 +165,12 @@ For example, `rex -S ubuntu do clutch_status --json` selects Ubuntu directly.
 | **Plugins: Restore from Lockfile** | `rex do clutch_restore --json` | Return to the commits in `clutch-lock.json`. |
 | **Plugins: Sync** | `rex do clutch_sync --json` | Install missing plugins, remove unused directories when permitted, update plugins, and finish pending builds. |
 
+With revision approval enabled, **Plugins: Review Plugin Revisions…**
+shows remaining reviews, builds and approved changes on this host.
+After a decision, use `n` for the next review or a task's number to
+inspect it. You can come back to a build later. An approved Install,
+Update or Restore still needs a [separate action](docs/operations.md#review-and-decide).
+
 **Before cleaning**, run `rex do clutch_clean dry_run=true --json` to see which
 directories **Clean Unused** or **Sync** would remove. **Sync** normally cleans the whole
 plugin directory even when you name one plugin. With explicit dependencies

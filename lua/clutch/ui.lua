@@ -245,54 +245,39 @@ local function start_review(ctx, args)
   M.show_started("Plugins: Revision " .. args.plugin, result, ctx, args)
 end
 
--- One primary action per managed plugin. Put initial decisions first,
--- then pending builds, then optional reviews. Other targets and revocation
--- stay available in the plugin's management menu.
+-- Highlight each remaining task and keep optional reviews available.
 function M.show_revisions(ctx, status)
   status = status or Host.call(ctx, "status")
   local rows, by_id = {}, {}
-  for _, p in ipairs(status.plugins) do
-    if p.revision and not (p.local_plugin or p.dev or p.virtual or p.me) then
-      local action, target, label, rank = "review", "current", "Review installed", 4
-      local proposal, operation = Review.proposal_label(p)
-      if not p.installed and not proposal then
-        target, label, rank = "install", "Review install", 1
-      elseif p.needs_approval then
-        rank = 1
-      elseif p.needs_build and p.revision_grant and p.has_build then
-        action, label, rank = "build", "Build approved revision", 2
-      elseif proposal then
-        target, label, rank = p.approved_proposal.target, "Recheck " .. operation, 3
-      elseif not p.pin then
-        target, label = "update", "Check for changes"
+  local tasks, counts = Review.tasks(status.plugins, true)
+  for _, task in ipairs(tasks) do
+    local p = task.plugin
+    local action = task.kind == "builds" and "build" or "review"
+    local id = (task.hint and "recheck" or action) .. ":" .. p.name
+    by_id[id] = {
+      action = action,
+      target = task.target,
+      plugin = p.name,
+      site = status.review_site,
+      grant = action == "build" and p.revision_grant or nil,
+    }
+    local subtitle = p.revision_hold or p.needs_build or plugin_subtitle(p)
+    local detail = plugin_flag(p)
+    if task.hint then
+      if not p.installed or not p.revision_hold then
+        subtitle = task.hint
       end
-      local subtitle = p.revision_hold or p.needs_build or plugin_subtitle(p)
-      local detail = plugin_flag(p)
-      if rank == 3 then
-        if not p.installed or not p.revision_hold then
-          subtitle = proposal
-        end
-        if not p.installed or not detail then
-          detail = "approved"
-        end
+      if not p.installed or not detail then
+        detail = "approved"
       end
-      local id = action .. ":" .. p.name
-      by_id[id] = {
-        action = action,
-        target = action == "review" and target or nil,
-        plugin = p.name,
-        site = status.review_site,
-        grant = action == "build" and p.revision_grant or nil,
-        rank = rank,
-      }
-      rows[#rows + 1] = {
-        id = id,
-        title = label .. " · " .. p.name,
-        subtitle = subtitle,
-        icon = action == "build" and "gear" or "branch",
-        detail = detail,
-      }
     end
+    rows[#rows + 1] = {
+      id = id,
+      title = task.label .. " · " .. p.name,
+      subtitle = subtitle,
+      icon = action == "build" and "gear" or "branch",
+      detail = detail,
+    }
   end
   if #rows == 0 then
     return M.show_report("Plugin revisions", {
@@ -303,14 +288,8 @@ function M.show_revisions(ctx, status)
       },
     }, ctx)
   end
-  table.sort(rows, function(a, b)
-    local x, y = by_id[a.id], by_id[b.id]
-    if x.rank ~= y.rank then
-      return x.rank < y.rank
-    end
-    return x.plugin < y.plugin
-  end)
-  local choice = pick(ctx, "Review Plugin Revisions", rows, "Choose a plugin · More targets in Plugins: Manage")
+  local hint = Review.task_summary(counts) or "Choose a plugin · More targets in Plugins: Manage"
+  local choice = pick(ctx, "Review Plugin Revisions", rows, hint)
   local args = by_id[choice]
   if args then
     start_review(ctx, args)
@@ -1063,15 +1042,8 @@ end
 ---@param ctx? ClutchContext the context of the action showing this (see `M.show_plugin_detail`)
 function M.show_home(ctx)
   local st = Host.call(ctx, "status")
-  local loaded, lazy_count, missing, unbuilt, pending, approved = 0, 0, 0, 0, 0, 0
+  local loaded, lazy_count, missing, unbuilt = 0, 0, 0, 0
   for _, p in ipairs(st.plugins) do
-    local proposal = Review.proposal_label(p)
-    if proposal then
-      approved = approved + 1
-    end
-    if p.needs_approval or (p.revision and not p.installed and not proposal) then
-      pending = pending + 1
-    end
     if not p.installed then
       missing = missing + 1
     elseif p.needs_build then
@@ -1157,12 +1129,13 @@ function M.show_home(ctx)
     { id = "reload", title = "Reload Rex Config", subtitle = "Run `rex config reload`", icon = "gear" },
   }
   if st.review_site then
+    local tasks, counts = Review.tasks(st.plugins)
     table.insert(items, 2, {
       id = "revisions",
       title = "Review Plugin Revisions…",
-      subtitle = approved > 0 and (tostring(approved) .. " approved · Run Install, Update or Restore separately")
+      subtitle = #tasks > 0 and Review.task_summary(counts, counts.reviews > 0)
         or "Review changes, approve a revision or build it",
-      detail = pending > 0 and (tostring(pending) .. " to review") or nil,
+      detail = counts.reviews > 0 and (tostring(counts.reviews) .. " to review") or nil,
       icon = "branch",
     })
   end

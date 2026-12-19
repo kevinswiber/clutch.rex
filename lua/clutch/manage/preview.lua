@@ -32,7 +32,7 @@ end
 
 -- Only the configured source, never Git's diagnostics, a credential-bearing
 -- authority, query string or fragment. Omit ambiguous URLs altogether.
-local function source(url)
+function M.source(url)
   local scheme, authority, path = url:match("^([%a]+://)([^/]*)(/.*)$")
   if not scheme then
     if url:match("^git@[^:/]+:.+") then
@@ -293,7 +293,7 @@ function M.review(plugin, current, target, from_empty)
   local preview = {
     name = plugin.name,
     host = M.host(),
-    source = source(plugin.url),
+    source = M.source(plugin.url),
     build = M.build(plugin.build),
     current = current,
     target = target,
@@ -320,7 +320,7 @@ function M.compare(plugin, ns)
   local preview = {
     name = plugin.name,
     host = M.host(),
-    source = source(plugin.url),
+    source = M.source(plugin.url),
     build = M.build(plugin.build),
     current = current,
     target = target.commit,

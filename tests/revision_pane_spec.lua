@@ -249,6 +249,7 @@ local function keys_in(chunks, during_job)
           {
             name = "null",
             installed = true,
+            revision = true,
             full_commit = sha,
             revision_grant = grant,
             has_build = true,
@@ -282,6 +283,9 @@ T.test("a command must be the only key in its input batch", function()
   eq(keys_in({ "ay", "y" }), "")
   eq(keys_in({ "a", "yes" }), "")
   eq(keys_in({ "a", "y", "Build" }), "approve")
+  eq(keys_in({ "a", "y", "1", "B" }), "approve,build")
+  eq(keys_in({ "a", "y", "1B" }), "approve")
+  eq(keys_in({ "a", "y", "1", "t" }), "approve")
   eq(keys_in({ "skip" }), "")
   eq(keys_in({ "a", "n", "s" }), "skip")
 end)
@@ -479,6 +483,226 @@ T.test("a lost status reply or changed installation preserves success without of
   end
 end)
 
+T.test("the remaining list keeps skipped reviews, approved proposals and deferred builds separate", function()
+  local function tasks()
+    return {
+      { name = "null", installed = true, revision = true, needs_approval = true },
+      { name = "missing", installed = false, revision = true },
+      {
+        name = "later",
+        url = "https://user:SECRET@example.invalid/team/repo?token=SECRET#SECRET",
+        installed = true,
+        revision = true,
+        full_commit = sha,
+        revision_grant = grant,
+        has_build = true,
+        needs_build = "pending",
+        approved_proposal = { target = "update", commit = ("e"):rep(40) },
+      },
+      { name = "dev", dev = true, revision = true },
+    }
+  end
+  local function replay(input, change)
+    local o, e, calls, out = viewer(input)
+    local invoke, reads = e.invoke, 0
+    e.owns = function()
+      return not e.lost_focus
+    end
+    e.invoke = function(name, args)
+      if name == "clutch_status" then
+        reads = reads + 1
+        local plugins = tasks()
+        if change then
+          change(e, plugins, reads)
+        end
+        return { review_site = e.other_site or "local", plugins = plugins }
+      end
+      return invoke(name, args)
+    end
+    local watch = e.watch
+    e.watch = function(request)
+      if #calls == 2 then
+        return 0, nil -- close the next job without making any decision
+      end
+      return watch(request)
+    end
+    eq(Review.main(o, e), 0, out())
+    return calls, out()
+  end
+  local calls, output = replay({ "s", "3", "t", "4", "t", "q" })
+  eq(#calls, 1, output)
+  check(output:find("2 to review · 1 approved to apply · 1 to build", 1, true), output)
+  check(output:find("Review install · missing", 1, true), output)
+  check(not output:find("[n] Review next · null", 1, true), output)
+  check(output:find("[B] Build later", 1, true), output)
+  check(output:find("https://example.invalid/team/repo", 1, true), "show the same source as Preview")
+  check(not output:find("SECRET", 1, true), "task details exposed private URL fields")
+  check(output:find("Run Update separately", 1, true), output)
+  calls = replay({ "s", "3", "B" })
+  eq(#calls, 2)
+  eq(calls[2].plugin, "later")
+  eq(calls[2].action, "build")
+  eq(calls[2].site, "local")
+  eq(calls[2].grant, grant)
+  eq(calls[2].token, nil)
+  calls = replay({ "s", "n" })
+  eq(calls[2].plugin, "missing")
+  eq(calls[2].action, "review")
+  eq(calls[2].target, "install")
+  calls = replay({ "s", "4", "r" })
+  eq(calls[2].plugin, "later")
+  eq(calls[2].action, "review")
+  eq(calls[2].target, "update")
+  for _, mode in ipairs({ "grant", "commit", "gone", "focus", "site" }) do
+    calls, output = replay({ "s", "3", "B", "q" }, function(env, plugins, reads)
+      if reads == 3 then
+        if mode == "focus" then
+          env.lost_focus = true
+        elseif mode == "grant" then
+          plugins[3].revision_grant = ("d"):rep(64)
+        elseif mode == "commit" then
+          plugins[3].full_commit = ("b"):rep(40)
+        elseif mode == "gone" then
+          plugins[3].needs_build = nil
+        else
+          env.other_site = "changed"
+        end
+      end
+    end)
+    eq(#calls, 1, mode)
+    check(output:find("Skipped this review", 1, true), output)
+    check(output:find("Tasks changed or unavailable", 1, true), output)
+  end
+end)
+
+T.test("an owned pane can resume after losing focus while a worker ran", function()
+  for _, returns in ipairs({ true, false }) do
+    local o, e, calls, out = viewer({ "a", "approve", "B", "q" })
+    local invoke, wait = e.invoke, e.wait
+    local focused = true
+    e.owns = function(_, _, allow_unfocused)
+      return focused or allow_unfocused
+    end
+    e.wait = function()
+      local key = wait()
+      if key == "B" then
+        focused = returns
+      end
+      return key
+    end
+    e.invoke = function(name, args)
+      if name == "clutch_status" then
+        return {
+          review_site = o.site,
+          plugins = {
+            {
+              name = "null",
+              installed = true,
+              revision = true,
+              full_commit = sha,
+              revision_grant = grant,
+              has_build = true,
+              needs_build = #calls == 1 and "pending" or nil,
+            },
+          },
+        }
+      end
+      if args.action == "approve" then
+        focused = false
+      end
+      return invoke(name, args)
+    end
+    eq(Review.main(o, e), 0)
+    check(out():find("[B] Build null", 1, true), out())
+    eq(#calls, returns and 2 or 1)
+    if returns then
+      eq(calls[2].action, "build")
+      eq(calls[2].grant, grant)
+    else
+      check(out():find("Tasks changed or unavailable", 1, true), out())
+    end
+  end
+end)
+
+T.test("losing ownership after approval keeps the outcome and hides every follow-up", function()
+  local o, e, calls, out = viewer({ "a", "approve", "B", "n", "1", "q" })
+  local invoke = e.invoke
+  e.owns = function()
+    return #calls == 0
+  end
+  e.invoke = function(name, args)
+    if name == "clutch_status" then
+      return {
+        review_site = "local",
+        plugins = {
+          {
+            name = "null",
+            installed = true,
+            revision = true,
+            full_commit = sha,
+            revision_grant = grant,
+            has_build = true,
+            needs_build = "pending",
+          },
+          { name = "another", installed = true, revision = true, needs_approval = true },
+        },
+      }
+    end
+    return invoke(name, args)
+  end
+  eq(Review.main(o, e), 0, out())
+  eq(#calls, 1)
+  check(out():find("Approved. Build required.", 1, true), out())
+  check(not out():find("[B] Build", 1, true) and not out():find("Review next", 1, true), out())
+end)
+
+T.test("a failed follow-up identifies both the completed decision and the requested task", function()
+  for _, refused in ipairs({ true, false }) do
+    local o, e, calls, out = viewer({ "s", "n", "q" })
+    local invoke = e.invoke
+    e.invoke = function(name, args)
+      if name == "clutch_status" then
+        return { review_site = o.site, plugins = { { name = "other", installed = false, revision = true } } }
+      end
+      if #calls > 0 then
+        eq(args.plugin, "other")
+        eq(args.action, "review")
+        if refused then
+          return { started = false, error = "worker refused" }
+        end
+        return nil, "reply lost"
+      end
+      return invoke(name, args)
+    end
+    eq(Review.main(o, e), 1)
+    eq(#calls, 1)
+    local stopped = assert(out():match("Plugin review stopped.*"))
+    check(stopped:find("Skipped this review", 1, true), stopped)
+    check(stopped:find("Review install · other", 1, true), stopped)
+    check(stopped:find(refused and "Not started" or "Start unconfirmed", 1, true), stopped)
+    check(stopped:find(refused and "worker refused" or "reply lost", 1, true), stopped)
+  end
+end)
+
+T.test("paging through tasks starts nothing and preserves the installed review shortcut", function()
+  local o, e, calls, out = viewer({ "s", "m", "1", "t", "p", "q" })
+  local invoke = e.invoke
+  e.invoke = function(name, args)
+    if name == "clutch_status" then
+      local plugins = { { name = "z", installed = true, needs_approval = true, revision = true } }
+      for i = 1, 5 do
+        plugins[#plugins + 1] = { name = "missing" .. i, installed = false, revision = true }
+      end
+      return { review_site = "local", plugins = plugins }
+    end
+    return invoke(name, args)
+  end
+  eq(Review.main(o, e), 0, out())
+  eq(#calls, 1)
+  check(out():find("[n] Review next · z", 1, true), out())
+  check(out():find("[r] Review installed · z", 1, true), out())
+end)
+
 T.test("a busy decision follows its blocker as a read-only run", function()
   local o, e, _, _, st = viewer({ "s" })
   local blocked
@@ -496,6 +720,59 @@ T.test("a busy decision follows its blocker as a read-only run", function()
   eq(blocked.id, "other")
   eq(blocked.blocked, "revision")
   eq(blocked.follow, false)
+end)
+
+T.test("the blocker pane keeps the completed decision and names the follow-up that did not start", function()
+  local id = assert(Job.reserve())
+  assert(Job.write_run(id, { cmd = "sync", state = "finished", ok = true, finished_at = 1, summary = "other run" }))
+  assert(Fs.write_file(Job.exit_path(id), "0"))
+  for _, build in ipairs({ true, false }) do
+    local o, e, calls, out = viewer(build and { "a", "approve", "B", "q" } or { "s", "n", "q" })
+    local invoke, watch = e.invoke, e.watch
+    local blocker = build and id or "pruned"
+    local start, requests = nil, 0
+    e.invoke = function(name, args)
+      if name == "clutch_status" then
+        local plugin = build
+            and {
+              name = "null",
+              installed = true,
+              revision = true,
+              full_commit = sha,
+              revision_grant = grant,
+              has_build = true,
+              needs_build = "pending",
+            }
+          or { name = "other", installed = false, revision = true }
+        return { review_site = o.site, plugins = { plugin } }
+      end
+      if #calls > 0 then
+        requests = requests + 1
+        eq(args.action, build and "build" or "review")
+        eq(args.plugin, build and "null" or "other")
+        return { started = false, busy = true, blocker = blocker }
+      end
+      return invoke(name, args)
+    end
+    e.watch = function(a, env, refocus)
+      if a.id ~= blocker then
+        return watch(a)
+      end
+      eq(a.follow, false)
+      start = #out() + 1
+      return Watch.main(a, env, refocus)
+    end
+    eq(Review.main(o, e), 0, out())
+    eq(#calls, 1)
+    eq(requests, 1)
+    local pane = out():sub(assert(start))
+    check(pane:find("null · server", 1, true), pane)
+    check(pane:find(build and "Approved. Build required." or "Skipped this review", 1, true), pane)
+    local task = build and "Build approved revision · null" or "Review install · other"
+    local at = assert(pane:find("Not started · " .. task, 1, true), pane)
+    check(at < assert(pane:find(build and "other run" or "No background run pruned", 1, true)), pane)
+    check(not pane:find("Start unconfirmed", 1, true), pane)
+  end
 end)
 
 T.test("the viewer requires a successful launcher exit and never parses log text", function()

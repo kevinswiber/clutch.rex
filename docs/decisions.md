@@ -3826,6 +3826,12 @@ revision also has a valid grant. Leave Install, Update and Restore as
 separate operations because they resolve their targets again. Keep
 manual tokens available for terminals and picker-only configurations.
 
+Share remaining tasks between the picker and the decision pane. Refresh
+after every decision. Keep skipped reviews visible but out of the next
+review shortcut for this pane. Inspecting a task starts no work. Require
+an explicit review or build choice against the selected installation,
+checkout and current grant. A task list can never supply a decision token.
+
 Check the resolved target on every application, including forced discard,
 Restore and Sync. Require a clean checkout and the matching grant before
 Build. Record a pending build before running it, check again between
