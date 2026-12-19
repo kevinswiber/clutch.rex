@@ -627,15 +627,33 @@ T.test("review: reviews at the same time don't lose each other's record", functi
 end)
 
 --- Whether `shell`, running `line` with `home` as its home directory, sources the loader that
---- `Shell.loader_path` names. Nil when the shell isn't installed.
+--- `Shell.loader_path` names, and what the shell did, for the message of a failure. Nil when the
+--- shell isn't installed.
+---@return boolean? loaded
+---@return string? outcome
 local function sources(shell, line, home)
   local bin = require("helpers.host").tool(shell)
   if not bin then
     return nil
   end
   Fs.write_file(Shell.loader_path(shell), "echo loaded-by-" .. shell .. "\n")
-  local res = Process.exec({ bin, "-c", line }, { env = { HOME = home }, timeout = 10 })
-  return res ~= nil and res.ok and Util.trim(res.stdout) == "loaded-by-" .. shell
+  local res, err = Process.exec({ bin, "-c", line }, { env = { HOME = home }, timeout = 10 })
+  if not res then
+    return false, "it did not run: " .. tostring(err)
+  end
+  local outcome = ("exit %s%s\nstdout: %s\nstderr: %s"):format(
+    tostring(res.code),
+    res.timed_out and ", timed out after 10 seconds" or "",
+    tostring(res.stdout),
+    tostring(res.stderr)
+  )
+  return res.ok and Util.trim(res.stdout) == "loaded-by-" .. shell, outcome
+end
+
+--- Fail unless `shell` loads its hooks with `line` (or isn't installed), and say what it did.
+local function assert_sources(shell, line, home)
+  local loaded, outcome = sources(shell, line, home)
+  assert_true(loaded ~= false, shell .. " loads its hooks with: " .. line .. "\n" .. tostring(outcome))
 end
 
 -- PowerShell dot-sources a .ps1 file, exercised separately in powershell_spec.
@@ -666,7 +684,7 @@ T.test("status: the line for a shell's startup file sources the loader where thi
     for _, sh in ipairs(source_shells) do
       assert_eq(st.snippets[sh], Shell.snippet(sh))
       assert_eq(Shell.loader_path(sh), Util.join(base, "data", "shell", "init." .. sh))
-      assert_true(sources(sh, st.snippets[sh], base) ~= false, sh .. " loads its hooks with: " .. st.snippets[sh])
+      assert_sources(sh, st.snippets[sh], base)
     end
   end)
 
@@ -677,7 +695,7 @@ T.test("status: the line for a shell's startup file sources the loader where thi
     for _, sh in ipairs(source_shells) do
       local line = Shell.snippet(sh)
       assert_eq(line, 'source "$HOME/data/shell/init.' .. sh .. '"')
-      assert_true(sources(sh, line, base) ~= false, sh .. " loads its hooks with: " .. line)
+      assert_sources(sh, line, base)
       -- With another home directory the same line names another file: it is $HOME that is read.
       assert_true(sources(sh, line, Util.join(base, "elsewhere")) ~= true, line)
     end
@@ -709,7 +727,7 @@ T.test("status: the line for a shell's startup file sources the loader where thi
   end)
   for _, sh in ipairs(source_shells) do
     local line = Shell.snippet(sh)
-    assert_true(sources(sh, line, T.tmp) ~= false, sh .. " loads its hooks with: " .. line)
+    assert_sources(sh, line, T.tmp)
   end
 end)
 
