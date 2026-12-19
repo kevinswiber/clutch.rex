@@ -610,6 +610,18 @@ local function status_plugin(res, name)
       "last ran at " .. one_line(p.build.commit) .. (p.build.adopted and " (assumed: not run by clutch.rex)" or "")
     )
   end
+  -- What the last config load did with its block program. Whether Rex runs it is Rex's to say.
+  if type(p.block) == "table" and p.block.declared then
+    fact(
+      "block",
+      one_line(p.block.name)
+        .. " declared ("
+        .. one_line(p.block.program)
+        .. "); rex server status shows whether it runs"
+    )
+  elseif type(p.block) == "table" then
+    fact("block", "not declared: " .. one_line(p.block.reason), p.block.problem and "yellow" or nil)
+  end
 
   if p.commit then
     fact(

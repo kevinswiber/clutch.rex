@@ -814,6 +814,45 @@ T.test("a plugin can't be named after a Windows device or end in a dot there", f
   end)
 end)
 
+T.test("a plugin's block program isn't declared on Windows, and the plugin says why", function()
+  local Block = require("clutch.core.block")
+  local Loader = require("clutch.core.loader")
+  local calls, logs = {}, {}
+  local plugin =
+    { name = "weather.rex", dir = "C:/p/weather.rex", block = "bin/weather-block", _ = { installed = true } }
+  -- A path Windows reads as something else is wrong before anything else is asked.
+  local odd = { name = "odd.rex", dir = "C:/p/odd.rex", block = "C:x", _ = { installed = true } }
+  local saved = { Block._declare, Config.plugins, Util.log }
+  Block._declare = function(entry)
+    calls[#calls + 1] = entry
+  end
+  Config.plugins = { [plugin.name] = plugin, [odd.name] = odd }
+  Util.log = function(level, msg)
+    logs[#logs + 1] = level .. " " .. msg
+  end
+  local ok, err = pcall(on, true, nil, function()
+    Block.reset()
+    Block.declare_all(setmetatable({
+      in_config_load = function()
+        return true
+      end,
+    }, { __index = Loader }))
+  end)
+  Block._declare, Config.plugins, Util.log = saved[1], saved[2], saved[3]
+  if not ok then
+    error(err, 0)
+  end
+  T.assert_eq(#calls, 0)
+  local state = plugin._.block
+  T.assert_true(state.problem and state.unsupported, Util.inspect(state))
+  T.assert_true(state.reason:find("Windows", 1, true), state.reason)
+  T.assert_true(odd._.block.invalid, Util.inspect(odd._.block))
+  table.sort(logs)
+  T.assert_eq(#logs, 2, Util.inspect(logs))
+  T.assert_true(logs[1]:find("^error Not declaring the block of `odd.rex`"), logs[1])
+  T.assert_true(logs[2]:find("^warn Not starting the blocks of weather.rex: .*Windows"), logs[2])
+end)
+
 T.test("Windows' own words for a missing file count as missing", function()
   on(true, nil, function()
     T.assert_eq(Fs.is_missing("open C:\\x\\y: The system cannot find the file specified.", 1), true)

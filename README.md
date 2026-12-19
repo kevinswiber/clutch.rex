@@ -224,7 +224,8 @@ If `rex keymap` shows the new key but the app still uses the old one, see
 
 To work on a plugin locally, set `dir` to its checkout or add `dev = true` to
 use the copy under `dev.path`. The [sample specs](examples/config-specs/plugins/example.lua)
-show lazy actions, keys, and a virtual plugin for key bindings.
+show lazy actions, keys, a virtual plugin for key bindings, and an experimental
+block plugin.
 You can also group specs in
 `plugins/<group>/init.lua`, put helper modules alongside it, or use a Neovim-style
 `lua/plugins/` directory. Load helpers with `require("plugins.<group>.helper")`.
@@ -260,6 +261,7 @@ You can also group specs in
 | `pin` | boolean | Never update |
 | `submodules` | boolean | Set up Git submodules (default `true`). A plugin with incomplete submodules waits for a successful update or restore before building or loading |
 | `build` | string, list, or function | Run a shell command, argument list or Lua function after install or a change of commit. The plugin doesn't load until its build has succeeded for the commit it's on (see [Build steps](docs/operations.md#build-steps)) |
+| `block` | string, table, or `false` | Experimental, Rex 1.1. Run a program in the plugin's checkout as a Rex block plugin (see [Block plugins](#block-plugins-experimental)) |
 | `actions` | list or function | Rex actions to register (Command Palette and `rex do`) |
 | `keys` | list or function | Key bindings such as `{ "cmd+shift+t", "action_name", args = {...} }` |
 | `settings` / `modes` | table or function | Rex settings and key modes |
@@ -273,6 +275,67 @@ and `modes`, combines `keys`, `actions`, and `dependencies`, and takes the last
 value for other fields. **Plugins: Health Check** reports misspellings and
 invalid types. For editor checks, put `---@type ClutchSpec` above `return` and add
 clutch.rex's [lua/](lua/) directory to the Lua language server's `workspace.library`.
+
+### Block plugins (experimental)
+
+Rex 1.1 can run a plugin's program next to the server as a block plugin. Rex
+hasn't documented this yet, so the field may change. Set `block` to the
+program's path inside the plugin's checkout, as the plugin's README says:
+
+```lua
+return {
+  "owner/weather.rex",
+  build = "make",
+  block = { program = "bin/weather", args = { "--units", "metric" } },
+}
+```
+
+`block = "bin/weather"` is short for `{ program = "bin/weather" }`. The table
+also takes `env` (names and string values) and `settings` (plain data for the
+program). The path has no leading `/` or `~`, no `.`, `..` or `.git`, and no
+backslashes.
+
+clutch.rex declares the program to Rex while the config loads, under the name
+`clutch.` and the plugin's name in lower case. Rex takes a name of at most 64
+bytes, so the plugin's name can have at most 57. It does that only when the
+plugin may load: installed, not held back, `cond` not false, and passing the
+checks of `security.strict_lockfile` and `security.require_revision_approval`
+when those are on. A lazy plugin's program runs too. A plugin with `build`
+also needs a successful build that clutch.rex ran on this machine, with the
+build step it has now and for the commit it is on (a reftable checkout is an
+exception, see below). If **Plugins: Status** says its build was assumed (not
+run by clutch.rex), choose **Rebuild** once from **Manage a Plugin…**. A local
+checkout (`dir` or `dev = true`) needs no build record, so its program runs
+whether or not you have built it.
+
+When a run installs, updates, or builds the plugin, the reload at its end
+restarts the program. Rex also restarts it within about a minute when the
+program file changes. A local checkout's program restarts only at a reload
+after its commit changes, or when the program file changes.
+
+A checkout in Git's reftable format changes two of these rules, since
+clutch.rex can't read its commit from `.git` while the config loads. For a
+plugin with `build`, the build is compared with the checkout's commit only
+when `security.strict_lockfile` or `security.require_revision_approval` is
+on, since their checks read the commit another way. With neither on, a
+successful build with the current build step counts, whatever commit it was
+for. The program of a plugin without `build` restarts only when the program
+file changes.
+
+`rex server status` shows whether the program runs. **Plugins: Status** says
+whether clutch.rex declared it, and why not. **Plugins: Health Check** warns
+about a block it couldn't declare. On Windows and on a Rex without block
+plugins, such as 1.0.1, clutch.rex declares no block, the plugin's Lua loads
+as usual, and Health Check notes it.
+
+Names that start with `clutch.` belong to clutch.rex. Rex keeps the first
+entry with a name. So an entry of your own under such a name wins when your
+config makes it before `setup()`, and Status can't tell. If you declared the
+plugin's program with `rex.plugin` under another name, remove that entry when
+you add `block`, or two copies run. Rex gives each block a state directory
+named after it, so renaming the plugin starts its program with an empty one.
+clutch.rex doesn't check symbolic links in the checkout or whether the program
+is executable. If Rex can't start the program, `rex server status` says so.
 
 ### Letter case in names
 

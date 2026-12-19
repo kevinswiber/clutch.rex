@@ -30,6 +30,13 @@
 ---@field method? string Function on the plugin's main module, called as `require(main)[method](ctx, args)`
 ---@field run? fun(ctx: table, args: table): any
 
+--- Experimental: a program in the plugin's checkout that Rex runs as a block plugin (Rex 1.1).
+---@class ClutchBlockSpec
+---@field program string Plain relative path inside the plugin, e.g. "bin/weather-block"
+---@field args? string[] Arguments after the program
+---@field env? table<string, string> Added to the program's environment
+---@field settings? table Plain data that Rex hands the program when it starts
+
 ---@class ClutchPluginSpec
 ---@field [1]? string "owner/repo", a git URL, or a local path
 ---@field name? string Directory name under the plugin root; letters, digits, `.`, `_`, `-`
@@ -43,6 +50,7 @@
 ---@field init? fun(plugin: table) Runs at startup, before any plugin loads
 ---@field deactivate? fun(plugin: table)
 ---@field build? string|string[]|fun(plugin: table) Runs after install or update
+---@field block? false|string|ClutchBlockSpec Experimental: run a program in the checkout as a Rex block plugin (Rex 1.1)
 ---@field enabled? boolean|fun(): boolean
 ---@field cond? boolean|fun(plugin: table): boolean
 ---@field optional? boolean Only applies if another spec also declares the plugin

@@ -1,4 +1,5 @@
 local Approval = require("clutch.manage.approval")
+local Block = require("clutch.core.block")
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Handlers = require("clutch.core.handlers")
@@ -738,7 +739,8 @@ function M.held_back_now(plugin, seen, activation)
   return true
 end
 
---- Run startup sequence: init hooks -> lazy triggers -> eager plugins in priority order.
+--- Run startup sequence: init hooks -> lazy triggers -> eager plugins in priority order -> block
+--- programs.
 function M.startup()
   M.install_package_loader()
   M.hold_back_unbuilt()
@@ -778,7 +780,11 @@ function M.startup()
     end
   end
 
-  -- 4. Publish the record for Rex servers that hash files.
+  -- 4. Declare block programs, after the eager loads checked their plugins, and before the
+  -- record goes to Rex, so that it has their lines.
+  Block.declare_all(M)
+
+  -- 5. Publish the record for Rex servers that hash files.
   M._started = true
   publish_did()
 end

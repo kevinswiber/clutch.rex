@@ -2202,6 +2202,8 @@ function M.status()
         error = build_rec.error,
         adopted = build_rec.adopted,
       } or nil,
+      -- What the last config load did with its block program (`clutch.core.block`), or nil.
+      block = plugin._.block,
     }
   end
 
@@ -2473,6 +2475,11 @@ function M.health()
             .. "; run Plugins: Sync or Plugins: Build"
         )
       end
+    end
+    -- Only what is wrong with the block itself: the plugin's own state is reported above.
+    local block = plugin._.block
+    if block and block.problem then
+      record(block.unsupported and "info" or "warn", plugin.name, "block not declared: " .. tostring(block.reason))
     end
   end
 

@@ -3,7 +3,8 @@
 -- Build output (compiled helpers, generated files) belongs to one machine, so the records live
 -- in `<state_dir>/builds.json`, not in clutch-lock.json, which users share across machines.
 -- Each entry holds the commit that was built, a fingerprint of the `build` spec, whether the
--- build succeeded, when it ran, and a short error when it failed.
+-- build succeeded, when it ran, how many builds were recorded for the plugin (`seq`), and a short
+-- error when it failed.
 --
 -- A plugin that declares `build` needs a build when its record failed, was made for another
 -- commit, or for a different `build` spec. A plugin with no record at all (installed before
@@ -26,6 +27,7 @@ local Util = require("clutch.core.util")
 ---@field approval? string exact revision and typed build identity when consent is required
 ---@field ok boolean
 ---@field time? integer
+---@field seq? integer counts the builds recorded for this plugin, failed ones too. A pending record carries the previous count, and an adopted one has none
 ---@field error? string
 ---@field adopted? boolean recorded without running a build (see the top of this file)
 ---@field pending? boolean written before an install's checkout moved into place; the build hasn't run (see `M.pending`)
@@ -56,8 +58,25 @@ function M.reset()
   M._read_error = nil
 end
 
---- Missing records are normal on a new installation. A read or decoding error
---- must survive until the caller can report it, without replacing the file.
+--- Whether `records`, builds.json decoded, is a table whose every entry is one. Code that judges
+--- a record indexes it, so a document with a scalar entry is as invalid as one that doesn't decode.
+---@param records any
+---@return boolean
+local function valid(records)
+  if type(records) ~= "table" then
+    return false
+  end
+  for _, rec in pairs(records) do
+    if type(rec) ~= "table" then
+      return false
+    end
+  end
+  return true
+end
+
+--- Missing records are normal on a new installation. A read or decoding error, and a document
+--- with an entry that isn't a table, must survive until the caller can report it, without
+--- replacing the file.
 ---@return table<string, ClutchBuildRecord>? records
 ---@return string? error
 function M.read_disk()
@@ -68,7 +87,7 @@ function M.read_disk()
   end
   if content then
     local ok, records = pcall(Util.json_decode, content)
-    if ok and type(records) == "table" then
+    if ok and valid(records) then
       return records, nil
     end
     err = "invalid build records"
@@ -114,6 +133,18 @@ end
 ---@return ClutchBuildRecord?
 function M.get(name)
   return M.load()[name]
+end
+
+--- The build count in `rec` (`seq`), or nil when it has none: no record, an adopted one, one
+--- written before builds were counted, or a value that isn't a whole number from 0 to 2^53.
+---@param rec any
+---@return integer?
+function M.seq(rec)
+  local seq = type(rec) == "table" and rec.seq or nil
+  if type(seq) ~= "number" or seq ~= seq or seq < 0 or seq >= 2 ^ 53 or seq ~= math.floor(seq) then
+    return nil
+  end
+  return math.floor(seq)
 end
 
 --- Interpret a build the same way when showing it and running it. A list of strings
@@ -214,7 +245,9 @@ end
 
 --- Record the result of running `plugin.build` at `commit`. Returns whether the record was
 --- saved: when it wasn't, the pending record written before the build is still on disk, so the
---- plugin stays held back, and a successful build must not be reported as one.
+--- plugin stays held back, and a successful build must not be reported as one. The record counts
+--- one more build than the one before it (`seq`), so two builds of one commit within a second
+--- still differ (a block's stamp, `clutch.core.block`).
 ---@param plugin table
 ---@param commit string?
 ---@param ok boolean
@@ -233,6 +266,7 @@ function M.record(plugin, commit, ok, err, approval)
     approval = approval,
     ok = ok == true,
     time = os.time(),
+    seq = (M.seq(before) or 0) + 1,
     error = not ok and short_error(err) or nil,
   }
   local sok, serr = M.save()
@@ -248,6 +282,7 @@ end
 --- there yet. Install writes this before moving a new checkout into place, and every build
 --- before it runs, so a run that dies before the build finishes leaves a plugin that needs a
 --- build, not one `adopt` (or an old success record for the same commit) would take as built.
+--- It keeps the previous record's build count (`seq`), which the build's own record then raises.
 --- Callers must not go ahead when this returns false.
 ---@param plugin table
 ---@param commit string?
@@ -262,6 +297,7 @@ function M.pending(plugin, commit)
     ok = false,
     pending = true,
     time = os.time(),
+    seq = M.seq(before),
   }
   local ok, err = M.save()
   if not ok then
