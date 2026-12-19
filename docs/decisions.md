@@ -1894,7 +1894,8 @@ run is detached.
 
 ## 24. `strict_lockfile` rechecks a plugin's checkout before reading new modules
 
-**Status:** Active (2026-12-10). Extended to metadata on 2026-12-15.
+**Status:** Active (2026-12-10). Extended to metadata on 2026-12-15. Corrected coroutine
+detection in [#92](https://github.com/kevinswiber/clutch.rex/issues/92).
 
 **Goal:** Under `security.strict_lockfile`, no module is read from a checkout that differs from
 the locked commit, including modules an already-loaded plugin first requires later, and modules
@@ -1940,8 +1941,11 @@ untracked or ignored `.lua` file, which a module root or `plugin/` could reach).
 `Git.info`, which ran `git log` and the first status, so the process count is unchanged. It
 records the commit it verified.
 
-`M.startup` records the config file's main chunk: the outermost file chunk (`what == "main"`,
-source ending in `.lua`) on the stack. `M.in_config_load()` walks the stack for that function.
+Before it parses the spec, `setup()` calls `Loader.record_config_chunk()`. On the main thread
+outside a `rex do` script, it records the outermost Lua function if it is a file chunk
+(`what == "main"`, source ending in `.lua`). `Loader.in_config_load()` looks for that function
+on the current stack.
+
 Every fresh read of a module or `plugin/*.lua` file from a plugin compares HEAD with the verified
 commit; a mismatch rejects the plugin. Outside the config load, the read is also checked against
 the verified commit itself, not the index: the file's path must be a regular file in that commit's
@@ -1949,7 +1953,8 @@ tree (mode `100644` or `100755`, from one `git ls-tree -r -z --full-tree <commit
 commit, kept since a commit's tree never changes), and the file, read once, must equal that blob
 (`git cat-file blob <oid>`, one process per file). The loader then compiles those same bytes
 (`loadstring`, named the way `loadfile` names the file, so errors and tracebacks are unchanged)
-instead of opening the file again. It first drops what that runtime's `loadfile` skips and its
+without reopening the file for execution. Rex can read it separately for hashing (decision 32).
+The loader first drops what that runtime's `loadfile` skips and its
 string compiler doesn't (a fifth review found Lua 5.4 loading a module with a UTF-8 BOM or a `#!`
 line through `loadfile` and refusing the same bytes): under PUC Lua a leading BOM (5.2 and later)
 and a first line starting with `#`, whose newline stays so line numbers don't shift. LuaJIT treats
@@ -1970,16 +1975,24 @@ process but applies `export-subst` and smudge filters. Listing the tree once per
 per-file cost at one process.
 
 A third review found that a `rex do` script that calls `setup()` recorded its own main chunk, so
-the rest of the script got the config-load policy, and that a coroutine run during a real config
-load paid for the per-file git checks inside the five seconds. So `M.startup` records a chunk
-only when the outermost Lua function on the stack is a file's main chunk (so not from a callback
-or a coroutine that calls `setup()`) and `rex.args` is absent. Rex gives a `rex do` script
+the rest of the script got the config-load policy. Rex gives a `rex do` script
 `rex.args`, `rex.after`, `rex.every`, `rex.sleep`, `rex.stop`, and `rex.wait`; neither
 `rex config check` nor a server's own config load has them (checked on a scratch server). The
 other candidate, `rex.call`, gives a different error in each kind of config load and adds a
 warning to the `rex config check` report. `bin/clutch.lua` runs under `rex do`, so its reads all
 get the per-file check. Outside Rex (the tests under LuaJIT and Lua 5.4) the outermost file counts
 as the config.
+
+**Coroutines (#92).** On scratch servers running Rex 1.0.1 and 1.1.0-preview.1, an action
+calling `setup()` directly had `<rex body loop>` as its outermost source. The `.lua` suffix
+check already excluded it. In a coroutine started by either the action or the config, GopherLua
+reported the entry function as `what = "main"` with a `.lua` source. That made `setup()`
+record it and skip the per-file check on the same stack, even after startup.
+Before treating the frame as a config load we now check `coroutine.running()`. On the main
+thread Rex and LuaJIT return nil, and Lua 5.4 returns the thread and true. A thread without
+that true result leaves `Loader._config_chunk` empty. On both servers only the direct
+config call qualified, on initial load and on `rex config reload`. The separate frame
+used for Rex's config hash (decision 32) never authorizes skipping a file or origin check.
 
 A coroutine has its own stack, so a read from a coroutine that the config load runs counts as after
 the config load and gets the per-file check: more git inside the five seconds, never less
@@ -2026,11 +2039,11 @@ system) are refused. The first module read after the config load costs two git p
 plus those. Telling a config load from a script rests on `rex.args`, which Rex doesn't document as
 a signal; if a config load ever gets it, reads there get the per-file check (slower, not less
 safe). A callback that runs a file with `dofile()` while its own Lua frames sit below it doesn't
-record that file; but a callback whose outermost Lua frame is a file chunk (Rex calling a file
-directly) would count as a config load until it returns. A strict plugin's module first read from
-a coroutine during the config load (the config, a plugin's `config`, or `setup()` itself run in
-one) costs the per-file git processes, about 12 ms each, against the five-second limit; a plugin
-that lazy-loads many modules that way could make the load noticeably slower.
+record that file. If Rex ever calls a file directly on the main thread with no Lua frames
+below it, a `setup()` there would count as a config load until it returns. A strict plugin's
+module first read from a coroutine during config load costs the per-file git processes,
+about 12 ms each, against the five-second limit. A plugin that lazy-loads many modules
+that way could make the load noticeably slower.
 
 **Metadata (2026-12-15, #47).** Both the config and the management worker
 parse plugin metadata before startup. The worker stops there. Checking only
@@ -2075,6 +2088,8 @@ and pins longer. Losing a checkout with local edits would cost much more.
 cached until something changes; Rex adds a "config loaded" event or a way to tell callback context
 from config load (which would replace the stack walk and cover coroutines); `rex do`
 scripts stop getting `rex.args`; or users report the per-module cost after startup.
+Also revisit if Rex runs the config on another thread at startup or on reload.
+Check both paths with `tests/config_hash_spec.lua` and the strict read tests.
 
 ## 25. The operation lock is an OS file lock held by a helper process
 
@@ -3244,8 +3259,15 @@ For the file:
   up to three times; one that needs its file later writes it at its next load.
 - The loader publishes at the end of `Loader.startup`, and again after a load the config asks
   for later (`require("clutch").load`), when something new was recorded. A load that recorded
-  nothing reads no file. Only under Rex and while the config loads: a standalone Lua and a
-  `rex do` script have no such hash, and write nothing.
+  nothing reads no file. A standalone Lua and a `rex do` script have no such hash and write
+  nothing.
+- When the config runs `setup()` in a coroutine, Rex 1.0.1 still hashes files read there.
+  Restricting publication to the main thread left the hash unchanged when a newly installed
+  plugin gained its spec's key. Publishing the record alone missed a binding changed inside
+  a checked module. Keep the outer file frame for hashing separately from the main-thread
+  check in decision 24. Give Rex the record and use `Source.note` for checked module files
+  on that stack. Discard the searcher's chunk and run only the verified bytes.
+  `tests/config_hash_spec.lua` checks both changes and an unchanged reload.
 
 **Trade-offs on servers that hash files:**
 - This leans on things Rex doesn't document: that the second `package.loaders` entry is its
@@ -3264,6 +3286,9 @@ For the file:
   includes the record's file when the state directory has one.
 - The Lua metadata file is read twice. JSON uses the selected bytes for the
   digest and the decoder.
+- A coroutine started by an action can look just like one started by the config.
+  Calling `setup()` in it can still write a record and give Rex files to hash, even
+  though that load's hash is already settled. Neither case relaxes the per-file checks.
 - A config load now writes a small file, `rex config check` included, when it did something
   for plugins that no file in the directory stands for. When it can't be written, the load
   warns and the hash covers the files only, as in the first version.

@@ -20,6 +20,7 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 local Fs = require("clutch.core.fs")
 local Util = require("clutch.core.util")
 local Server = require("helpers.server")
+local TestGit = require("helpers.git")
 local T = require("helpers.build").new("config_hash")
 
 io.stderr:write("Running clutch.rex config hash tests in " .. _VERSION .. "...\n")
@@ -29,7 +30,7 @@ io.stderr:write("Running clutch.rex config hash tests in " .. _VERSION .. "...\n
 --- is Lua to run before and after `setup()`.
 ---@param base string
 ---@param specs_lua string
----@param around? {before?: string, after?: string, pkg_format?: string}
+---@param around? {before?: string, after?: string, pkg_format?: string, strict?: boolean}
 local function make_config(base, specs_lua, around)
   local dir = Util.join(base, "config")
   local config = Util.join(dir, "init.lua")
@@ -44,6 +45,7 @@ local function make_config(base, specs_lua, around)
       ("  config_dir = %q, root = %q,"):format(dir, Util.join(base, "data")),
       ("  lockfile = %q, state_dir = %q,"):format(Util.join(dir, "clutch-lock.json"), Util.join(base, "state")),
       "  git = { filter = false },",
+      around and around.strict and "  security = { strict_lockfile = true }," or "",
       around and around.pkg_format and ("  pkg = { format = %q },"):format(around.pkg_format) or "",
       "})",
       around and around.after or "",
@@ -345,6 +347,59 @@ else
         T.assert_true(after ~= before, "installing " .. what .. " changes the hash: " .. after)
         T.assert_eq(reload(server).hash, after, "and it stays while nothing changes")
       end
+    end)
+  end)
+
+  T.test("setup in a coroutine keeps declared keys and checked modules in the config hash", function()
+    local base = Util.join(T.tmp, "thread")
+    local declared = Util.join(base, "declared")
+    local repo = T.make_repo("cokeys", "cokeys")
+    local function revision(key)
+      return repo.commit(
+        "lua/cokeys/init.lua",
+        ([[
+        return { setup = function()
+          rex.action({ name = "co_act", title = "Co", run = function() end })
+          rex.bind(%q, "co_act")
+        end }
+      ]]):format(key)
+      )
+    end
+    local first = revision("ctrl+cmd+6")
+    local second = revision("ctrl+cmd+7")
+    local config = make_config(
+      base,
+      ([[
+      {
+        { url = %q, name = "cokeys", opts = {} },
+        { dir = %q, name = "declared", lazy = true,
+          actions = { { name = "declared_act", title = "Declared", run = function() end } },
+          keys = { { "ctrl+cmd+8", "declared_act" } } },
+      }
+    ]]):format(repo.url, declared),
+      { before = "coroutine.wrap(function()", after = "end)()", strict = true }
+    )
+    local checkout = Util.join(base, "data", "cokeys")
+    TestGit.run(base, { "clone", "-q", repo.url, checkout })
+    local function select_revision(sha)
+      TestGit.run(checkout, { "checkout", "-q", "--detach", sha })
+      local pin = { cokeys = { url = repo.url, commit = sha, branch = "main" } }
+      write(Util.join(base, "config", "clutch-lock.json"), assert(Util.json_encode(pin)))
+    end
+    select_revision(first)
+    Server.with({ rex = rex_bin, base = base, config = config }, function(server)
+      local initial = config_of(server).hash
+      T.assert_eq(binding_for(server, "co_act").keys[1], "ctrl+cmd+6")
+      T.assert_true(not has_action(server, "declared_act"))
+      write(Util.join(declared, "README.md"), "# declared\n")
+      local installed = reload(server).hash
+      T.assert_eq(binding_for(server, "declared_act").keys[1], "ctrl+cmd+8")
+      select_revision(second)
+      local changed = reload(server).hash
+      T.assert_eq(binding_for(server, "co_act").keys[1], "ctrl+cmd+7")
+      T.assert_true(installed ~= initial, "the spec's key changes the hash")
+      T.assert_true(changed ~= installed, "the checked module's key changes the hash")
+      T.assert_eq(reload(server).hash, changed, "an unchanged reload keeps the hash")
     end)
   end)
 

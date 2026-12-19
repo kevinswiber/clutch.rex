@@ -716,10 +716,11 @@ native helper. Local directories, development checkouts, symlinks and
 virtual plugins are outside the revision policy. Like
 [strict lockfile checks](#lockfile-integrity), verification adds local Git
 work at config load. Metadata and later module reads use checked bytes.
-During config load, module reads rely on the verified origin, commit and
-working tree checks. Clutch still checks the current commit, grant and
-build record for each new module. Outside config load it checks the origin
-again too. If you enable both options, the pin must match.
+Synchronous module reads during config load rely on the verified origin,
+commit and working tree checks. Clutch still checks the current commit,
+grant and build record for each new module. In a coroutine or after config
+load, it also rechecks the origin. If you enable both options, the pin must
+match.
 
 ### Restoring from the lockfile
 
@@ -1159,8 +1160,9 @@ file still matches the approved digest. Clutch checks the repaired metadata
 before using its shell paths. Revoke approval to stop using the hook.
 
 On the first read of each module or `plugin/*.lua` file, HEAD must still be the
-verified commit. After config load, the loader also checks that the file is
-a regular file in the locked commit and runs the exact bytes it checked.
+verified commit. After config load or in a coroutine, the loader also checks
+that the file is a regular file in the locked commit and runs the exact bytes
+it checked. This includes a coroutine that calls `setup()` itself.
 Staged edits, tracked symlinks and converted line endings fail this check. It
 costs one Git process per file plus one per plugin.
 
