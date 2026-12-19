@@ -191,6 +191,41 @@ T.test("a missing origin adds Git's usual tracking alongside inherited mappings"
   eq(TestGit.run(p.dir, { "rev-parse", "@{upstream}" }), chosen)
 end)
 
+local function switch_release(name, tag, branch)
+  local _, p = install(name)
+  local fork = T.make_repo(name .. "_fork", p.name)
+  local release = fork.commit("build.sh", "echo release\n")
+  TestGit.run(fork.work, { "tag", "release" })
+  local upcoming = fork.commit("build.sh", "echo next\n")
+  TestGit.run(fork.work, { "branch", "release/next" })
+  local latest = fork.commit("build.sh", "echo main\n")
+  local key = "remote.origin.fetch"
+  TestGit.run(p.dir, { "config", key, "+" .. tag .. ":refs/remotes/origin/stable" })
+  TestGit.run(p.dir, { "config", "--add", key, "+" .. branch .. ":refs/remotes/origin/next" })
+  -- Repeated mappings for one source must still agree during the local import.
+  TestGit.run(p.dir, { "config", "--add", key, "+" .. tag .. ":refs/remotes/origin/stable" })
+  p.url = fork.url
+  local built
+  p.build = function()
+    built = Fs.read_file(Util.join(p.dir, "build.sh"))
+  end
+  local preview = clutch.check({ plugins = p.name, preview = true })
+  eq(preview.preview.target, latest)
+  update(p, latest)
+  eq(built, "echo main\n")
+  eq(TestGit.run(p.dir, { "rev-parse", "refs/remotes/origin/stable" }), release)
+  eq(TestGit.run(p.dir, { "rev-parse", "refs/remotes/origin/next" }), upcoming)
+  eq(TestGit.run(p.dir, { "rev-parse", "refs/tags/release" }), release)
+end
+
+T.test("a switch keeps shorthand tag and branch sources that share a path prefix separate", function()
+  switch_release("short_paths", "release", "release/next")
+end)
+
+T.test("fully qualified tag and branch sources give the same tracking refs", function()
+  switch_release("full_paths", "refs/tags/release", "refs/heads/release/next")
+end)
+
 T.test("a shortened source cannot bypass a full branch exclusion during a switch", function()
   local repo, p = install("short")
   local fork = T.make_repo("other", "short")

@@ -61,6 +61,16 @@ T.test("conflicting mapped destinations leave tracked edits alone on a forced so
   conflict(true)
 end)
 
+T.test("shorthand sources still check for conflicting public paths before forced discard", function()
+  local p, fork, old, file = fixture("short_conflict")
+  TestGit.run(fork.work, { "tag", "release" })
+  TestGit.run(fork.work, { "branch", "release/next" })
+  local key = "remote.origin.fetch"
+  TestGit.run(p.dir, { "config", "--replace-all", key, "+release:refs/remotes/origin/stable" })
+  TestGit.run(p.dir, { "config", "--add", key, "+release/next:refs/remotes/origin/stable/next" })
+  refused(p, old, file, true, "origin/stable/next")
+end)
+
 T.test("a tracking ref due for pruning can give way to a mapped child", function()
   local p, fork, old, _, latest = fixture("pruned")
   TestGit.run(p.dir, { "update-ref", "refs/remotes/origin/pr", old.head() })
