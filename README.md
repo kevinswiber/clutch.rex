@@ -408,7 +408,9 @@ The paths above use the macOS and Linux defaults. See
 Run **Plugins: Check for Updates**, review the changes, then run **Plugins: Update**.
 Update checks for conflicting tag paths before publishing fetched refs, including
 Unicode spellings that share a path when the source URL is unchanged. Resolve
-the named conflict and retry. A refused import preserves local edits and the pin.
+the named conflict and retry. When changing a plugin's URL, use the source names
+in a mapping conflict to check `remote.origin.fetch` for duplicate destinations.
+A refused import preserves local edits and the pin.
 Review the lockfile diff before committing it. **Plugins: Restore from Lockfile**
 uses the lockfile currently on disk, so restore a previous copy first to roll back.
 

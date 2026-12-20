@@ -94,16 +94,49 @@ T.test("a shorthand mapping outside heads and tags cannot authorize a commit", f
   check(err:find("fetched branches or tags", 1, true), err)
 end)
 
-T.test("an import conflict names the configured shorthand sources and destination", function()
-  local p, old, file, fork, dir = fixture("short_duplicate")
+local function conflict(name, branch)
+  local p, old, file, fork, dir = fixture(name)
   TestGit.run(fork.work, { "tag", "release" })
   fork.commit("build.sh", "echo next\n")
   TestGit.run(dir, { "config", key, "+release:" .. stable })
-  TestGit.run(dir, { "config", "--add", key, "+main:" .. stable })
+  TestGit.run(dir, { "config", "--add", key, "+" .. branch .. ":" .. stable })
   local err = F.refused_switch(p, old, file, false)
   check(err:find(stable, 1, true), err)
-  check(err:find("release", 1, true) and err:find("main", 1, true), err)
-  eq(err:find(Git.CHECK_ROOT, 1, true), nil)
+  check(err:find("release", 1, true) and err:find(branch, 1, true), err)
+  eq(err:find(Git.CHECK_ROOT, 1, true), nil, err)
+end
+
+T.test("an import conflict names the configured shorthand sources and destination", function()
+  conflict("short_duplicate", "main")
+end)
+
+T.test("an import conflict names a shorthand tag and a fully qualified branch", function()
+  conflict("mixed_duplicate", "refs/heads/main")
+end)
+
+T.test("only the current import's staged sources are translated", function()
+  local ns = Git.CHECK_ROOT .. "1-test/"
+  local staged = ns .. "mapped/refs/heads/"
+  local dest = "refs/remotes/origin/*"
+  local source = {
+    ns = ns,
+    extra = { "+refs/heads/*:" .. staged .. "*" },
+    tracking = { "+" .. staged .. "*:" .. dest },
+  }
+  local other = Git.CHECK_ROOT .. "2-test/mapped/refs/heads/topic " .. ns .. "heads/main"
+  F.patched(Git, "exec", function()
+    return function(args)
+      if args[#args] == source.tracking[1] then
+        -- Translated Git diagnostics can put punctuation right against a ref.
+        return { ok = false, stderr = "conflict „" .. staged .. "fix/100%“, " .. other }
+      end
+      return { ok = true }
+    end
+  end, function()
+    local ok, err = Git.adopt_source({ dir = T.tmp }, source)
+    eq(ok, false)
+    eq(err, "conflict „refs/heads/fix/100%“, " .. other)
+  end)
 end)
 
 T.finish()
