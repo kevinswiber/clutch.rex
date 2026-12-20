@@ -434,6 +434,11 @@ pane. For a proposed revision, run Install, Update or Restore separately.
 See [migration and rollback](docs/operations.md#approving-plugin-revisions)
 before enabling this on a working installation.
 
+With strict lockfile checks or revision approval, keep a managed plugin's Lua
+[inside its own repository](docs/operations.md#lockfile-integrity). Clutch
+won't load modules or startup files from a nested checkout, including a Git
+submodule.
+
 Local Git checks count toward [Rex's five-second config limit](docs/operations.md#time-limits).
 On one Windows 11 VM, [an approved plugin without metadata](docs/decisions.md#47-a-strict-check-starts-its-git-commands-together)
 took about 235 ms to load at startup. To see how much of `clutch.setup()`

@@ -187,7 +187,7 @@ local function clean_end(plugin, started)
   return true, nil
 end
 
---- Check both tracked files and additional Lua that a module root could reach.
+--- Check tracked files and the additional Lua that Git reports in this repository.
 --- This also verifies the result of a build before recording it as successful.
 function M.clean(plugin)
   return clean_end(plugin, clean_begin(plugin))
@@ -198,8 +198,8 @@ end
 --- `plugin._.lock_verified` for `Strict.read`.
 ---
 --- Verify lockfile integrity before loading when `security.strict_lockfile = true`: HEAD is the
---- locked commit, no tracked file is modified, and no untracked or ignored `.lua` file (which a
---- module root, `plugin/`, could reach) is in the checkout.
+--- locked commit and Git reports no tracked changes or untracked or ignored Lua files.
+--- `Strict.read` checks the path of each file the loader selects.
 ---@param plugin table
 ---@return {ok?: boolean, err?: string, kept?: boolean, head?: string, clean?: table}
 local function check_begin(plugin)
@@ -235,6 +235,17 @@ local function reject(plugin, err)
   plugin._.error = err
   Util.log("error", err)
   return false, err
+end
+
+-- A module or entry can fail its own check after activation began. Stop the
+-- rest of the load and keep the rejection for later callers in either mode.
+---@param plugin table
+---@return string?
+function M.hold_reason(plugin)
+  if plugin._.lock_rejected then
+    plugin._.held_back = plugin._.lock_rejected
+  end
+  return plugin._.held_back
 end
 
 --- The rest of `M.check`: read the answers `check_begin` asked for and keep the verdict.
@@ -372,7 +383,29 @@ local function locked_tree(plugin)
   return entries
 end
 
---- Under `strict_lockfile`, check a module file that a plugin is about to read for the first time
+-- The plugin's Git checks cover one repository. Start below its own root.
+-- A submodule can have a .git file where a standalone checkout has a directory.
+---@param dir string
+---@param rel string
+---@return boolean
+local function in_checkout(dir, rel)
+  if not Platform.is_plain_rel(rel) then
+    return false
+  end
+  for part in rel:gmatch("([^/]+)/") do
+    if part == ".." or part:lower() == ".git" then
+      return false
+    end
+    dir = dir .. "/" .. part
+    local present, err = Fs.present(dir .. "/.git")
+    if present ~= false or err then
+      return false
+    end
+  end
+  return true
+end
+
+--- With a strict pin or revision approval, check a file the plugin is about to read for the first time
 --- (a module from `require()`, or a `plugin/*.lua` file): its checkout may have changed since
 --- `Strict.check`. HEAD is compared with the verified commit on every such read (read
 --- from `.git`, no process). Outside the config load, the file is also read
@@ -380,8 +413,8 @@ end
 --- the bytes are returned for the caller to compile instead of opening the file again. So a
 --- modified file (staged or not), an untracked or ignored one, a tracked symlink, a file reached
 --- through a directory link, and a change made after the check are all refused or never run.
---- Synchronous module reads during config load skip the blob comparison. Metadata
---- always compares bytes, including during config load. See docs/decisions.md 24.
+--- During synchronous config load, module reads check HEAD and the directories leading
+--- to the file. Metadata always compares bytes. See docs/decisions.md 24 and 49.
 ---@param plugin table
 ---@param file string
 ---@param in_config_load? fun():boolean skip only the config-load module blob check
@@ -416,15 +449,19 @@ function M.read(plugin, file, in_config_load, metadata, max_bytes)
       )
     )
   end
-  if in_config_load and in_config_load() then
-    return true, nil
-  end
-  local commit = commit_label(plugin)
   local prefix = plugin.dir .. "/"
   if file:sub(1, #prefix) ~= prefix then
     return reject(plugin, label .. file .. " is outside plugin `" .. plugin.name .. "`")
   end
   local rel = file:sub(#prefix + 1)
+  if in_config_load and in_config_load() then
+    if not in_checkout(plugin.dir, rel) then
+      local why = "cannot load %s from plugin `%s`. Check for a nested repository or an unreadable path"
+      return reject(plugin, label .. why:format(rel, plugin.name))
+    end
+    return true, nil
+  end
+  local commit = commit_label(plugin)
   local tree = metadata or locked_tree(plugin)
   if not tree then
     return reject(plugin, label .. "could not list the " .. commit .. " of plugin `" .. plugin.name .. "`")

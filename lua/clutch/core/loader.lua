@@ -269,27 +269,16 @@ function M.package_loader(modname)
         if not ok_lock then
           return "\n\t[clutch] " .. lock_err
         end
-        M._mod_owners[modname] = plugin.name
         return function()
           local chunk, err = compile(file, bytes)
           if not chunk then
             error("Error loading module '" .. modname .. "' from " .. file .. ": " .. tostring(err), 0)
           end
-          local start_ms = Util.now_ms()
-          M._loading[plugin.name] = true
-          if not M._load_deps(plugin) then
-            error("Plugin `" .. plugin.name .. "` is held back: " .. plugin._.held_back, 0)
+          M._mod_owners[modname] = plugin.name
+          local hold = M._load_one(plugin, { require = modname }, nil, chunk)
+          if hold then
+            error("Plugin `" .. plugin.name .. "` is held back: " .. hold, 0)
           end
-          local ok_mod, mod = pcall(chunk, modname)
-          if not ok_mod then
-            M._loading[plugin.name] = nil
-            error(mod, 0)
-          end
-          if mod == nil then
-            mod = true
-          end
-          package.loaded[modname] = mod
-          M._finish_load(plugin, { require = modname }, start_ms)
           return package.loaded[modname]
         end
       end
@@ -433,6 +422,9 @@ end
 local function run_config(plugin)
   local has_opts = Spec.has_field(plugin, "opts")
   local opts = Spec.resolve_opts(plugin)
+  if Strict.hold_reason(plugin) then
+    return
+  end
 
   if type(plugin.config) == "function" then
     Util.try(function()
@@ -457,6 +449,9 @@ local function run_config(plugin)
     end
     Util.try(function()
       local mod = require(main)
+      if Strict.hold_reason(plugin) then
+        return
+      end
       if type(mod) == "table" and type(mod.setup) == "function" then
         mod.setup(opts)
       elseif type(mod) == "table" and type(mod.register) == "function" then
@@ -524,19 +519,25 @@ function M.load(plugins, reason, opts)
   end
 end
 
--- Strict checks can refuse a dependency after its earlier grant check,
--- including inside a nested require. Keep that rejection for later loads.
-local function rejected(plugin)
-  if Approval.enabled() and plugin._.lock_rejected then
-    plugin._.held_back = plugin._.lock_rejected
+-- A refused activation can already have put modules in package.loaded.
+-- Discard those provisional results without calling deactivation hooks.
+local function clear_modules(plugin, deactivating)
+  for modname, owner in pairs(M._mod_owners) do
+    if owner == plugin.name then
+      package.loaded[modname] = nil
+      if deactivating then
+        package.preload[modname] = nil
+      end
+      M._mod_owners[modname] = nil
+    end
   end
-  return plugin._.held_back
 end
 
 ---@param plugin table
+---@param reason table
 ---@param opts? ClutchLoadOpts
----@return boolean
-function M._load_deps(plugin, opts)
+---@param chunk? function the module that initiated a lazy load
+local function activate(plugin, reason, opts, chunk)
   for _, dep_name in ipairs(plugin.dependencies or {}) do
     local dep = Config.plugins[dep_name]
     if dep and not dep._.loaded then
@@ -546,59 +547,71 @@ function M._load_deps(plugin, opts)
         M.load(dep, { dep = plugin.name }, opts)
       end
     end
-    if dep and Approval.enabled() and rejected(dep) then
+    if dep and Approval.enabled() and Strict.hold_reason(dep) then
       plugin._.held_back = "Dependency `" .. dep_name .. "` is held back"
-      M._loading[plugin.name] = nil
-      return false
+    end
+    if Strict.hold_reason(plugin) then
+      return
     end
   end
-  return true
-end
 
----@param plugin table
----@param reason table
----@param start_ms number
-function M._finish_load(plugin, reason, start_ms)
+  if chunk then
+    local mod = chunk(reason.require)
+    if mod == nil then
+      mod = true
+    end
+    -- Setup can require the initiating module again. This value is
+    -- provisional until the whole activation succeeds.
+    package.loaded[reason.require] = mod
+  end
+
   -- A load runs the plugin's `config`, which may be a function in the spec that registers
   -- actions and keys with no file of the plugin's read.
   Source.did("load", plugin.name)
 
-  -- Source `<dir>/plugin/*.lua`
-  source_plugin_dir(plugin)
-  if Approval.enabled() and rejected(plugin) then
-    M._loading[plugin.name] = nil
-    return
+  -- A module or a callback in any of these steps can catch a refused
+  -- require. Check the recorded decision before starting the next step.
+  if not Strict.hold_reason(plugin) then
+    source_plugin_dir(plugin)
   end
+  if not Strict.hold_reason(plugin) then
+    Handlers.apply_config_fields(plugin)
+  end
+  if not Strict.hold_reason(plugin) then
+    Handlers.register_triggers(plugin, M, false)
+  end
+  if not Strict.hold_reason(plugin) then
+    run_config(plugin)
+  end
+end
 
-  -- Apply declarative Rex modes, settings, actions, and keys
-  Handlers.apply_config_fields(plugin)
-  Handlers.register_actions(plugin, M, false)
-  Handlers.register_keys(plugin, M, false)
-
-  -- Run config / setup(opts)
-  run_config(plugin)
+--- Eager loads and lazy require must unwind the same way, whether a
+--- callback catches a refusal or lets it raise.
+---@param plugin table
+---@param reason table
+---@param opts? ClutchLoadOpts
+---@param chunk? function
+---@return string? hold
+function M._load_one(plugin, reason, opts, chunk)
+  M._loading[plugin.name] = true
+  local start_ms = Util.now_ms()
+  local ok, err = pcall(activate, plugin, reason, opts, chunk)
+  M._loading[plugin.name] = nil
+  local hold = Strict.hold_reason(plugin)
+  if not ok or hold then
+    clear_modules(plugin, false)
+    if not ok then
+      error(err, 0)
+    end
+    return hold
+  end
 
   local elapsed = math.max(0, Util.now_ms() - start_ms)
-  M._loading[plugin.name] = nil
-  if Approval.enabled() and rejected(plugin) then
-    return
-  end
   plugin._.loaded = {
     time = elapsed,
     reason = reason,
   }
   Config.stats.plugins[plugin.name] = elapsed
-end
-
----@param plugin table
----@param reason table
----@param opts? ClutchLoadOpts
-function M._load_one(plugin, reason, opts)
-  M._loading[plugin.name] = true
-  local start_ms = Util.now_ms()
-  if M._load_deps(plugin, opts) then
-    M._finish_load(plugin, reason, start_ms)
-  end
 end
 
 ---@return table[]
@@ -694,7 +707,7 @@ end
 ---@param activation? "load"|"reload" include dependencies whose normal load checks will be skipped
 ---@return boolean
 function M.held_back_now(plugin, seen, activation)
-  if rejected(plugin) then
+  if Strict.hold_reason(plugin) then
     return true
   end
   if Approval.enabled() and plugin.dependencies then
@@ -817,14 +830,7 @@ function M.deactivate(plugin)
     end, "Failed to run `deactivate` for plugin `" .. plugin.name .. "`")
   end
 
-  for modname, owner in pairs(M._mod_owners) do
-    if owner == plugin.name then
-      package.loaded[modname] = nil
-      package.preload[modname] = nil
-      M._mod_owners[modname] = nil
-    end
-  end
-
+  clear_modules(plugin, true)
   plugin._.loaded = nil
   plugin._.registered = nil
 end

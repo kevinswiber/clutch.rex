@@ -1434,24 +1434,8 @@ function M.has_field(plugin, field)
   return false
 end
 
---- Resolve merged `opts` across all fragments for a plugin (tables deep-merged, functions applied in order).
----@param plugin table
----@return table
-function M.resolve_opts(plugin)
-  local acc = {}
-  for _, frag in ipairs(plugin._.frags or {}) do
-    local o = frag.spec.opts
-    if type(o) == "table" then
-      acc = Util.tbl_deep_extend("force", acc, o)
-    elseif type(o) == "function" then
-      local res = o(plugin, acc)
-      if type(res) == "table" then
-        acc = res
-      end
-    end
-  end
-  return acc
-end
+-- List and map functions can catch a refused require. Discard the partial
+-- field and stop before calling any later fragments.
 
 --- Resolve a list field (`keys`, `actions`) across all fragments.
 ---@param plugin table
@@ -1471,6 +1455,9 @@ function M.resolve_list(plugin, field)
       end
     elseif type(val) == "function" then
       local res = val(plugin, acc)
+      if Strict.hold_reason(plugin) then
+        return {}
+      end
       if type(res) == "table" then
         acc = res
       end
@@ -1479,7 +1466,7 @@ function M.resolve_list(plugin, field)
   return acc
 end
 
---- Resolve a map field (`settings`, `modes`) across all fragments.
+--- Resolve a map field (`opts`, `settings`, `modes`) across all fragments.
 ---@param plugin table
 ---@param field string
 ---@return table
@@ -1491,12 +1478,21 @@ function M.resolve_map(plugin, field)
       acc = Util.tbl_deep_extend("force", acc, val)
     elseif type(val) == "function" then
       local res = val(plugin, acc)
+      if Strict.hold_reason(plugin) then
+        return {}
+      end
       if type(res) == "table" then
         acc = res
       end
     end
   end
   return acc
+end
+
+---@param plugin table
+---@return table
+function M.resolve_opts(plugin)
+  return M.resolve_map(plugin, "opts")
 end
 
 --- A worker parses the spec before acquiring the lock. Check the inputs again
