@@ -4350,7 +4350,8 @@ ARM64 VM with 4 vCPUs and Git 2.55.0.windows.3; one config load, counted at `rex
   it there, as it sees a command that is waited for.
 - A command that didn't start, gave no answer, failed, ran out of time or was cut short is
   never "clean". Rex reports a command that ran out of time as failed (`ok = false`, on 1.0.1
-  and on the snapshot). The check asks `timed_out` too.
+  and on the snapshot). The check asks `timed_out` too. Each answer must include a string
+  for stdout. A clean status returns an empty string. Missing output gives no answer.
 - A started command gets the options of the same command when it is waited for, all but
   `wait`.
 - Outside Rex, and with a stand-in for commands (`Process._backend`), nothing runs beside Lua.

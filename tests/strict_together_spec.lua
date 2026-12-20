@@ -84,8 +84,8 @@ end
 --- What the library's Git commands did while `fn` ran, in order: `start` for one started without
 --- a wait, `read` when its answer is first asked for, and `run` for one that is waited for at
 --- once. Each names the checkout and the command. `tamper(nth, args)` may answer for the `nth`
---- started command: "unstarted", "unanswered", "failed", "truncated" or "timed out", or make its
---- start or its wait raise ("raises", "wait raises").
+--- started command: "unstarted", "unanswered", "no stdout", "failed", "truncated" or "timed out",
+--- or make its start or its wait raise ("raises", "wait raises").
 ---@param fn fun()
 ---@param tamper? fun(nth: integer, args: string[]): string?
 ---@param events? string[] a list to add to, for a caller that reads it while `fn` runs
@@ -135,7 +135,9 @@ local function watch(fn, tamper, events)
           for k, v in pairs(result) do
             changed[k] = v
           end
-          if how == "failed" then
+          if how == "no stdout" then
+            changed.stdout = nil
+          elseif how == "failed" then
             changed.ok, changed.code = false, 1
           elseif how == "truncated" then
             changed.truncated = true
@@ -345,7 +347,7 @@ T.test("a command that failed or gave no answer is never clean", function()
     "could not check the working tree of plugin `silent`",
   }
   for nth = 1, 3 do
-    for _, how in ipairs({ "unstarted", "unanswered", "failed", "truncated", "timed out" }) do
+    for _, how in ipairs({ "unstarted", "unanswered", "no stdout", "failed", "truncated", "timed out" }) do
       local clean, why
       local events = watch(function()
         clean, why = Strict.clean(plugin)

@@ -354,6 +354,18 @@ that server's own listener for jobs, viewers and config reloads.
 | Command Palette action or `rex do <action>` | 30 seconds, independent of `rex --timeout` | Rex stops the action and the commands it started. |
 | `rex do <file>.lua` | No script deadline | Individual Git and build commands still have a timeout. |
 
+With `security.strict_lockfile` or `security.require_revision_approval`, local
+Git checks share the five seconds with the rest of the config. Clutch runs
+independent commands in parallel. Revision approval checks the checkout
+before reading plugin metadata, before `init` and registration (even for
+lazy plugins), and at activation. A spec callback or an `init` hook can
+change tracked files between checks.
+
+After a successful load, **Plugins: Startup Profile** includes those checks
+in the `clutch.setup()` total. Each plugin's timer starts after its own
+activation check. If a reload times out, the profile still describes the
+previous config.
+
 The config never waits for a clone, fetch, or build. Actions start that work
 in a detached `bin/clutch.lua` script and return immediately. The script
 writes a log and requests a reload when needed. The [floating pane](#the-floating-pane)

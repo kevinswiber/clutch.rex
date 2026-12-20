@@ -434,6 +434,10 @@ pane. For a proposed revision, run Install, Update or Restore separately.
 See [migration and rollback](docs/operations.md#approving-plugin-revisions)
 before enabling this on a working installation.
 
+Local Git checks count toward [Rex's five-second config limit](docs/operations.md#time-limits).
+On one Windows 11 VM, [an approved plugin without metadata](docs/decisions.md#47-a-strict-check-starts-its-git-commands-together)
+took about 235 ms to load at startup. Times vary by machine and checkout.
+
 Only install plugins you trust. Their Lua runs in Rex. Shell integration is
 separate and requires approval by default.
 
