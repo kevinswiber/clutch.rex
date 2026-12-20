@@ -412,7 +412,8 @@ map to separate, fully qualified destinations such as
 `refs/remotes/origin/stable` and `refs/remotes/origin/next`. With exclusions,
 use full source names such as `refs/heads/main` too. If Clutch can't safely
 translate the mappings or they are too long for the command line, it stops
-before checkout.
+before checkout. If the error names two sources that map to one destination,
+give each source its own destination in `remote.origin.fetch`.
 
 If two tracking refs would need the same path as both a file and a
 directory, such as `origin/pr` and `origin/pr/1`, Update names the conflict

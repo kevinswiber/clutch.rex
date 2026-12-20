@@ -1831,9 +1831,11 @@ function M.adopt_source(plugin, source, dry_run)
   end
   ok, err = copy(source.tracking, true)
   if not ok and err then
-    -- Git names the private refs in a destination conflict. Each shorthand's
-    -- number is the position of its first fetch refspec in source.extra.
+    -- Git names the private refs in a destination conflict. Mapped refs keep
+    -- their source name after this run's prefix, even for wildcard matches.
     local prefix = source.ns:gsub("([^%w])", "%%%1")
+    err = err:gsub(prefix .. "mapped/", "")
+    -- Each shorthand's number is the position of its first refspec in source.extra.
     err = err:gsub(prefix .. "short/(%d+)", function(index)
       local spec = source.extra[tonumber(index)]
       return spec and spec:match("^%+([^:]+):")
