@@ -173,12 +173,50 @@ M.me_plugin = nil
 ---@type string?
 M.config_file = nil
 
----@type {start_ms: number, setup_ms: number, plugins: table<string, number>}
+---@class ClutchStartupStats
+---@field start_ms number
+---@field setup_ms number
+---@field plugins table<string, number>
+---@field checking_ms? number Elapsed checkout checks while setup is running.
+---@field checkout_checks_ms? number Published only when setup finishes.
 M.stats = {
   start_ms = 0,
   setup_ms = 0,
   plugins = {},
 }
+
+--- Count a batch once, from the first check to the last answer. Add to the total
+--- saved on entry so an outer check includes any nested one (Strict.metadata calls
+--- Strict.check). Pass every result through, including nils before the error or commit.
+local function time_checks(plugin, fn, ...)
+  local stats = M.stats
+  local before = stats.checking_ms
+  if before == nil then
+    return fn(...)
+  end
+  local start = Util.now_ms()
+  local function finish(...)
+    -- The metadata read itself finds out whether a directory is a local symlink.
+    if not plugin or (plugin.dir and not plugin.virtual and not plugin._.is_local) then
+      stats.checking_ms = before + math.max(0, Util.now_ms() - start)
+    end
+    return ...
+  end
+  return finish(fn(...))
+end
+
+--- Time just the check, before the caller runs metadata, module or plugin code.
+function M.time_checkout(fn, plugin, ...)
+  return time_checks(plugin, fn, plugin, ...)
+end
+
+--- A batch contains only managed checkouts. An empty one has no checks to time.
+function M.time_batch(fn, plugins, ...)
+  if #plugins == 0 then
+    return fn(plugins, ...)
+  end
+  return time_checks(nil, fn, plugins, ...)
+end
 
 function M.reset()
   M.defaults = M.build_defaults()

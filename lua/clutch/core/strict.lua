@@ -258,13 +258,17 @@ local function check_end(plugin, state)
   return reject(plugin, state.err)
 end
 
+local function check(plugin)
+  return check_end(plugin, check_begin(plugin))
+end
+
 --- Check a plugin before it loads (`check_begin`), remembering a rejection (with the plugin's
 --- error) for the rest of this config load.
 ---@param plugin table
 ---@return boolean ok
 ---@return string? err
 function M.check(plugin)
-  return check_end(plugin, check_begin(plugin))
+  return Config.time_checkout(check, plugin)
 end
 
 --- How many plugins `M.check_all` has commands running for at a time, three commands each.

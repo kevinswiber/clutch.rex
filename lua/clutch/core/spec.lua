@@ -1237,7 +1237,7 @@ function Spec:load_package(plugin, files, probe_only)
     unavailable(reason)
     return
   end
-  local path, bytes, err, head = read_package(plugin, files, guarded)
+  local path, bytes, err, head = Config.time_checkout(read_package, plugin, files, guarded)
   if guarded and not self.incomplete_metadata and not err then
     -- Remember absence too. An earlier choice can appear before we take the operation lock.
     self.metadata_inputs = self.metadata_inputs or {}

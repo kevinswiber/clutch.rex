@@ -31,11 +31,14 @@ T.test("loading more modules of an approved plugin starts no Git and checks its 
     T.load(spec, opts, { "many" })
     check(Loader.in_config_load())
     eq(rawget(_G, "__many"), true)
+    local startup = require("clutch").stats()
+    check(startup.checkout_checks_ms > 0 and startup.checkout_checks_ms <= startup.setup_ms)
     local initial = git.calls
     for i = 1, 4 do
       eq(require("many.part" .. i), i)
     end
     eq(git.calls, initial, "additional module reads started Git")
+    eq(require("clutch").stats().checkout_checks_ms, startup.checkout_checks_ms, "setup finished before these reads")
     -- The metadata read, the activation and the module reads share it.
     eq(git.origins, 1, "one origin check for the load")
   end)

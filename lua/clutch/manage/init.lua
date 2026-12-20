@@ -2372,7 +2372,7 @@ function M.verify(opts)
 end
 
 --- Run a diagnostic health check.
----@return {ok: boolean, git?: string, root: string, lockfile: string, checks: table[]}
+---@return {ok: boolean, git?: string, root: string, lockfile: string, checks: table[], checkout_checks_ms?: number}
 function M.health()
   local checks = {}
   local all_ok = true
@@ -2381,6 +2381,18 @@ function M.health()
       all_ok = false
     end
     checks[#checks + 1] = { level = level, label = label, detail = detail }
+  end
+
+  local elapsed = Config.stats.checkout_checks_ms
+  if elapsed then
+    record(
+      "info",
+      "checkout checks",
+      ("%.2fms of %.2fms in the last completed clutch.setup(). Rex allows 5s for the whole config."):format(
+        elapsed,
+        Config.stats.setup_ms
+      )
+    )
   end
 
   local git_ver, git_raw = Git.version()
@@ -2544,11 +2556,12 @@ function M.health()
     root = Config.options.root,
     lockfile = Config.options.lockfile,
     checks = checks,
+    checkout_checks_ms = elapsed,
   }
 end
 
 --- Return startup & per-plugin load timings.
----@return {setup_ms: number, plugins: {name: string, time_ms: number, reason: table}[]}
+---@return {setup_ms: number, checkout_checks_ms?: number, plugins: {name: string, time_ms: number, reason: table}[]}
 function M.profile()
   local items = {}
   for _, plugin in pairs(Config.plugins) do
@@ -2568,6 +2581,7 @@ function M.profile()
   end)
   return {
     setup_ms = Config.stats.setup_ms,
+    checkout_checks_ms = Config.stats.checkout_checks_ms,
     plugins = items,
   }
 end

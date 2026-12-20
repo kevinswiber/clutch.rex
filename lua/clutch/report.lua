@@ -150,6 +150,9 @@ local function profile(res)
   local items = {
     row("total", fmt_ms(res.setup_ms) .. " in clutch.setup(), " .. count(#plugins, "plugin") .. " loaded"),
   }
+  if type(res.checkout_checks_ms) == "number" then
+    items[#items + 1] = row("checks", fmt_ms(res.checkout_checks_ms) .. " of setup spent verifying plugin checkouts")
+  end
   if #plugins > 0 then
     items[#items + 1] = ""
   end

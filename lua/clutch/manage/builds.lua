@@ -434,13 +434,13 @@ function M.hold_back()
   for _, plugin in pairs(Config.plugins) do
     local reason, detail
     if plugin._.installed and not M.exempt(plugin) then
-      reason, detail = Git.incomplete_reason(plugin)
+      reason, detail = Config.time_checkout(Git.incomplete_reason, plugin)
     end
     if reason then
       plugin._.held_back = detail and (reason .. " (" .. detail .. ")") or reason
       held[#held + 1] = plugin
     elseif plugin.build then
-      local needs = M.needs_build(plugin)
+      local needs = Config.time_checkout(M.needs_build, plugin)
       if needs then
         plugin._.needs_build = needs
         plugin._.held_back = needs

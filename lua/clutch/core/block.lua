@@ -258,6 +258,35 @@ local function check(block)
   return { program = program, args = args, env = env, settings = settings }, nil
 end
 
+--- Judge the records on disk at declaration, shared by the blocks in this pass.
+--- A block requires a build clutch.rex ran itself. Activation also accepts an adopted one.
+---@param plugin table
+---@param builds ClutchBlockBuilds
+---@return ClutchBuildRecord? record
+---@return string? reason
+---@return boolean? problem
+local function check_build(plugin, builds)
+  if not builds.read then
+    builds.records, builds.err = Builds.read_disk()
+    builds.read = true
+  end
+  local records = builds.records
+  if not records then
+    return nil, tostring(builds.err), true
+  end
+  -- `.git`'s files give the commit without a process. Strict and approval mode have it already.
+  local commit = Git.head_commit(plugin.dir) or plugin._.lock_verified
+  local needs = Builds.needs_build(plugin, commit, records, true)
+  if needs then
+    return nil, needs
+  end
+  local rec = records[plugin.name]
+  if type(rec) ~= "table" or rec.ok ~= true or rec.pending or rec.adopted then
+    return nil, "clutch.rex hasn't run its build on this machine. Rebuild it once from Manage a Plugin…", true
+  end
+  return rec
+end
+
 --- What this config load does with `plugin`'s block: the entry for `rex.plugin` and the state to
 --- keep, or no entry and the state that says why. Nil for a plugin without one (`block` missing
 --- or false). A name this config load declared already keeps the state of that declaration, since
@@ -331,29 +360,12 @@ function M.plan(plugin, loader, builds)
       return refuse(err)
     end
   end
-  -- The build records on disk now, not the ones the load read at its start: a run may have
-  -- started or finished a build since. Only a build clutch.rex ran counts here: activation also
-  -- takes one it adopted.
   local rec
   if plugin.build and not Builds.exempt(plugin) then
-    builds = builds or {}
-    if not builds.read then
-      builds.records, builds.err = Builds.read_disk()
-      builds.read = true
-    end
-    local records = builds.records
-    if not records then
-      return refuse(tostring(builds.err), true)
-    end
-    -- `.git`'s files give the commit without a process. Strict and approval mode have it already.
-    local commit = Git.head_commit(plugin.dir) or plugin._.lock_verified
-    local needs = Builds.needs_build(plugin, commit, records, true)
-    if needs then
-      return refuse(needs)
-    end
-    rec = records[plugin.name]
-    if type(rec) ~= "table" or rec.ok ~= true or rec.pending or rec.adopted then
-      return refuse("clutch.rex hasn't run its build on this machine. Rebuild it once from Manage a Plugin…", true)
+    local reason, problem
+    rec, reason, problem = Config.time_checkout(check_build, plugin, builds or {})
+    if not rec then
+      return refuse(reason, problem)
     end
   end
   local path = Util.join(plugin.dir, spec.program)

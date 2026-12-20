@@ -345,7 +345,7 @@ function M.register()
   register({
     name = "clutch_profile",
     title = "Plugins: Startup Profile",
-    description = "Inspect clutch.setup() and per-plugin load timings.",
+    description = "Inspect setup time, checkout checks and per-plugin load times.",
     category = category,
     keywords = "plugins clutch profile timing benchmark",
     run = function(ctx)
