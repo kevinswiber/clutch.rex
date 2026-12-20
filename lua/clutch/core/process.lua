@@ -10,6 +10,10 @@ local Util = require("clutch.core.util")
 ---@field timed_out boolean
 ---@field truncated? boolean whether stdout exceeded max_stdout
 
+--- A command that `M.exec` started with `wait = false`.
+---@class ClutchProcessPending
+---@field wait fun(self: ClutchProcessPending): ClutchProcessResult?, string? what `M.exec` would have returned, the same each time
+
 ---@class ClutchProcessHandle
 ---@field pid? integer
 ---@field wait fun(self: ClutchProcessHandle, timeout?: number): ClutchProcessResult?, string?
@@ -134,9 +138,41 @@ local function fallback_exec(argv, opts)
     nil
 end
 
+--- A pending command that already has its answer.
+---@param result ClutchProcessResult?
+---@param err string?
+---@return ClutchProcessPending
+local function settled(result, err)
+  return {
+    wait = function()
+      return result, err
+    end,
+  }
+end
+
+--- A pending command whose answer `finish` gets, once, however often it is asked for. A
+--- `finish` that raises gave no answer: the next call asks it again, so the command can still
+--- be waited for.
+---@param finish fun(): ClutchProcessResult?, string?
+---@return ClutchProcessPending
+local function pending_of(finish)
+  local done, result, err = false, nil, nil
+  return {
+    wait = function()
+      if not done then
+        result, err = finish()
+        done = true
+      end
+      return result, err
+    end,
+  }
+end
+
 --- Keep the first max_stdout bytes and drain the rest so the command can finish normally.
 --- Rex sends the bytes to the callback instead of collecting a second copy for :wait().
-local function capture(argv, opts)
+---@return ClutchProcessPending?
+---@return string?
+local function capture_start(argv, opts)
   local chunks, remaining, truncated = {}, opts.max_stdout, false
   local handle, err = M.start(argv, {
     cwd = opts.cwd,
@@ -159,27 +195,31 @@ local function capture(argv, opts)
   if not handle then
     return nil, err
   end
-  -- The timeout belongs to the command. Wait for its exit status even when it times out.
-  local result, why = handle:wait()
-  if not result then
-    return nil, why
-  end
-  result.stdout = table.concat(chunks)
-  result.stderr = ""
-  result.truncated = truncated
-  return result, nil
+  return pending_of(function()
+    -- The timeout belongs to the command. Wait for its exit status even when it times out.
+    local result, why = handle:wait()
+    if not result then
+      return nil, why
+    end
+    result.stdout = table.concat(chunks)
+    result.stderr = ""
+    result.truncated = truncated
+    return result, nil
+  end)
 end
 
---- Run a command synchronously using argv (never through a shell inside Rex). `stdin` and
---- `text` are Rex's own options and do nothing outside it. With `max_stdout`, capture raw
---- bytes up to the limit and discard stderr.
+--- `M.exec` for a command that is waited for.
 ---@param argv string[]
----@param opts? {cwd?: string, env?: table<string, string|false>, timeout?: number, stdin?: string, text?: boolean, max_stdout?: integer}
+---@param opts? table
 ---@return ClutchProcessResult?
 ---@return string?
-function M.exec(argv, opts)
+local function run(argv, opts)
   if opts and opts.max_stdout then
-    return capture(argv, opts)
+    local pending, err = capture_start(argv, opts)
+    if not pending then
+      return nil, err
+    end
+    return pending:wait()
   end
   argv = windowless(argv)
   if M._backend and M._backend.exec then
@@ -195,6 +235,108 @@ function M.exec(argv, opts)
     return res, nil
   end
   return fallback_exec(argv, opts)
+end
+
+--- Whether Rex can start a command and let Lua go on.
+---@return boolean
+local function rex_starts()
+  return type(rex) == "table" and type(rex.exec) == "table" and type(rex.exec.start) == "function"
+end
+
+--- `M.exec` without the wait. Inside Rex the command runs while Lua goes on. Outside Rex, and
+--- with a stand-in for commands, nothing runs beside Lua: the command has finished when this
+--- returns.
+---@param argv string[]
+---@param opts table
+---@return ClutchProcessPending?
+---@return string?
+local function begin(argv, opts)
+  -- The options of the same command when it is waited for: all of them but `wait`.
+  local same = {}
+  for k, v in pairs(opts) do
+    if k ~= "wait" then
+      same[k] = v
+    end
+  end
+  -- With a stand-in for commands (`M._backend`) the command is run as it would have been
+  -- without `wait`, capped or not, and has its answer when this returns.
+  if M._backend or not rex_starts() then
+    local result, err = run(argv, same)
+    if not result then
+      return nil, err
+    end
+    return settled(result, nil)
+  end
+  if same.max_stdout then
+    return capture_start(argv, same)
+  end
+  local handle, err = M.start(argv, same)
+  if not handle then
+    return nil, err or ("Failed to execute " .. tostring(argv[1]))
+  end
+  return pending_of(function()
+    -- As above: the timeout is the command's, so this waits for its exit status.
+    local result, why = handle:wait()
+    if not result then
+      return nil, why or ("Failed to execute " .. tostring(argv[1]))
+    end
+    return result, nil
+  end)
+end
+
+--- Run a command synchronously using argv (never through a shell inside Rex). `stdin` and
+--- `text` are Rex's own options and do nothing outside it. With `max_stdout`, capture raw
+--- bytes up to the limit and discard stderr.
+---
+--- With `wait = false` the command is started and this returns a `ClutchProcessPending` in
+--- place of the result (`M.begin` says so in its type). Its `wait()` gives what this would
+--- have returned. Every such command still comes through here, so that whatever stands in
+--- for `M.exec` or counts its calls sees it too.
+---@param argv string[]
+---@param opts? {cwd?: string, env?: table<string, string|false>, timeout?: number, stdin?: string, text?: boolean, max_stdout?: integer, wait?: boolean}
+---@return ClutchProcessResult?
+---@return string?
+function M.exec(argv, opts)
+  if opts and opts.wait == false then
+    -- The one place a pending command is returned as the result: see above.
+    ---@diagnostic disable-next-line: return-type-mismatch
+    return begin(argv, opts)
+  end
+  return run(argv, opts)
+end
+
+--- What a call of `M.exec` with `wait = false` gave, as a pending command. Something that
+--- stands in for `M.exec` and knows nothing of `wait` gives a finished result: that is its
+--- answer.
+---@param value any
+---@param err string?
+---@return ClutchProcessPending?
+---@return string?
+function M.pending(value, err)
+  if type(value) ~= "table" then
+    return nil, err
+  end
+  if type(value.wait) == "function" then
+    return value, nil
+  end
+  return settled(value, err), nil
+end
+
+--- Start a command the way `M.exec` runs it and return without waiting for it: `wait()` on
+--- what comes back gives what `M.exec` would have returned. Wait for every command started
+--- this way.
+---@param argv string[]
+---@param opts? {cwd?: string, env?: table<string, string|false>, timeout?: number, stdin?: string, text?: boolean, max_stdout?: integer}
+---@return ClutchProcessPending?
+---@return string?
+function M.begin(argv, opts)
+  local later = { wait = false }
+  for k, v in pairs(opts or {}) do
+    if k ~= "wait" then
+      later[k] = v
+    end
+  end
+  return M.pending(M.exec(argv, later))
 end
 
 --- Start a command asynchronously, returning a handle supporting :wait(), :running(), :kill().

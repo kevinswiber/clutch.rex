@@ -102,8 +102,10 @@ function M.is_full_sha(sha)
   return (#sha == 40 or #sha == 64) and sha:match("^[%da-f]+$") ~= nil
 end
 
+--- With `wait = false` the command is started and a `ClutchProcessPending` comes back in place
+--- of the result, as from `Process.exec`: use `M.begin`, which has the type.
 ---@param args string[]
----@param opts? {cwd?: string, timeout?: number, env?: table, max_stdout?: integer} max_stdout limits raw stdout and drops stderr
+---@param opts? {cwd?: string, timeout?: number, env?: table, max_stdout?: integer, wait?: boolean} max_stdout limits raw stdout and drops stderr
 ---@return table? result
 ---@return string? err
 function M.exec(args, opts)
@@ -121,7 +123,26 @@ function M.exec(args, opts)
     timeout = opts.timeout or Config.options.git.timeout or 120,
     env = env,
     max_stdout = opts.max_stdout,
+    wait = opts.wait,
   })
+end
+
+--- Start a Git command the way `M.exec` runs it, without waiting for it: `wait()` on what comes
+--- back gives what `M.exec` would have returned. It goes through `M.exec`, so the flags, the
+--- lock check and whatever counts or stands in for Git commands are the same. Wait for every
+--- command started this way.
+---@param args string[]
+---@param opts? {cwd?: string, timeout?: number, env?: table, max_stdout?: integer}
+---@return ClutchProcessPending? pending
+---@return string? err
+function M.begin(args, opts)
+  local later = { wait = false }
+  for k, v in pairs(opts or {}) do
+    if k ~= "wait" then
+      later[k] = v
+    end
+  end
+  return Process.pending(M.exec(args, later))
 end
 
 local function offline_env(literal)
@@ -133,6 +154,18 @@ local function offline_env(literal)
   }
 end
 
+---@param dir string
+---@param literal? boolean
+---@param max_stdout? integer
+local function read_opts(dir, literal, max_stdout)
+  return {
+    cwd = dir,
+    timeout = 5,
+    max_stdout = max_stdout,
+    env = offline_env(literal),
+  }
+end
+
 --- Read exactly the local objects named by a lock or preview. A partial clone may
 --- lack a blob. Don't ask a remote (possibly the old origin) or substitute another blob.
 ---@param dir string
@@ -140,12 +173,18 @@ end
 ---@param literal? boolean
 ---@param max_stdout? integer
 function M.read_objects(dir, args, literal, max_stdout)
-  return M.exec(args, {
-    cwd = dir,
-    timeout = 5,
-    max_stdout = max_stdout,
-    env = offline_env(literal),
-  })
+  return M.exec(args, read_opts(dir, literal, max_stdout))
+end
+
+--- `M.read_objects` without the wait (`M.begin`).
+---@param dir string
+---@param args string[]
+---@param literal? boolean
+---@param max_stdout? integer
+---@return ClutchProcessPending? pending
+---@return string? err
+function M.begin_read(dir, args, literal, max_stdout)
+  return M.begin(args, read_opts(dir, literal, max_stdout))
 end
 
 --- Verify the cryptographic GPG/SSH signature on a commit or tag.

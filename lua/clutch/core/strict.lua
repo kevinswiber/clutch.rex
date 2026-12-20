@@ -10,6 +10,7 @@ local Util = require("clutch.core.util")
 local M = {}
 
 local git = Git.read_objects
+local begin = Git.begin_read
 
 ---@return boolean
 function M.enabled()
@@ -79,24 +80,91 @@ local function locked_head(plugin)
   return head, nil
 end
 
---- Check both tracked files and additional Lua that a module root could reach.
---- This also verifies the result of a build before recording it as successful.
-function M.clean(plugin)
+--- Wait for the commands `clean_begin` started without judging any of them. For an error on
+--- its way out: it leaves no command running behind it.
+---@param started table
+local function drain(started)
+  for _, key in ipairs({ "tracked", "index", "lua" }) do
+    local pending = started[key]
+    if pending then
+      pcall(pending.wait, pending)
+    end
+  end
+end
+
+--- Run `fn`. When it raises, `drain(started)` and raise the same error.
+---@param started table
+---@param fn fun()
+local function or_drain(started, fn)
+  local ok, err = pcall(fn)
+  if not ok then
+    drain(started)
+    error(err, 0)
+  end
+end
+
+--- Start the commands `M.clean` asks, all of them before any answer is read. They read the same
+--- checkout and index one after another or side by side, and nothing else runs between them.
+---@param plugin table
+---@return {approval: boolean, tracked: ClutchProcessPending?, index: ClutchProcessPending?, lua: ClutchProcessPending?}
+local function clean_begin(plugin)
+  local started = { approval = Approval.required(plugin) == true }
+  -- A start can raise (`Git.exec` does when the operation lock is lost).
+  or_drain(started, function()
+    started.tracked = begin(plugin.dir, { "status", "--porcelain", "--untracked-files=no" })
+    if started.approval then
+      -- Git status can omit changed build inputs marked assume-unchanged
+      -- (lower-case indicator) or skip-worktree (S). Only H is an ordinary
+      -- cached file. Use NUL delimiters so a filename cannot hide a flag.
+      started.index = begin(plugin.dir, { "ls-files", "--cached", "-v", "-z" }, false, 1024 * 1024)
+    end
+    started.lua = begin(
+      plugin.dir,
+      { "status", "--porcelain", "--untracked-files=all", "--ignored", "--", ":(glob,icase)**/*.lua" }
+    )
+  end)
+  return started
+end
+
+--- The answer of a started command. One that did not start has none.
+---@param pending ClutchProcessPending?
+---@return ClutchProcessResult?
+local function answer(pending)
+  if not pending then
+    return nil
+  end
+  return (pending:wait())
+end
+
+--- Read the answers of `clean_begin` and judge them in the order the commands were asked.
+---@param plugin table
+---@param started table
+---@return boolean ok
+---@return string? err
+local function clean_end(plugin, started)
   local label = M.label(plugin)
+  -- Wait for all of them before judging the first, so that none is left running.
+  local tracked, index, lua
+  or_drain(started, function()
+    tracked, index, lua = answer(started.tracked), answer(started.index), answer(started.lua)
+  end)
   -- `git status` failing says nothing about the working tree: refuse rather than call it clean.
-  local tracked = git(plugin.dir, { "status", "--porcelain", "--untracked-files=no" })
-  if not tracked or not tracked.ok or tracked.truncated then
+  -- Rex gives a command that ran out of time `ok = false`. `timed_out` is asked as well, so
+  -- that an answer which says both is no answer.
+  if not tracked or not tracked.ok or tracked.timed_out or tracked.truncated then
     return false, label .. ": could not check the working tree of plugin `" .. plugin.name .. "`"
   end
   if Util.trim(tracked.stdout) ~= "" then
     return false, label .. ": plugin `" .. plugin.name .. "` has uncommitted modifications"
   end
-  if Approval.required(plugin) then
-    -- Git status can omit changed build inputs marked assume-unchanged
-    -- (lower-case indicator) or skip-worktree (S). Only H is an ordinary
-    -- cached file. Use NUL delimiters so a filename cannot hide a flag.
-    local index = git(plugin.dir, { "ls-files", "--cached", "-v", "-z" }, false, 1024 * 1024)
-    if not index or not index.ok or index.truncated or (index.stdout ~= "" and index.stdout:sub(-1) ~= "\0") then
+  if started.approval then
+    if
+      not index
+      or not index.ok
+      or index.timed_out
+      or index.truncated
+      or (index.stdout ~= "" and index.stdout:sub(-1) ~= "\0")
+    then
       return false, label .. ": could not check the Git index of plugin `" .. plugin.name .. "`"
     end
     for entry in index.stdout:gmatch("[^%z]+") do
@@ -105,9 +173,7 @@ function M.clean(plugin)
       end
     end
   end
-  local lua =
-    git(plugin.dir, { "status", "--porcelain", "--untracked-files=all", "--ignored", "--", ":(glob,icase)**/*.lua" })
-  if not lua or not lua.ok or lua.truncated then
+  if not lua or not lua.ok or lua.timed_out or lua.truncated then
     return false, label .. ": could not check the working tree of plugin `" .. plugin.name .. "`"
   end
   if Util.trim(lua.stdout) ~= "" then
@@ -116,30 +182,38 @@ function M.clean(plugin)
   return true, nil
 end
 
+--- Check both tracked files and additional Lua that a module root could reach.
+--- This also verifies the result of a build before recording it as successful.
+function M.clean(plugin)
+  return clean_end(plugin, clean_begin(plugin))
+end
+
+--- The part of `M.check` that comes before its commands' answers: everything read from files,
+--- and the commands started. On success, `check_end` records the verified commit in
+--- `plugin._.lock_verified` for `Strict.read`.
+---
 --- Verify lockfile integrity before loading when `security.strict_lockfile = true`: HEAD is the
 --- locked commit, no tracked file is modified, and no untracked or ignored `.lua` file (which a
---- module root, `plugin/`, could reach) is in the checkout. On success,
---- records the verified commit in `plugin._.lock_verified` for `Strict.read`.
+--- module root, `plugin/`, could reach) is in the checkout.
 ---@param plugin table
----@return boolean ok
----@return string? err
-local function check_strict_lockfile_uncached(plugin)
+---@return {ok?: boolean, err?: string, kept?: boolean, head?: string, clean?: table}
+local function check_begin(plugin)
+  if plugin._.lock_rejected then
+    -- A rejection is remembered for the rest of this config load, so a rejected plugin stays
+    -- rejected and git runs once for it.
+    return { ok = false, err = plugin._.lock_rejected, kept = true }
+  end
   if not M.enabled() and not Approval.required(plugin) then
-    return true, nil
+    return { ok = true }
   end
   if plugin._.is_local or plugin.virtual or not plugin.dir then
-    return true, nil
+    return { ok = true }
   end
   local head, err = locked_head(plugin)
   if not head then
-    return false, err
+    return { ok = false, err = err }
   end
-  local clean, why = M.clean(plugin)
-  if not clean then
-    return false, why
-  end
-  plugin._.lock_verified = head
-  return true, nil
+  return { head = head, clean = clean_begin(plugin) }
 end
 
 --- Remember a strict_lockfile rejection for the rest of this config load.
@@ -158,21 +232,82 @@ local function reject(plugin, err)
   return false, err
 end
 
---- `check_strict_lockfile_uncached`, remembering a rejection (with the plugin's error) for the
---- rest of this config load, so a rejected plugin stays rejected and git runs once for it.
+--- The rest of `M.check`: read the answers `check_begin` asked for and keep the verdict.
+---@param plugin table
+---@param state table what `check_begin` returned for this plugin
+---@return boolean ok
+---@return string? err
+local function check_end(plugin, state)
+  if state.clean then
+    local clean, why = clean_end(plugin, state.clean)
+    if not clean then
+      ---@cast why string
+      return reject(plugin, why)
+    end
+    plugin._.lock_verified = state.head
+    return true, nil
+  end
+  if state.ok or state.kept then
+    return state.ok == true, state.err
+  end
+  return reject(plugin, state.err)
+end
+
+--- Check a plugin before it loads (`check_begin`), remembering a rejection (with the plugin's
+--- error) for the rest of this config load.
 ---@param plugin table
 ---@return boolean ok
 ---@return string? err
 function M.check(plugin)
-  if plugin._.lock_rejected then
-    return false, plugin._.lock_rejected
+  return check_end(plugin, check_begin(plugin))
+end
+
+--- How many plugins `M.check_all` has commands running for at a time, three commands each.
+--- More gains little on a machine with few cores and starts a crowd of processes on any.
+M.TOGETHER = 4
+
+--- `M.check` for each of `plugins`, in order. The commands of the next few are started before
+--- the answers of the first are read, which is what makes it quicker than a loop: the commands,
+--- their arguments and the order of the verdicts are the loop's.
+---
+--- Only for a place where nothing but clutch.rex's own code runs from the first plugin's check
+--- to the last one's: no `init`, no plugin's module, no metadata. A check that is started
+--- before such code runs says nothing about what the code did. `each` gets every verdict and
+--- has to keep to the same rule.
+---@param plugins table[]
+---@param each fun(plugin: table, ok: boolean, err: string?)
+function M.check_all(plugins, each)
+  local states, done = {}, 0
+  -- Fewer than one would read an answer before its commands start.
+  local together = math.max(1, M.TOGETHER)
+  local function finish()
+    local nth = done + 1
+    local plugin = plugins[nth]
+    local ok, err = check_end(plugin, states[nth])
+    states[nth] = nil
+    done = nth
+    each(plugin, ok, err)
   end
-  local ok, err = check_strict_lockfile_uncached(plugin)
-  if not ok then
-    ---@cast err string
-    return reject(plugin, err)
+  local fine, raised = pcall(function()
+    for i, plugin in ipairs(plugins) do
+      if i - 1 - done >= together then
+        finish()
+      end
+      states[i] = check_begin(plugin)
+    end
+    while done < #plugins do
+      finish()
+    end
+  end)
+  if not fine then
+    -- No more verdicts, and no command left running behind the error.
+    for _, state in pairs(states) do
+      if state.clean then
+        drain(state.clean)
+      end
+    end
+    error(raised, 0)
   end
-  return ok, err
 end
 
 --- Limit metadata lookups to literal configured names. Listing a whole repository
