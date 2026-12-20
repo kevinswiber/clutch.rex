@@ -177,7 +177,7 @@ end
 ---@param plugin table
 ---@param file string
 local function check_module_read(plugin, file)
-  return Strict.read(plugin, file, M.in_config_load)
+  return Config.time_checkout(Strict.read, plugin, file, M.in_config_load)
 end
 
 ---@type string? what goes before a file path to name a chunk the way `loadfile` does
@@ -648,7 +648,7 @@ function M.hold_back_unbuilt()
     end
     -- No `init`, module or metadata of any plugin runs from here to the last verdict, so the
     -- checks of several plugins can be under way at once (`Strict.check_all`).
-    Strict.check_all(unchecked, function(plugin, ok, err)
+    Config.time_batch(Strict.check_all, unchecked, function(plugin, ok, err)
       if not ok then
         plugin._.held_back = err
       end
@@ -727,13 +727,13 @@ function M.held_back_now(plugin, seen, activation)
       end
       return not ok
     end
-    local approved, why = Approval.active(plugin)
+    local approved, why = Config.time_checkout(Approval.active, plugin)
     if not approved or (plugin._.revision_verified and plugin._.revision_verified ~= approved) then
       plugin._.held_back = why or "The approved checkout moved. Reload before using it"
       return true
     end
   end
-  local reason, detail = require("clutch.manage.git").incomplete_reason(plugin)
+  local reason, detail = Config.time_checkout(require("clutch.manage.git").incomplete_reason, plugin)
   if not reason then
     return false
   end

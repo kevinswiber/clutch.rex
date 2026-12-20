@@ -4375,3 +4375,35 @@ machine.
 
 **Revisit if** one of the open options is decided, Rex gets a way to ask Git several questions
 in one process, or a machine shows `Strict.TOGETHER` to be too many or too few.
+
+## 48. Count elapsed time for checkout checks during setup
+
+**Status** Active (2026-12-19). Issue #103, option 5.
+
+**Goal** Show how much of Rex's five seconds goes to checking approved or locked
+checkouts. The time beside a plugin in Startup Profile starts after its activation
+check. A refused plugin has no entry at all.
+
+Adding each command's time would count some of the same wait several times
+([decision 47](#47-a-strict-check-starts-its-git-commands-together)). On the Windows
+VM, loading three approved plugins took 639 ms. The 24 intervals from starting a
+Git command to collecting its answer added up to 1,532 ms.
+
+**Decision** Time the checks with the same clock as `clutch.setup()`. Include
+metadata verification, incomplete checkout and build checks, the batch before
+`init`, and checks at activation and module reads. Count the batch once. When a
+check calls another one, keep the outer time. The metadata read can identify a
+local symlink, so decide whether to count the time when the read returns.
+Local and virtual plugins contribute nothing. Running the verified Lua falls
+outside the check. No checkout is checked again to report its time.
+
+Startup Profile and Health Check read one number, `checkout_checks_ms`, when
+either policy is on. Publish it only when setup finishes, even if no plugin loaded.
+It stays in memory with that config. A later lazy load can change the list of
+loaded plugins. It can't change the startup times.
+
+**Trade-off** The number includes the Lua work in each check. It can't tell
+which plugin took longest or how far a failed reload got. After a timeout the
+old config still answers, so the time is the last successful load's.
+
+**Revisit if** Rex can report a failed config load's timings to the user.

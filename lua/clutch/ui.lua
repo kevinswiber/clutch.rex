@@ -963,10 +963,14 @@ function M.show_health(res, ctx)
 end
 
 function M.show_profile(res, ctx)
+  local detail = tostring(#(res.plugins or {})) .. " loaded plugin(s)"
+  if type(res.checkout_checks_ms) == "number" then
+    detail = detail .. " · " .. fmt_ms(res.checkout_checks_ms) .. " in checkout checks"
+  end
   local lines = {
     {
       title = "Total clutch.setup(): " .. fmt_ms(res.setup_ms),
-      subtitle = tostring(#(res.plugins or {})) .. " loaded plugin(s)",
+      subtitle = detail,
       icon = "clock",
     },
   }

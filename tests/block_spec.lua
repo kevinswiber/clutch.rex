@@ -780,7 +780,24 @@ T.test("the build is judged by the records on disk at the declaration, not the o
   records(opts, { built = ok_rec })
   clutch.setup(spec, opts)
   assert(Fs.write_file(Util.join(opts.state_dir, "builds.json"), "{ not json"))
-  local got = declare()
+  -- Start the setup timer for this simulated declaration pass. Only the failed
+  -- read takes time. Its caller must count it even though needs_build never runs.
+  local read, now, elapsed = Builds.read_disk, Util.now_ms, 0
+  Config.stats.checking_ms = 0
+  Util.now_ms = function()
+    return elapsed
+  end
+  Builds.read_disk = function()
+    elapsed = elapsed + 7
+    return read()
+  end
+  local ran, got = pcall(declare)
+  Builds.read_disk, Util.now_ms = read, now
+  local measured = Config.stats.checking_ms
+  Config.stats.checking_ms = nil
+  check(ran, tostring(got))
+  eq(elapsed, 7)
+  eq(measured, elapsed)
   eq(#got, 1)
   eq(got[1].name, "clutch.plain")
   local state = Config.plugins.built._.block

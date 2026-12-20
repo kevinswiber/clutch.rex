@@ -71,6 +71,10 @@ function M.setup(spec, opts)
 
   Config.stats.start_ms = start_ms
   Config.setup(options)
+  local security = Config.options.security
+  if not M._script and (security.strict_lockfile == true or security.require_revision_approval == true) then
+    Config.stats.checking_ms = 0
+  end
   Config.config_file = (M._script and M._script.config) or config_file()
 
   -- Metadata can need the config-load origin check before startup.
@@ -121,6 +125,8 @@ function M.setup(spec, opts)
   Actions.register()
 
   Config.stats.setup_ms = math.max(0, Util.now_ms() - start_ms)
+  Config.stats.checkout_checks_ms = Config.stats.checking_ms
+  Config.stats.checking_ms = nil
   return M
 end
 

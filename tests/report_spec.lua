@@ -1169,6 +1169,7 @@ end)
 T.test("report: profile lists the setup time and each plugin's, with why it loaded", function()
   local text, view = lines("profile", {
     setup_ms = 12.345,
+    checkout_checks_ms = 3.5,
     plugins = {
       { name = "slow", time_ms = 8.2, reason = { start = "start" } },
       { name = "lazy", time_ms = 1.25, reason = { require = "lazy.mod" } },
@@ -1181,6 +1182,7 @@ T.test("report: profile lists the setup time and each plugin's, with why it load
     text,
     table.concat({
       "  total      12.35ms in clutch.setup(), 5 plugins loaded",
+      "  checks     3.50ms of setup spent verifying plugin checkouts",
       "",
       "      8.20ms slow (at startup)",
       "      1.25ms lazy (require lazy.mod)",
@@ -1192,6 +1194,10 @@ T.test("report: profile lists the setup time and each plugin's, with why it load
   assert_eq(view.title, "Plugins: Startup Profile")
   assert_eq(view.headline, nil)
   assert_eq(lines("profile", { setup_ms = 1, plugins = {} }), "  total      1.00ms in clutch.setup(), 0 plugins loaded")
+  assert_eq(
+    lines("profile", { setup_ms = 1, checkout_checks_ms = 0, plugins = {} }),
+    "  total      1.00ms in clutch.setup(), 0 plugins loaded\n  checks     0.00ms of setup spent verifying plugin checkouts"
+  )
 end)
 
 T.test("report: log lists each plugin's commits under its name", function()
@@ -2461,6 +2467,9 @@ T.test("ui: pickers use Rex's own icons, flag what needs attention, and hold not
       })
       UI.show_verify({})
       UI.show_profile({ setup_ms = 1, plugins = { { name = "a", time_ms = 1 } } })
+      assert_eq(picks[#picks].items[1].subtitle, "1 loaded plugin(s)")
+      UI.show_profile({ setup_ms = 12, checkout_checks_ms = 3.5, plugins = {} })
+      assert_eq(picks[#picks].items[1].subtitle, "0 loaded plugin(s) · 3.50ms in checkout checks")
       UI.show_clean_result({ dry_run = true, removed = { "a" }, failed = { { name = "b", error = "x" } } })
       UI.show_clean_result({})
       UI.show_log()

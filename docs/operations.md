@@ -30,10 +30,10 @@
 | **Plugins: Build** ¹ | `rex do clutch_build --json` | Run pending builds. Add `force=true` to rebuild all |
 | **Plugins: Last Background Run** | `rex do clutch_job --json` | Read the latest run and log. Add `id=ID` for [one structured result](#tracking-one-background-run) |
 | **Plugins: Log** ² | `rex do clutch_log plugin=panes.rex --json` | Show recent commits for one plugin or omit `plugin` for all. Set `limit=N` for the number of commits per plugin |
-| **Plugins: Health Check** ² | `rex do clutch_health --json` | Diagnose git, specs, dirty repos, lockfile drift |
+| **Plugins: Health Check** ² | `rex do clutch_health --json` | Diagnose git, specs, dirty repos and lockfile drift. See how long checkout checks took at startup |
 | **Plugins: Verify Integrity** ² | `rex do clutch_verify --json` | Verify lockfile SHAs, allowed URLs, dirty trees, and signatures |
 | **Plugins: Shell Hooks** | `rex do clutch_shell --json` | [Read, approve or revoke hooks](#shell-hooks). Add `action=review plugin=NAME` to inspect one plugin's scripts |
-| **Plugins: Startup Profile** ² | `rex do clutch_profile --json` | Inspect setup and per-plugin load timings |
+| **Plugins: Startup Profile** ² | `rex do clutch_profile --json` | Inspect setup time, checkout checks and per-plugin load times |
 | **Plugins: Reload Rex Config** | `rex do clutch_reload --json` | Run `rex config reload` |
 
 ¹ **Background run.** The action returns immediately with a result such as
@@ -361,10 +361,17 @@ before reading plugin metadata, before `init` and registration (even for
 lazy plugins), and at activation. A spec callback or an `init` hook can
 change tracked files between checks.
 
-After a successful load, **Plugins: Startup Profile** includes those checks
-in the `clutch.setup()` total. Each plugin's timer starts after its own
-activation check. If a reload times out, the profile still describes the
-previous config.
+With either option on, **Plugins: Startup Profile** and **Plugins: Health Check**
+show how much of the last completed `clutch.setup()` went to
+checkout checks. Both `rex do clutch_profile --json` and
+`rex do clutch_health --json` return that time as `checkout_checks_ms`.
+It's part of the profile's `setup_ms`. Checks that ran together count once.
+Checks that refused a plugin count too.
+
+Each plugin's timer starts after its own activation check and can include
+loading a dependency. A plugin loaded later joins the list without changing
+the setup or checkout times. If a reload times out, Rex keeps the previous
+config and its timings. A failed first load has no profile to read.
 
 The config never waits for a clone, fetch, or build. Actions start that work
 in a detached `bin/clutch.lua` script and return immediately. The script
