@@ -412,6 +412,8 @@ the named conflict and retry. A refused import preserves local edits and the pin
 Review the lockfile diff before committing it. **Plugins: Restore from Lockfile**
 uses the lockfile currently on disk, so restore a previous copy first to roll back.
 
+When Clutch updates or restores itself, it keeps the checkout's Git ref
+format even if Git now uses a different default for new clones.
 A new clutch.rex can need a newer Rex than the server that runs the update.
 Update and Restore then keep the clutch.rex you have and report which Rex the new
 one needs. Upgrade Rex and run them again. Until you can, [pin clutch.rex](docs/operations.md#updating-clutchrex)
