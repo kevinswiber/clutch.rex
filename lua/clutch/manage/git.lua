@@ -787,10 +787,11 @@ function M.clone_local(src, dst)
     return false, "Could not determine the Git version before staging clutch.rex"
   end
   if version >= Semver.version("2.44.0") then
-    local res = M.read_objects(src, { "rev-parse", "--show-ref-format" }, nil, 32)
+    local res, reason = M.read_objects(src, { "rev-parse", "--show-ref-format" }, nil, 32)
     local format = res and res.ok and not res.truncated and Util.trim(res.stdout or "")
     if format ~= "files" and format ~= "reftable" then
-      return false, "Could not determine the Git ref format before staging clutch.rex"
+      local message = "Could not determine the Git ref format before staging clutch.rex"
+      return false, reason and (message .. " (" .. reason .. ")") or message
     end
     args[#args + 1] = "--ref-format=" .. format
   end
