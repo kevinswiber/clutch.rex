@@ -79,6 +79,10 @@ When `rex/lua/` exists, clutch.rex looks **only** in that directory. It tries
 `<mod>.lua`, then `<mod>/init.lua`. The same rule applies to `main` inference
 and spec imports.
 
+Commit modules and `plugin/*.lua` files directly to the plugin repository.
+With [strict lockfile checks or revision approval](operations.md#lockfile-integrity),
+clutch.rex won't load them from a nested checkout or a Git submodule.
+
 ## How clutch.rex finds the entry point
 
 With `opts` or `config = true`, clutch.rex calls `require(main).setup(opts)`.

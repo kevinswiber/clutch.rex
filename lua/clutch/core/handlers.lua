@@ -2,6 +2,7 @@ local Approval = require("clutch.manage.approval")
 local Config = require("clutch.core.config")
 local Source = require("clutch.core.source")
 local Spec = require("clutch.core.spec")
+local Strict = require("clutch.core.strict")
 local Util = require("clutch.core.util")
 
 ---@class ClutchCoreHandlers
@@ -59,6 +60,9 @@ function M.apply_config_fields(plugin)
     end
   end
 
+  if Strict.hold_reason(plugin) then
+    return
+  end
   local settings = Spec.resolve_map(plugin, "settings")
   local setting_keys = Util.tbl_keys(settings)
   table.sort(setting_keys)
@@ -74,12 +78,12 @@ function M.apply_config_fields(plugin)
   end
 end
 
--- A lazy trigger may have been registered before an approval was revoked.
+-- Lazy triggers may predate a refusal at activation.
 -- Never fall through to the inline callback after refusing activation.
 local function activate(plugin, loader, reason)
   if not plugin._.loaded then
     loader.load(plugin, reason)
-    if Approval.enabled() and not plugin._.loaded then
+    if not plugin._.loaded and (Approval.enabled() or plugin._.lock_rejected) then
       error("Plugin `" .. plugin.name .. "` is held back. Check Plugins: Status and reload", 0)
     end
   end
@@ -189,17 +193,30 @@ function M.register_keys(plugin, loader, is_lazy)
   end
 end
 
+--- Actions and keys can both be functions. Resolve them in order and stop
+--- if the first function tried to read a module that Clutch refused.
+---@param plugin table
+---@param loader table
+---@param is_lazy boolean
+function M.register_triggers(plugin, loader, is_lazy)
+  M.register_actions(plugin, loader, is_lazy)
+  if not Strict.hold_reason(plugin) then
+    M.register_keys(plugin, loader, is_lazy)
+  end
+end
+
 --- Register upfront lazy triggers (actions & keys) for all lazy plugins during startup,
 --- because Rex registers actions and bindings while loading `init.lua`.
 ---@param loader table
 function M.setup(loader)
   for _, plugin in pairs(Config.plugins) do
-    if plugin._.cond ~= false and plugin._.installed and not plugin._.held_back and plugin.lazy then
-      M.register_actions(plugin, loader, true)
-      M.register_keys(plugin, loader, true)
+    if plugin._.cond ~= false and plugin._.installed and plugin.lazy and not Strict.hold_reason(plugin) then
+      M.register_triggers(plugin, loader, true)
       -- A later rescan can find a newly installed plugin that missed
       -- this startup. Its lazy triggers need a reload before use.
-      plugin._.on_demand = true
+      if not Strict.hold_reason(plugin) then
+        plugin._.on_demand = true
+      end
     end
   end
 end

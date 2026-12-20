@@ -1949,8 +1949,8 @@ exactly when the config file's main chunk is on the call stack.**
 
 **Decision:** The full check reads HEAD from `.git` (no process) and runs two git processes:
 `git status --porcelain --untracked-files=no` (any modified tracked file) and
-`git status --porcelain --untracked-files=all --ignored -- ':(glob,icase)**/*.lua'` (any
-untracked or ignored `.lua` file, which a module root or `plugin/` could reach). It replaced
+`git status --porcelain --untracked-files=all --ignored -- ':(glob,icase)**/*.lua'` (untracked
+or ignored `.lua` files Git reports in this repository). It replaced
 `Git.info`, which ran `git log` and the first status, so the process count is unchanged. It
 records the commit it verified.
 
@@ -1977,8 +1977,9 @@ assume-unchanged or skip-worktree; and a change after the check never runs. A fi
 from its locked blob is refused rather than replaced with the locked bytes, so the drift shows up
 as an error. The per-file check applies to the module that starts a lazy activation, to every
 module and `plugin/*.lua` file the plugin reads while it loads, and to later reads. Inside the
-config chunk, including a `require()` after `clutch.setup()` returns, reads compare HEAD only. A
-failed `git status`, `git ls-tree`, or `git cat-file` rejects the plugin.
+config chunk, including a `require()` after `clutch.setup()` returns, reads compare HEAD and
+check the path (decision 49). A failed `git status`, `git ls-tree`, or `git cat-file`
+rejects the plugin.
 
 Options for the bytes: `git cat-file blob` alone (one process) would also catch a tracked symlink
 in practice, since the link's blob is its target path, but it can't see the mode; `git ls-tree`
@@ -3991,7 +3992,7 @@ Keep the typed build hash so the same build still counts after opt-out.
 Refuse index entries with `assume-unchanged` or `skip-worktree`, which
 let a changed build script pass a normal Git status check.
 Startup and worker spec capture check permission before using metadata.
-Use the strict checkout and module checks from decision 24. Recheck
+Use the strict checkout and module checks from decisions 24 and 49. Recheck
 eligibility at lazy activation and before reading more plugin modules.
 Only reuse a verified origin during the synchronous config load. Spawning
 Git for each module and each dependency can exhaust Rex's time limit.
@@ -4407,3 +4408,30 @@ which plugin took longest or how far a failed reload got. After a timeout the
 old config still answers, so the time is the last successful load's.
 
 **Revisit if** Rex can report a failed config load's timings to the user.
+
+## 49. Keep plugin Lua in the checkout that Clutch verified
+
+**Status** Active (2026-12-19).
+
+**Goal** A lockfile pin or revision approval covers one repository. Git reports
+the state of that repository. A submodule has its own checkout and its own
+working tree.
+
+**Decision** During config load, check the path to each module or `plugin/*.lua`
+file before compiling it. Start below the plugin's own root. Each directory
+on the way must give a definite answer that it has no `.git` file or directory.
+Check again for each new read because hooks and other plugins can change the
+path between reads. If a read fails this check during activation, stop before
+the next callback, even if the previous one caught the error. Discard modules
+cached during the failed activation and leave the plugin off the loaded list.
+This can't undo code that already ran.
+
+**Trade-off** Each directory costs one local lookup and no new process.
+Plugins must keep the Lua that Clutch loads outside submodules. They can still
+use submodules for other files. This check follows the selected path only.
+It doesn't resolve links, compare file contents during synchronous config
+load or scan other directories for Build or Verify. The limits in decision 24
+on changes between a check and a read still apply.
+
+**Revisit if** Rex can open a file relative to a verified directory and report
+the path it actually opened.

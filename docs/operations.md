@@ -1178,7 +1178,7 @@ on one plugin to require signed commits or tags.
 With `security.strict_lockfile = true`, a remote plugin must match its locked
 commit at startup, during `clutch.load` and on a lazy `require()`. Modified
 tracked files, unreadable working trees, and untracked or ignored Lua files
-anywhere in the checkout prevent loading.
+reported by Git prevent loading.
 
 Clutch checks metadata even for lazy plugins and in background runs. It checks
 the [selected format](#choosing-a-metadata-format) and tries Lua files in
@@ -1203,9 +1203,15 @@ During repair, a previously active, approved shell hook can stay active if its
 file still matches the approved digest. Clutch checks the repaired metadata
 before using its shell paths. Revoke approval to stop using the hook.
 
-On the first read of each module or `plugin/*.lua` file, HEAD must still be the
-verified commit. After config load or in a coroutine, the loader also checks
-that the file is a regular file in the locked commit and runs the exact bytes
+With strict lockfile checks or revision approval, HEAD must still match the
+verified commit on the first read of each module or `plugin/*.lua` file.
+During config load, Clutch checks each directory between the plugin's own
+root and that file. A `.git` file, a `.git` directory or an inconclusive
+answer stops the read. Keep Lua that Clutch loads in the plugin's own
+repository. A submodule used for other purposes can stay in place.
+
+After config load or in a coroutine, the loader checks that the file is a
+regular file in the verified commit and runs the exact bytes
 it checked. This includes a coroutine that calls `setup()` itself.
 Staged edits, tracked symlinks and converted line endings fail this check. It
 costs one Git process per file plus one per plugin.
