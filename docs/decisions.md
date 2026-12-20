@@ -394,6 +394,15 @@ settings), checks out the target, and verifies it. The swap renames the live dir
 fails, the old one is renamed back. Recovery at the start of each install or update renames the
 newest `.old-clutch.rex-*` back if clutch.rex is missing.
 
+**Revisited 2026-12-19 for Git ref storage.** The copied config describes
+how the live checkout stores refs. A different default for new clones can
+leave the staging clone unable to read its own refs. For Update and Restore
+on Git 2.44 and newer, read the live format with `git rev-parse --show-ref-format`
+and pass it to `git clone --ref-format`. Older Git supports only `files`
+and needs neither option. Stop before cloning if the Git version is unknown
+or the format check fails, returns incomplete output or reports anything
+other than `files` or `reftable`.
+
 **Trade-offs:**
 - Untracked files block a self-update, since the swap would lose them.
 - Local branches, stashes, reflogs, ignored files, and files written directly under `.git` don't

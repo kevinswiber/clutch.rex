@@ -778,7 +778,25 @@ end
 ---@return boolean ok
 ---@return string? err
 function M.clone_local(src, dst)
-  local res, err = M.exec({ "clone", "--quiet", "--no-checkout", "--local", "--", src, dst })
+  local args = { "clone", "--quiet", "--no-checkout", "--local" }
+  -- Staging copies the live config, including extensions.refStorage. Match
+  -- its refs even when Git's default for new clones has changed. Older Git
+  -- only has files and doesn't accept --ref-format.
+  local version = M.version()
+  if not version then
+    return false, "Could not determine the Git version before staging clutch.rex"
+  end
+  if version >= Semver.version("2.44.0") then
+    local res, reason = M.read_objects(src, { "rev-parse", "--show-ref-format" }, nil, 32)
+    local format = res and res.ok and not res.truncated and Util.trim(res.stdout or "")
+    if format ~= "files" and format ~= "reftable" then
+      local message = "Could not determine the Git ref format before staging clutch.rex"
+      return false, reason and (message .. " (" .. reason .. ")") or message
+    end
+    args[#args + 1] = "--ref-format=" .. format
+  end
+  Util.list_extend(args, { "--", src, dst })
+  local res, err = M.exec(args)
   if not res or not res.ok then
     return false, err or (res and Util.trim(res.stderr)) or ("git clone of " .. src .. " failed")
   end

@@ -851,9 +851,11 @@ or untracked files. Even `force=true` respects these checks. If you see “not i
 the plugin root” for a checkout you chose with `REX_CLUTCH_PATH`, update that
 checkout yourself with Git.
 
-**Keep development branches and stashes elsewhere.** The replacement preserves
-the remote and branch tracking settings but leaves local branches and stashes
-behind. clutch.rex prepares the new version in a hidden `.staging-*` directory
+**Keep development branches and stashes elsewhere.** The replacement leaves
+local branches and stashes behind. Update and Restore preserve the remote,
+branch tracking and partial clone settings. They also keep the checkout's
+Git ref format (`files` or `reftable`) even if Git now defaults to the other
+format. clutch.rex prepares the new version in a hidden `.staging-*` directory
 and checks any required signature. If preparation fails, the current checkout
 stays in place.
 
