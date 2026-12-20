@@ -911,6 +911,11 @@ load. Status, Health Check, Verify Integrity and Check for Updates show the
 reason and the last error. Missing submodules and [interrupted checkouts](#interrupted-checkouts)
 can also hold back a plugin that has no build step.
 
+If a command fails without printing anything, the report and saved error
+give its step number and exit status. Check reports before sharing them.
+Clutch can include output from the command itself, and the local
+[build record](#build-records) can contain the configured command.
+
 ### Retrying a build
 
 Run **Plugins: Build** to retry pending builds, or run the script in a terminal.

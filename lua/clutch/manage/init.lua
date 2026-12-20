@@ -181,9 +181,9 @@ end
 --- Why a build command failed: its stderr, else its stdout, else its exit status.
 ---@param res table?
 ---@param err string?
----@param what string
+---@param step integer
 ---@return string
-local function command_error(res, err, what)
+local function command_error(res, err, step)
   if err then
     return err
   end
@@ -191,7 +191,8 @@ local function command_error(res, err, what)
   if out ~= "" then
     return out
   end
-  return ("Build command failed: %s (exit status %s)"):format(what, tostring(res and res.code or "?"))
+  -- This error reaches both the report and builds.json. Keep the configured command out of it.
+  return ("Build command failed: step %d (exit status %s)"):format(step, tostring(res and res.code or "?"))
 end
 
 -- A build consumes the actual checkout, including when it is named directly
@@ -231,9 +232,6 @@ local function build_steps(plugin, commit)
   }
 
   for i, step in ipairs(steps) do
-    -- A quiet failure reaches both the job summary and builds.json.
-    -- Under revision approval keep the configured command out of both.
-    local label = Approval.required(plugin) and ("step " .. i) or nil
     if i > 1 and Approval.required(plugin) then
       Oplock.ensure()
       local grant, why = approved_build(plugin, commit)
@@ -268,7 +266,7 @@ local function build_steps(plugin, commit)
         timeout = Config.options.git.timeout or 120,
       })
       if not res or not res.ok then
-        return false, command_error(res, err, label or step)
+        return false, command_error(res, err, i)
       end
     elseif type(step) == "table" and type(step[1]) == "string" then
       local res, err = Process.exec(step, {
@@ -277,7 +275,7 @@ local function build_steps(plugin, commit)
         timeout = Config.options.git.timeout or 120,
       })
       if not res or not res.ok then
-        return false, command_error(res, err, label or table.concat(step, " "))
+        return false, command_error(res, err, i)
       end
     end
   end

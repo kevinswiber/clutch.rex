@@ -419,7 +419,8 @@ so that Update and Check for Updates leave it alone. Restore ignores the pin and
 follows the lockfile, so restore from one that pins an older clutch.rex instead.
 
 - [Update or pin clutch.rex itself](docs/operations.md#updating-clutchrex)
-- [Retry a failed build](docs/operations.md#build-steps)
+- [Retry a failed build](docs/operations.md#build-steps). If the command prints
+  nothing, the report gives its step number and exit status.
 - [Review shell hooks](docs/operations.md#shell-hooks)
 - [Check lockfile integrity and signatures](docs/operations.md#security)
 
