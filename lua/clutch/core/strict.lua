@@ -133,7 +133,12 @@ local function answer(pending)
   if not pending then
     return nil
   end
-  return (pending:wait())
+  local result = pending:wait()
+  -- A clean status has an empty string. Without stdout, trim would give the same answer.
+  if not result or type(result.stdout) ~= "string" then
+    return nil
+  end
+  return result
 end
 
 --- Read the answers of `clean_begin` and judge them in the order the commands were asked.
