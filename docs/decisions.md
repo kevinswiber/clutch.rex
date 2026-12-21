@@ -2959,7 +2959,11 @@ review). It now removes it only once the `mkdir` succeeded.
   container.
 
 **Revisit if:** another system's `mkdir` turns out not to be exclusive (the race test fails
-there), or Rex's Lua gains a call that creates a directory.
+there), or Rex's Lua gains a call that creates a directory and fails when it is there.
+
+**Revisited 2026-12-21.** Rex 1.1.0-preview.2 has `rex.fs.mkdir`, which returns true for a
+directory that is already there. So `Fs.mkdir` never uses it, and everything above stands
+([decision 50](#50-ask-rexfs-what-is-there-and-nothing-else)).
 
 ## 30. A plugin's name is one name in any letter case
 
@@ -3743,6 +3747,11 @@ abstraction would remove the process per check altogether, which this does not
 **Revisit if** Rex gains a filesystem API, or a supported system keeps `test` or
 `mkdir` outside `/bin` and `/usr/bin`.
 
+**Revisited 2026-12-21.** Rex 1.1.0-preview.2 has one, and
+[decision 50](#50-ask-rexfs-what-is-there-and-nothing-else) uses it before `test`
+for what is at a path. `Process.which` still asks `test -x`, and Rex 1.0.1 needs
+`test` for everything, so this stays.
+
 ## 41. An optional native helper answers over a pipe
 
 **Status:** Active (2026-12-15)
@@ -4444,3 +4453,84 @@ on changes between a check and a read still apply.
 
 **Revisit if** Rex can open a file relative to a verified directory and report
 the path it actually opened.
+
+## 50. Ask `rex.fs` what is there, and nothing else
+
+**Status:** Active (2026-12-21)
+
+**Goal:** Stop starting a process to find out whether a directory exists, on a Rex that can say
+so itself, without any answer changing.
+
+**What we measured** (Rex 1.1.0-preview.2 on macOS and on Ubuntu, scratch servers):
+
+- `rex.fs` has `exists`, `home_dir`, `list`, `mkdir`, `read`, `realpath`, `script_dir`, `stat` and
+  `write`. It works while the config loads. The Lua reference doesn't describe it yet.
+- `stat` takes 0.002 to 0.003 ms and `list` 0.02 to 0.05 ms. Starting `test` takes 2.7 to 2.9 ms,
+  and a question to the native helper about 0.05 ms.
+- `mkdir` returns true when the directory is already there, and makes parents. It takes
+  `{ exclusive = true }` without a word and ignores it.
+- `stat` follows links and has no way not to. `list` marks links, and follows a link that it is
+  given as the directory.
+- A failure is nil and `PATH: reason`, with no code. A relative path raises in `init.lua`.
+- `executable` says that anyone may run the file. For mode 011 it is true where `test -x` says no.
+
+**Decision:** On macOS and Linux `Fs.is_dir`, `is_file`, `exists`, `is_symlink`, `list_dir` and
+`list_files` ask Rex first, then the native helper (decision 41), then `test` and `find`.
+
+- **It is found by its functions**, never by a version, as `rex.plugin` is (decision 46).
+- **Only a clean answer counts.** That is a type or a listing in the shape we know, or `not found`.
+  Everything else goes on to the next way: no permission, a loop, an error Rex raises, a kind of
+  file we don't know. So "couldn't tell" ends up as whatever it was before.
+- **The answers are the ones `test` and `find` give.** Where Rex says more or something else, it
+  isn't used:
+  - A link given as the directory. `find` lists nothing in it, so a caller that deletes what it
+    lists (old run records, leftovers in `.git`) never follows such a link somewhere else.
+  - A directory that can be read but not searched. Rex lists the names. `find` on macOS and
+    BusyBox's fail there, and GNU's fails only when there is a directory in it.
+  - A link that leads back to itself or to where we have no permission. macOS's `find` calls it
+    broken and GNU's doesn't. (A link whose target is gone is broken for both, and for Rex.)
+  - A name with a newline or a backslash in it. The first is two lines of what `find` prints. The
+    second becomes a path in `Util.norm`. What comes out is wrong today, and wrong the same way
+    with `rex.fs`.
+  - A glob with `?` or `[a-z]`. `find` matches those by locale. We only use `*`.
+- **`is_symlink` looks for the name in the listing of the directory above.** When the name isn't
+  there it asks the next way, because a filesystem that ignores letter case may still have it.
+
+**Why not more:**
+
+- **Not `mkdir`.** `Fs.mkdir` promises that one caller made the directory (decision 29), and
+  `rex.fs.mkdir` tells every caller so.
+- **No writes and no `mkdir_p`.** `Fs.write_file` starts no process today, and it renames a file
+  into place with the operation lock's guard before each further try. `mkdir_p` could use
+  `rex.fs.mkdir`, but that is a change and wants its own look at what a failure leaves behind.
+- **Not `read`.** Reading starts no process either, and `rex.fs.read` has no size limit, which the
+  metadata and hook reads need.
+- **Not `test -x`.** `executable` answers another question.
+- **Not Windows.** We haven't measured `rex.fs` there: junctions, names that end in a dot, and files
+  that another program holds. The checks there start no process as it is (decision 28), and only a
+  listing would gain.
+
+**What it saves** (Rex 1.1.0-preview.2 on an M-series Mac, ten plugins from the test fixtures and
+nothing to update, no native helper, median of 15 loads and of 7 runs, the better of two rounds):
+
+| | Processes before | after | Time before | after |
+| --- | --- | --- | --- | --- |
+| Config load | 41 | 0 | 83 ms | 31 ms |
+| `cmd=status` | 59 | 26 | 362 ms | 321 ms |
+| `cmd=sync` | 397 | 241 | 3.2 s | 3.0 s |
+
+What is left of Status is 22 `git` and 4 `test`: `Process.which` tries `test` itself and then looks
+for `git` in three places.
+
+**Trade-offs:**
+
+- A third way to answer the same question. `tests/rex_fs_spec.lua` builds a tree with every case
+  above and compares the answers with those of `test` and `find`, path by path. It says so where it
+  skips that part for want of `rex.fs`. Until 1.1 is stable only CI's preview jobs (macOS and
+  Ubuntu) have it, and those report a failure without failing the run.
+- "Not found" is recognized by its text. A Rex that words it otherwise costs the processes it saved,
+  and the same spec fails, because it also checks that everyday paths start none.
+- `is_symlink` reads a whole directory for one name.
+
+**Revisit if** `rex.fs` behaves otherwise in a later Rex (the spec fails), if it gets an exclusive
+`mkdir`, a `stat` that doesn't follow links, or error codes, or if somebody measures it on Windows.

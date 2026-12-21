@@ -197,7 +197,7 @@ end
 --- Remove the records in `dir`: every file named like one. A run does this before it asks
 --- Rex for a reload (`Script.reload`), so that the directory holds what the loads since then
 --- did and not everything that ever happened. Never while the config loads: listing a
---- directory starts a command. A load whose record goes this way before Rex read it writes it
+--- directory can start a command. A load whose record goes this way before Rex read it writes it
 --- again (`M.PUBLISH_TRIES`), and one that needs it later does so at its next load.
 ---@param dir string
 ---@return integer removed

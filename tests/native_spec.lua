@@ -27,6 +27,8 @@ io.stderr:write("Running clutch.rex native helper client tests in " .. _VERSION 
 local T = require("helpers.build").new("native")
 -- The helpers here are the tests' own, not the one the suite may run with.
 require("helpers.native").off()
+-- And `rex.fs`, which is asked before the helper, isn't there.
+Fs._rex_fs = false
 local assert_eq, assert_true = T.assert_eq, T.assert_true
 
 -- Any file will do for the helper's path: the stand-in is started in its place.

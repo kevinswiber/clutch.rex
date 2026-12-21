@@ -38,6 +38,8 @@ end
 local T = require("helpers.build").new("native_helper")
 -- The helper is used only where a test says so, also when the whole suite runs with one.
 require("helpers.native").off()
+-- `rex.fs` would answer before the helper and before the system's tools.
+Fs._rex_fs = false
 local Host = require("helpers.host")
 local assert_eq, assert_true = T.assert_eq, T.assert_true
 
