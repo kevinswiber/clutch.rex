@@ -143,6 +143,12 @@ function RexExec.start(argv, opts) end
 ---@return string? error
 function RexExec.session(argv, opts) end
 
+-- Not in the Lua reference (rex 1.1.0-preview.2). Rex 1.0.1 doesn't have it.
+---The `PATH` of the user's login shell, which has places the server's own `PATH` may miss.
+---@return string? path
+---@return string? error
+function RexExec.login_path() end
+
 ---@class RexTimer
 local RexTimer = {}
 function RexTimer:cancel() end
@@ -253,10 +259,174 @@ local RexJSON = {}
 ---@return string? error
 function RexJSON.encode(value, opts) end
 
+-- `mark_arrays` and `rex.json.array` aren't in the Lua reference (rex 1.1.0-preview.2).
+-- Rex 1.0.1 has neither.
+---@class RexJSONDecodeOptions
+---@field mark_arrays? boolean Mark each array with `rex.json.array`, so an empty one is encoded as `[]` again.
+
 ---@param text string
+---@param opts? RexJSONDecodeOptions
 ---@return any value
 ---@return string? error
-function RexJSON.decode(text) end
+function RexJSON.decode(text, opts) end
+
+---Mark a table as an array and return it, so that `rex.json.encode` writes an empty one as `[]`
+---and not as `{}`. Without a table it returns a new one. Raises for anything else.
+---@generic T: table
+---@param value? T
+---@return T
+function RexJSON.array(value) end
+
+-- Not in the Lua reference (rex 1.1.0-preview.2). Rex 1.0.1 has no `rex.fs`. All of it works while
+-- the config loads. What is described here was measured on macOS and Linux, not on Windows.
+--
+-- A function that fails returns nil and `PATH: reason`, with no code. "Not found" is the reason
+-- when nothing is there, and also for a link whose target is gone. A path that is empty or isn't a
+-- string raises. So does a relative one in `init.lua`, while it loads and in an action. In a script
+-- it is relative to the directory the script runs in. An option that Rex doesn't know is ignored
+-- without a word.
+
+---@class RexFsStat
+---@field kind "file"|"directory"|"other" `other` is a FIFO, a socket or a device.
+---@field size integer
+---@field mtime number Seconds since 1970, with a fraction.
+---@field executable boolean Whether anyone may run the file, which isn't whether you may (`test -x`). False for a directory.
+
+---@class RexFsEntry
+---@field name string The name as it is on disk: it can hold a newline, or bytes that aren't UTF-8.
+---@field kind "file"|"directory"|"other"|"link" For a link, what it leads to. `link` when that can't be told: the target is gone, can't be reached, or is the link itself.
+---@field link? true Set for a link.
+
+---@class RexFs
+local RexFs = {}
+
+---What is at `path`. Follows links, and has no way not to: a link whose target is gone is "not
+---found", and one that leads to itself is another error.
+---@param path string
+---@return RexFsStat? stat
+---@return string? error
+function RexFs.stat(path) end
+
+---Whether something is at `path`. Follows links as `stat` does: false for a link whose target is
+---gone. Nil and an error when Rex can't tell, for example for a link that leads to itself.
+---@param path string
+---@return boolean? exists
+---@return string? error
+function RexFs.exists(path) end
+
+---What is in a directory, sorted by name, hidden names included. Follows a link given as `path`.
+---It needs only the right to read the directory, so an entry it lists may be one `stat` can't reach.
+---@param path string
+---@return RexFsEntry[]? entries
+---@return string? error
+function RexFs.list(path) end
+
+---Create a directory, with its parents, like `mkdir -p`. It isn't exclusive: it also returns true
+---when the directory is already there, so it can't tell which of two callers made it.
+---@param path string
+---@return true? ok
+---@return string? error
+function RexFs.mkdir(path) end
+
+---Read a whole file. There is no limit on the size. Anything but a regular file is an error, and a
+---FIFO isn't waited on.
+---@param path string
+---@return string? data
+---@return string? error
+function RexFs.read(path) end
+
+---Write a whole file. It replaces the file, so another hard link keeps the old content. Through a
+---link it replaces the target and keeps the link. It doesn't create missing parents.
+---@param path string
+---@param data string
+---@return true? ok
+---@return string? error
+function RexFs.write(path, data) end
+
+---The absolute path with no links in it. An error when nothing is there.
+---@param path string
+---@return string? path
+---@return string? error
+function RexFs.realpath(path) end
+
+---@return string? path
+---@return string? error
+function RexFs.home_dir() end
+
+---The directory of the config file, also in an action. Nil in a script.
+---@return string?
+function RexFs.script_dir() end
+
+-- Not in the Lua reference (rex 1.1.0-preview.2). Rex 1.0.1 has neither `rex.text` nor `rex.time`.
+
+---@class RexText
+local RexText = {}
+
+---How many terminal cells `text` takes. The characters of an escape sequence are counted too.
+---@param text string
+---@return integer cells
+function RexText.width(text) end
+
+---Add spaces at the end until `text` takes `width` cells. Longer text stays as it is.
+---@param text string
+---@param width integer
+---@return string
+function RexText.pad(text, width) end
+
+---Cut `text` at the end so that it takes at most `width` cells, `ellipsis` included.
+---@param text string
+---@param width integer
+---@param ellipsis? string What to put where it was cut; nothing by default.
+---@return string
+function RexText.truncate(text, width, ellipsis) end
+
+---`truncate`, but cut at the start.
+---@param text string
+---@param width integer
+---@param ellipsis? string
+---@return string
+function RexText.truncate_left(text, width, ellipsis) end
+
+---Break `text` into lines of at most `width` cells, at spaces where it can.
+---@param text string
+---@param width integer
+---@return string[] lines
+function RexText.wrap(text, width) end
+
+---@class RexTime
+local RexTime = {}
+
+---Seconds since 1970, with a fraction.
+---@return number
+function RexTime.now() end
+
+---Seconds from a point that means nothing by itself, for measuring how long something takes.
+---@return number
+function RexTime.monotonic() end
+
+---An RFC 3339 time in UTC, such as `1970-01-01T00:00:00Z`. There is no other format.
+---@param seconds number
+---@return string? text
+---@return string? error
+function RexTime.format(seconds) end
+
+---The seconds since 1970 of an RFC 3339 time, which needs a date, a time and an offset.
+---@param text string
+---@return number? seconds
+---@return string? error
+function RexTime.parse(text) end
+
+-- Not in the Lua reference (rex 1.1.0-preview.2). Rex 1.0.1 doesn't have it.
+---@class RexLockHandle
+local RexLockHandle = {}
+
+---Let the lock go. Doing it twice is no error.
+function RexLockHandle:release() end
+
+---Take the lock called `name`, or return nil and `busy` when it is held. It never waits. Two
+---scripts that ran at once both got the same lock, so it isn't one between processes.
+---@class RexLock
+---@overload fun(name: string): RexLockHandle?, "busy"?
 
 ---@class RexMatcher
 
@@ -284,17 +454,28 @@ function RexMatch.under(dir) end
 ---@field id? string
 ---@field icon? string
 
--- Not in the Lua reference (rex 1.0.2-snapshot.3383).
+-- Not in the Lua reference (rex 1.0.2-snapshot.3383). `module` came with 1.1.0-preview.2.
 ---@class RexPluginSpec
 ---@field name string
----@field command string[] The program, as an absolute path, then its arguments.
+---@field command? string[] The program, as an absolute path, then its arguments.
+---@field module? string A Lua module on `package.path` to run instead of a program.
 ---@field env? table<string, string>
 ---@field settings? table
 ---@field enabled? boolean
 ---@field auto_update? boolean
 
+-- An entry has a program or a module: Rex ignores one with both or neither.
+
+---@class RexProgramPluginSpec: RexPluginSpec
+---@field command string[]
+---@field module? nil
+
+---@class RexModulePluginSpec: RexPluginSpec
+---@field command? nil
+---@field module string
+
 ---@class RexPlugin
----@overload fun(spec: RexPluginSpec)
+---@overload fun(spec: RexProgramPluginSpec|RexModulePluginSpec)
 local RexPlugin = {}
 
 ---@param name string
@@ -312,6 +493,10 @@ function RexPlugin.restart(name) end
 ---@field layout RexLayout
 ---@field ui RexUI
 ---@field json RexJSON
+---@field fs RexFs
+---@field text RexText
+---@field time RexTime
+---@field lock RexLock
 ---@field match RexMatch
 ---@field plugin RexPlugin
 ---@field args? table Script only.
@@ -354,7 +539,7 @@ function rex.action(action) end
 ---@return string? error
 function rex.invoke(name, args) end
 
--- Events (scripts only)
+-- Events (scripts only, `rex.sleep` apart)
 
 ---@param event string
 ---@param handler fun(ctx: RexContext, ev: table)
@@ -367,8 +552,15 @@ function rex.on(event, handler) end
 ---@return RexContext|"timeout" ctx
 function rex.wait(event, filter, timeout) end
 
+---Pause a script. Since 1.1.0-preview.2 it is in `init.lua` too, where it pauses the action that
+---calls it, and does nothing but warn while the file loads. On 1.0.1 it is nil there.
 ---@param seconds number
 function rex.sleep(seconds) end
+
+-- Not in the Lua reference (rex 1.1.0-preview.2). Rex 1.0.1 doesn't have it.
+---The seconds left before Rex stops the config load or the action. `math.huge` in a script.
+---@return number
+function rex.time_left() end
 
 ---@param code? integer
 function rex.stop(code) end
@@ -391,8 +583,9 @@ function rex.server(label) end
 ---@param value boolean|number|string|table|RexMatcher
 function rex.set(key, value) end
 
--- Timers (scripts only)
+-- Timers (scripts only, `rex.after` apart)
 
+---Since 1.1.0-preview.2 it is in `init.lua` too. On 1.0.1 it is nil there.
 ---@param seconds number
 ---@param fn fun(ctx: RexContext)
 ---@return RexTimer
