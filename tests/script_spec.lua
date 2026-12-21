@@ -144,6 +144,50 @@ test("script: usage, unknown command, missing config, config without setup", fun
   assert_true(table.concat(out, "\n"):find("boom", 1, true), "reports config error")
 end)
 
+test("script: a config can use the timer it starts, which never fires", function()
+  local config = make_config(
+    Util.join(tmp_root, "timers"),
+    "{}",
+    table.concat({
+      "_G.__timers = {}",
+      "for _, name in ipairs({ 'after', 'every' }) do",
+      "  local timer = rex[name](0.01, function() _G.__timer_fired = true end)",
+      "  local before = timer:active()",
+      "  timer:cancel()",
+      "  _G.__timers[name] = { before = before, after = timer:active() }",
+      "  rex[name](0.01, function() _G.__timer_fired = true end)",
+      "end",
+      -- As in a config load, where it returns nothing.
+      "_G.__timers.on = select('#', rex.on('session.created', function() end))",
+    }, "\n")
+  )
+  local real = rawget(_G, "rex")
+  if real == nil then
+    -- Outside Rex there are no timers to stand in for: any call of these is a failure.
+    local function refuse()
+      error("the config reached the real function", 0)
+    end
+    rawset(_G, "rex", { on = refuse, after = refuse, every = refuse })
+  end
+  local used = rawget(_G, "rex")
+  local after, every, on = used.after, used.every, used.on
+  local ok, err = Script.load_config(config)
+  local restored = used.after == after and used.every == every and used.on == on
+  if real ~= nil then
+    rex.sleep(0.1) -- a real timer would fire now
+  end
+  rawset(_G, "rex", real)
+
+  assert_true(ok, err)
+  for _, name in ipairs({ "after", "every" }) do
+    assert_eq(marks.__timers[name].before, true, name .. ": active until it is canceled")
+    assert_eq(marks.__timers[name].after, false, name .. ": not active after cancel()")
+  end
+  assert_eq(marks.__timers.on, 0, "rex.on returns nothing")
+  assert_eq(marks.__timer_fired, nil, "no callback of the config runs")
+  assert_true(restored, "the real functions are back")
+end)
+
 test("script: install from the config's spec, reload, status file, then nothing to do", function()
   local base = Util.join(tmp_root, "install")
   local url = make_plugin(Util.join(base, "src", "alpha.rex"), "alpha")
