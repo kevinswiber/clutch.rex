@@ -49,6 +49,8 @@ local SLOW_TIMEOUT = Platform.windows and 15 or 10
 --- once, so a late call is tried again and only three in a row fail. This can't catch a shorter
 --- delay, or one that comes and goes.
 local DELAY = 0.9
+--- How many calls in a row have to come back late, or be over before their child runs, to fail.
+local TRIES = 3
 --- How long after its timeout a call counts as stuck. The look at the child is in there too.
 local STUCK = 10
 
@@ -145,21 +147,27 @@ local function run_cases(server, name)
   end)
 
   T.test("a rex.exec timeout ends the command's child, which holds its output", function()
-    local limit, result, text = TIMEOUT, nil, nil
-    for attempt = 1, 3 do
-      result, text = run("timeout", "timeout" .. attempt, limit + STUCK, limit)
-      if not result then
-        break
-      elseif not result.pid then
+    local limit = TIMEOUT
+    local result, text
+    -- Counted apart: a call whose child wasn't running yet says nothing about a delay.
+    local unstarted, late = 0, 0
+    local again
+    repeat
+      again = false
+      result, text = run("timeout", "timeout" .. (unstarted + late + 1), limit + STUCK, limit)
+      if result and not result.pid then
         note(("the child was not running yet at a %d second timeout"):format(limit))
         limit = SLOW_TIMEOUT
-      else
+        unstarted = unstarted + 1
+        again = unstarted < TRIES
+      elseif result then
         note(("a %d second timeout came back after %.2f"):format(limit, result.seconds))
-        if result.child ~= "gone" or result.seconds - limit < DELAY then
-          break
+        if result.timed_out == true and result.child == "gone" and result.seconds - limit >= DELAY then
+          late = late + 1
+          again = late < TRIES
         end
       end
-    end
+    until not again
     if not result then
       local pid = Children.child_of(child_file(started[#started]))
       local state = pid and look(pid, "child") or "not started"
