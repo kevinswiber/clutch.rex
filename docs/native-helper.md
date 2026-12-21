@@ -57,7 +57,7 @@ account's rights, like `git` does, and `strict_lockfile` doesn't cover it.
 | The operation lock | `flock`, `lockf`, perl or `cmd` | `lock` |
 | Whether a run's process is alive | `sh` and `ps`, or Windows PowerShell | `proc.alive` |
 | A background run on Windows | `cmd`, in a visible console on [some Rex builds](windows.md#console-windows) | `run`, with no console |
-| `git` or `rex` started by the server on Windows | started directly: a console window each on some Rex builds, and a timeout ends only that program | `exec`: no console, and a timeout also ends what the program started |
+| `git` or `rex` started by the server on Windows | started directly: on [some Rex builds](#exec----program-arg) a console window each, and a timeout that ends only that program | `exec`: no console, and a timeout also ends what the program started |
 
 A [job launcher](writing-plugins.md#detached-job-launchers) that a plugin registers, such as
 windowless.rex, comes before `run`. With a helper you don't need one.
@@ -183,9 +183,11 @@ directly. What the program leaves running when it ends by itself stays.
 clutch.rex uses this on Windows for what it waits for in a Rex server, which has no console.
 Rex builds with [the console window fix](windows.md#console-windows) don't need it to hide
 windows, but clutch.rex can't tell them apart and uses it on every build (decision 41).
-It is also what ends a program's children when a timeout ends the program. On the two Rex
-builds checked for it, 1.0.1 and 1.1.0-preview.1, Rex ends only the program, and while a child
-holds the program's output, the call doesn't return at its timeout.
+It is also what ends a program's children when a timeout ends the program. Rex 1.0.1 and
+1.1.0-preview.1 end only the program, and while a child holds the program's output, the call
+doesn't return at its timeout. Server 1.1.0-preview.2 fixes that on macOS and Ubuntu. We haven't
+checked it on Windows. clutch.rex can stop using `exec` once the fix is confirmed there and every
+Windows build it supports has both fixes, the server that Rex for Windows bundles included.
 A program started by `rex do` shares that command's console, and clutch.rex starts it without
 `exec`.
 
