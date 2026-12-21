@@ -78,8 +78,9 @@ local hash_chunk
 --- Whether `M.startup` has run to its end in this load of the config.
 M._started = false
 
---- Whether this is a `rex do` script rather than a config load: Rex gives scripts `rex.args`
---- (and `rex.after`, `rex.wait`, ...), which a config load doesn't have.
+--- Whether this is a `rex do` script rather than a config load: only a script has `rex.args`.
+--- Don't ask for a function instead. Rex can give one to config loads later, as 1.1.0-preview.2
+--- did with `rex.after`, `rex.sleep`, `rex.lock`, `rex.time` and `rex.time_left`.
 ---@return boolean
 local function in_rex_script()
   return type(rex) == "table" and rex.args ~= nil

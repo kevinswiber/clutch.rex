@@ -2003,7 +2003,10 @@ the rest of the script got the config-load policy. Rex gives a `rex do` script
 other candidate, `rex.call`, gives a different error in each kind of config load and adds a
 warning to the `rex config check` report. `bin/clutch.lua` runs under `rex do`, so its reads all
 get the per-file check. Outside Rex (the tests under LuaJIT) the outermost file counts
-as the config.
+as the config. (2026-12-21: since Rex 1.1.0-preview.2 a config load has `rex.after` and
+`rex.sleep` too, and the new `rex.lock`, `rex.time` and `rex.time_left`. `rex.args` is still nil
+there, and it is all that `in_rex_script` asks for. A check for one of the functions would now
+take a config load for a script.)
 
 **Coroutines (#92).** On scratch servers running Rex 1.0.1 and 1.1.0-preview.1, an action
 calling `setup()` directly had `<rex body loop>` as its outermost source. The `.lua` suffix
@@ -2622,7 +2625,8 @@ close than the run view, and nothing to build on when a view needs to act on a r
 - The Rex app (macOS, an open bug) hands keyboard focus back to the pane the Command Palette
   was opened from when a prompt closes, just after `new_layer` focused the new pane: opened
   through **Plugins: Manage…**, the run pane appeared without focus (seen in the app). An
-  action can't wait that out, since `rex.sleep` and `rex.after` don't exist in the config's Lua.
+  action can't wait that out, since `rex.sleep` and `rex.after` don't exist in the config's Lua
+  (2026-12-21: they do since Rex 1.1.0-preview.2, but not on stable 1.0.1).
   So the viewer asks Rex to focus its own block when it starts, a moment after the prompt
   closed, and once more about half a second in, and never again. With that the pane has focus
   in the app (checked there on 2026-12-11, and on a scratch server by handing focus back right
