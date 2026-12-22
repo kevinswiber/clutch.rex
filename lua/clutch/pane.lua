@@ -530,9 +530,9 @@ end
 --- once more at look `M.REFOCUS_LOOK`. The pane is opened with focus, but when a Command
 --- Palette prompt started it (Plugins: Manage…), the Rex app hands focus back to the pane the
 --- palette was opened from as the prompt closes, just after the pane appears. An action can't
---- wait that out (it has no timer), so the pane takes focus itself: it starts a moment after the
---- prompt closed, and asks again in case that was still too early. Never after that: later,
---- where focus is is the user's choice.
+--- wait that out (before Rex 1.1.0-preview.2 it has no timer), so the pane takes focus itself: it
+--- starts a moment after the prompt closed, and asks again in case that was still too early. Never
+--- after that: later, where focus is is the user's choice.
 ---@param pane boolean
 ---@param focus fun()
 ---@return fun(sleep?: fun(seconds: number)) pass sleep before a blocking read to finish the focus retry

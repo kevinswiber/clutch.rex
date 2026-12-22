@@ -192,7 +192,8 @@ window, so none of the windows below open there, with or without a native helper
 and the snapshots we checked up to 3317 still open them, and so does Rex 1.0.1, the current
 stable release. What this section says about hiding windows is for builds that open them.
 What it says about [timeouts](#timeouts-and-the-helper) is for every build. `rex server status`
-shows the version of the server your terminal uses. Rex for Windows can run another.
+shows the version of the server your terminal uses. Rex for Windows can run another: version
+0.1.1-preview.61 comes with server 1.1.0-preview.1.
 
 **Plugins: Install**, **Plugins: Sync**, and other background operations can open
 two console windows. The first may flash briefly while Clutch reserves a run
@@ -227,9 +228,13 @@ checkout that failed alongside the history it could read.
 
 A native helper is still useful on builds that open no windows. This needs native.rex 0.2.0
 or later too. When a command that the server waits for times out, such as Git behind
-**Plugins: Status**, the helper also ends the programs that command started. Rex itself ends
-only the command. We saw that on 1.0.1 and on 1.1.0-preview.1. While one of those programs
-keeps the command's output open, the action can wait until Rex stops it after 30 seconds.
+**Plugins: Status**, the helper also ends the programs that command started. Rex 1.0.1 and
+1.1.0-preview.1 end only the command. While one of those programs keeps the command's output
+open, the action can wait until Rex stops it after 30 seconds.
+
+Server 1.1.0-preview.2 ends those programs itself, so there you don't need the helper for this.
+Rex 1.0.1 and Rex for Windows 0.1.1-preview.61 don't have that fix. With a helper, clutch.rex
+uses it on every build.
 
 ## Files and builds
 
