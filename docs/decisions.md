@@ -4486,11 +4486,13 @@ so itself, without any answer changing.
 - **It is found by its functions**, never by a version, as `rex.plugin` is (decision 46).
 - **Only a clean answer counts.** That is a type or a listing in the shape we know, or `not found`.
   Everything else goes on to the next way: no permission, a loop, an error Rex raises, a kind of
-  file we don't know. So "couldn't tell" ends up as whatever it was before.
+  file we don't know, a listing with a gap or with a name twice. So "couldn't tell" ends up as
+  whatever it was before.
 - **The answers are the ones `test` and `find` give.** Where Rex says more or something else, it
   isn't used:
   - A link given as the directory. `find` lists nothing in it, so a caller that deletes what it
-    lists (old run records, leftovers in `.git`) never follows such a link somewhere else.
+    lists (old run records, leftovers in `.git`) never follows such a link somewhere else. Rex is
+    asked whether the directory is a link before it lists it, and again after.
   - A directory that can be read but not searched. Rex lists the names. `find` on macOS and
     BusyBox's fail there, and GNU's fails only when there is a directory in it.
   - A link that leads back to itself or to where we have no permission. macOS's `find` calls it
@@ -4499,6 +4501,8 @@ so itself, without any answer changing.
     second becomes a path in `Util.norm`. What comes out is wrong today, and wrong the same way
     with `rex.fs`.
   - A glob with `?` or `[a-z]`. `find` matches those by locale. We only use `*`.
+  - A path of more than 1000 bytes. macOS takes 1023 and Linux 4095, and close to that a directory
+    can be listed while what is in it has a path too long for `test`.
 - **`is_symlink` looks for the name in the listing of the directory above.** When the name isn't
   there it asks the next way, because a filesystem that ignores letter case may still have it.
 
@@ -4521,9 +4525,9 @@ nothing to update, no native helper, median of 15 loads and of 7 runs, the bette
 
 | | Processes before | after | Time before | after |
 | --- | --- | --- | --- | --- |
-| Config load | 41 | 0 | 83 ms | 31 ms |
-| `cmd=status` | 59 | 26 | 362 ms | 321 ms |
-| `cmd=sync` | 397 | 241 | 3.2 s | 3.0 s |
+| Config load | 41 | 0 | 79 ms | 30 ms |
+| `cmd=status` | 59 | 26 | 317 ms | 282 ms |
+| `cmd=sync` | 397 | 241 | 2.9 s | 2.6 s |
 
 What is left of Status is 22 `git` and 4 `test`: `Process.which` tries `test` itself and then looks
 for `git` in three places.

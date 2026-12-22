@@ -171,6 +171,11 @@ local function build_tree()
   link("linked-loop", tree .. "/linked-loop")
   link("plain/a.lua", tree .. "/linked-file")
   link(tree .. "/closed", tree .. "/linked-closed")
+  assert_true(file("long-names/" .. ("f"):rep(200) .. ".lua"))
+  link("../plain/a.lua", tree .. "/long-names/" .. ("l"):rep(200))
+  link("nowhere", tree .. "/long-names/" .. ("d"):rep(200))
+  -- macOS counts what a link leads to together with the rest of the path.
+  link(("./"):rep(505) .. "plain", tree .. "/long-target")
   for rel, mode in pairs(MODES) do
     run("/bin/chmod", mode, tree .. "/" .. rel)
   end
@@ -222,6 +227,9 @@ local LISTED = {
   { "no-list/link" },
   { "no-search" },
   { "no-search-files" },
+  { "long-names", free = true },
+  { "long-target" },
+  { "long-target/sub" },
   { "PLAIN" },
   { "LINKED" },
   { "" },
@@ -255,6 +263,8 @@ local LOOKED_AT = {
   { "no-search/in" },
   { "no-search/link" },
   { "no-search/none" },
+  { "long-target/a.lua" },
+  { "long-target/to-file.lua" },
   { "missing" },
   { "missing/below" },
   { "missing/" },
@@ -274,6 +284,15 @@ local function same(op, path, free, fn)
   if free then
     assert_eq(processes, 0, what .. " started a process")
   end
+end
+
+--- The path of `rel` in the tree, made longer without leading anywhere else.
+---@param rel string
+---@param bytes integer
+---@return string
+local function padded(rel, bytes)
+  local missing = bytes - #(tree .. "/" .. rel)
+  return tree .. "/" .. ("./"):rep(math.floor(missing / 2)) .. (missing % 2 == 1 and "/" or "") .. rel
 end
 
 --- Every name in the tree, taken from the shell so that neither way under test has a say.
@@ -309,6 +328,24 @@ if type(rex) == "table" and type(rex.fs) == "table" then
       end
       for _, path in ipairs({ "", "/", "/.", "//", "~", "~/", ".", "..", "tests", "/dev/null", tree .. "/plain\0" }) do
         look(path)
+      end
+      -- Around the longest path that Rex is asked about, that macOS takes and that Linux takes. A
+      -- directory can be below the limit when what is in it is above.
+      for _, limit in ipairs({ 1000, 1024, 4096 }) do
+        for bytes = limit - 16, limit + 2 do
+          look(padded("plain/to-file.lua", bytes))
+        end
+        for bytes = limit - 12, limit + 2, 2 do
+          for _, rel in ipairs({ "plain", "dead", "long-names" }) do
+            local dir = padded(rel, bytes)
+            same("list_dir", dir, false, function()
+              return Fs.list_dir(dir)
+            end)
+            same("list_files", dir, false, function()
+              return Fs.list_files(dir, "*.lua")
+            end)
+          end
+        end
       end
       for _, item in ipairs(LISTED) do
         local dir = item[1] ~= "" and tree .. "/" .. item[1] or ""
@@ -380,13 +417,12 @@ assert(Fs.write_file(Util.join(real, "file.lua"), ""))
 assert(Fs.mkdir_p(Util.join(real, "dir")))
 link("file.lua", Util.join(real, "link"))
 
---- What `Fs` says about that tree when Rex answers with `stat` and `list`, and what it started.
----@param stat any
----@param list any
+--- What `Fs` says about that tree, and what it started.
+---@param api table|false
 ---@return string
 ---@return integer processes
-local function said(stat, list)
-  return with_api({ stat = stat, list = list }, function()
+local function said(api)
+  return with_api(api, function()
     local out = {}
     for _, name in ipairs({ "file.lua", "dir", "link", "none" }) do
       local path = Util.join(real, name)
@@ -402,65 +438,265 @@ local function said(stat, list)
   end)
 end
 
-T.test("an answer that isn't one is asked again another way", function()
-  local truth = said(nil, nil)
-  assert_eq(truth, "1 0 1 0 0 1 1 0 1 0 1 1 0 0 0 0 dir=directory file.lua=file link=link 1")
-  local function fails(reason)
-    return function(path)
-      return nil, path .. ": " .. reason
+local TRUTH = "1 0 1 0 0 1 1 0 1 0 1 1 0 0 0 0 dir=directory file.lua=file link=link 1"
+--- The same with `stand_in`'s listing.
+local HEARD = TRUTH:gsub(" 1$", " only-rex.lua=file 2")
+
+--- A `rex.fs` that is right about the tree, but for one file more in its listing: `only-rex.lua`
+--- tells what Rex listed from what the system's own tools did.
+---@return {stat: function, list: function}
+local function stand_in()
+  local kinds = {
+    [T.tmp] = "directory",
+    [real] = "directory",
+    [real .. "/file.lua"] = "file",
+    [real .. "/dir"] = "directory",
+    [real .. "/link"] = "file",
+  }
+  local api = {}
+  function api.stat(path)
+    local kind = kinds[(path:gsub("/%.$", ""))]
+    if kind then
+      return { kind = kind, size = 0, mtime = 0, executable = false }
     end
+    return nil, path .. ": not found"
   end
-  local function gives(value)
-    return function()
-      return value
+  function api.list(path)
+    if path == T.tmp then
+      return { { name = "real", kind = "directory" } }
+    elseif path == real then
+      return {
+        { name = "dir", kind = "directory" },
+        { name = "file.lua", kind = "file" },
+        { name = "link", kind = "file", link = true },
+        { name = "only-rex.lua", kind = "file" },
+      }
     end
+    return nil, path .. ": not found"
   end
-  for label, answer in pairs({
-    ["no permission"] = fails("permission denied"),
-    ["a loop"] = fails("too many levels of symbolic links"),
-    ["not found, of another path"] = gives(nil),
-    ["a reason that only starts like it"] = fails("not found, or something else"),
+  return api
+end
+
+--- `stand_in`, with another answer to one question.
+---@param op "stat"|"list"
+---@param asked string the path
+---@param answer fun(path: string): any, string?
+---@return table
+local function but(op, asked, answer)
+  local api = stand_in()
+  local right = api[op]
+  api[op] = function(path)
+    if path == asked then
+      return answer(path)
+    end
+    return right(path)
+  end
+  return api
+end
+
+--- Answers that are none, whatever was asked.
+local function no_answers()
+  return {
+    ["no permission"] = function(path)
+      return nil, path .. ": permission denied"
+    end,
+    ["a loop"] = function(path)
+      return nil, path .. ": too many levels of symbolic links"
+    end,
+    ["not found, of another path"] = function()
+      return nil, "/somewhere/else: not found"
+    end,
+    ["a reason that only starts like it"] = function(path)
+      return nil, path .. ": not found, or something else"
+    end,
     ["an error of its own"] = function()
       error("rex.fs: path must not be empty")
     end,
-    ["false"] = gives(false),
-    ["true"] = gives(true),
-    ["a string"] = gives("directory"),
-    ["a kind nobody knows"] = gives({ kind = "whiteout" }),
-    ["an entry nobody knows"] = gives({ { name = "x", kind = "whiteout" } }),
-    ["an entry without a kind"] = gives({ { name = "x" } }),
-    ["an entry that isn't a table"] = gives({ "x" }),
-    ["an entry without a name"] = gives({ { kind = "file" } }),
-    ["an empty name"] = gives({ { name = "", kind = "file" } }),
-    ["a path as a name"] = gives({ { name = "../x", kind = "file" } }),
-    ["the directory above"] = gives({ { name = "..", kind = "directory" } }),
-    ["a NUL in a name"] = gives({ { name = "x\0y", kind = "file" } }),
-    ["a link that isn't true"] = gives({ { name = "x", kind = "file", link = "no" } }),
-    ["fields instead of a list"] = gives({ name = "x", link = true }),
-  }) do
-    assert_eq(said(answer, answer), truth, label)
+    ["false"] = function()
+      return false
+    end,
+    ["false, and not found"] = function(path)
+      return false, path .. ": not found"
+    end,
+    ["true"] = function()
+      return true
+    end,
+  }
+end
+
+--- Every case has to end with `expected`. All of them are tried, so that a failure names each case
+--- that is wrong.
+---@param cases table<string, table> what stands in for `rex.fs`
+---@param expected string
+local function all_say(cases, expected)
+  local wrong = {}
+  for label, api in pairs(cases) do
+    local ran, answers = pcall(said, api)
+    if not ran or answers ~= expected then
+      wrong[#wrong + 1] = ("%s: %s"):format(label, tostring(answers))
+    end
   end
-  assert_eq(said("stat", {}), truth, "functions that aren't")
+  table.sort(wrong)
+  assert_eq(table.concat(wrong, "\n"), "")
+end
+
+T.test("a right answer is taken", function()
+  -- Without this the tests below would pass for a Rex that is never listened to.
+  assert_eq((said(false)), TRUTH)
+  assert_eq((said(stand_in())), HEARD)
+end)
+
+T.test("an answer about a path that isn't one is asked again another way", function()
+  local answers, cases = no_answers(), {}
+  answers["a kind nobody knows"] = function()
+    return { kind = "whiteout" }
+  end
+  answers["a kind that is false"] = function()
+    return { kind = false }
+  end
+  answers["a kind, and an error"] = function(path)
+    return { kind = "file" }, path .. ": permission denied"
+  end
+  for label, answer in pairs(answers) do
+    cases[label] = but("stat", real .. "/dir", answer)
+  end
+  all_say(cases, HEARD) -- the listing is still Rex's
+  all_say({ ["no function"] = { stat = "stat", list = "list" }, ["no functions"] = {} }, TRUTH)
+end)
+
+T.test("a listing that isn't one is asked again another way", function()
+  local answers, cases = no_answers(), {}
+  answers["a string"] = function()
+    return "directory"
+  end
+  answers["a listing, and an error"] = function(path)
+    return stand_in().list(path), path .. ": permission denied"
+  end
+  --- Rex's right listing after `change` was at it.
+  local function changed(label, change)
+    answers[label] = function(path)
+      local list = stand_in().list(path)
+      return change(list) or list
+    end
+  end
+  changed("nothing at 1", function(list)
+    return { [2] = list[2] }
+  end)
+  changed("a gap", function(list)
+    list[2] = nil
+  end)
+  changed("a key before the first", function(list)
+    list[0] = { name = "zero", kind = "file" }
+  end)
+  changed("a field in the list", function(list)
+    list.more = { name = "more", kind = "file" }
+  end)
+  changed("fields instead of a list", function()
+    return { name = "x", kind = "file" }
+  end)
+  changed("a name twice", function(list)
+    list[5] = { name = "dir", kind = "directory" }
+  end)
+  changed("a link that isn't marked as one", function(list)
+    list[3] = { name = "link", kind = "link" }
+  end)
+  for label, entry in pairs({
+    ["a kind nobody knows"] = { name = "x", kind = "whiteout" },
+    ["no kind"] = { name = "x" },
+    ["no table"] = "x",
+    ["no name"] = { kind = "file" },
+    ["a name that is a number"] = { name = 5, kind = "file" },
+    ["an empty name"] = { name = "", kind = "file" },
+    ["a path as a name"] = { name = "../x", kind = "file" },
+    ["the directory itself"] = { name = ".", kind = "directory" },
+    ["the directory above"] = { name = "..", kind = "directory" },
+    ["a NUL in a name"] = { name = "x\0y", kind = "file" },
+    ["a mark that isn't true"] = { name = "x", kind = "file", link = "no" },
+    ["a mark that is false"] = { name = "x", kind = "file", link = false },
+  }) do
+    changed(label, function(list)
+      list[5] = entry
+    end)
+  end
+  for label, answer in pairs(answers) do
+    cases[label] = but("list", real, answer)
+  end
+  cases["a directory that can't be searched"] = but("stat", real .. "/.", function(path)
+    return nil, path .. ": permission denied"
+  end)
+  all_say(cases, TRUTH)
+end)
+
+T.test("a directory that may be a link isn't listed by what is behind it", function()
+  local DIRECTORY = { { name = "real", kind = "directory" } }
+  local LINK = { { name = "real", kind = "directory", link = true } }
+  local truth = "dir file.lua link; file.lua"
+  -- What the directory above says before Rex lists `real`, and once it does.
+  for _, case in ipairs({
+    {
+      "a directory",
+      DIRECTORY,
+      DIRECTORY,
+      gives = "dir file.lua link only-rex.lua; file.lua only-rex.lua",
+      listed = 2,
+    },
+    { "a link", LINK, LINK, gives = "; ", listed = 0 },
+    { "a link that would be a directory by then", LINK, DIRECTORY, gives = "; ", listed = 0 },
+    { "a directory that is a link by then", DIRECTORY, LINK, gives = truth, listed = 2 },
+    { "nobody can say", nil, nil, gives = truth, listed = 0 },
+    { "nobody can say before", nil, DIRECTORY, gives = truth, listed = 0 },
+    { "nobody can say after", DIRECTORY, nil, gives = truth, listed = 2 },
+    { "a directory that has no name by then", DIRECTORY, {}, gives = truth, listed = 2 },
+  }) do
+    local api = stand_in()
+    local list, above, listed = api.list, nil, 0
+    api.list = function(path)
+      if path == T.tmp then
+        if above == nil then
+          return nil, path .. ": permission denied"
+        end
+        return above
+      end
+      listed = listed + 1
+      above = case[3]
+      return list(path)
+    end
+    local given = with_api(api, function()
+      local entries, files = {}, {}
+      above = case[2]
+      for _, entry in ipairs(Fs.list_dir(real)) do
+        entries[#entries + 1] = entry.name
+      end
+      above = case[2]
+      for _, path in ipairs(Fs.list_files(real, "*.lua")) do
+        files[#files + 1] = Util.basename(path)
+      end
+      return table.concat(entries, " ") .. "; " .. table.concat(files, " ")
+    end)
+    assert_eq(given, case.gives, case[1])
+    assert_eq(listed, case.listed, case[1] .. ": how often Rex listed it")
+  end
 end)
 
 T.test("only `not found` means that nothing is there", function()
   local missing = function(path)
     return nil, path .. ": not found"
   end
-  local answers, processes = said(missing, missing)
+  local answers, processes = said({ stat = missing, list = missing })
   -- `is_symlink` still asks: a listing that lacks a name doesn't say that no other spelling is there.
   assert_eq(answers, "0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0")
   assert_true(processes <= 5, processes .. " processes")
 end)
 
-T.test("a relative path isn't given to Rex, which refuses it in init.lua", function()
+T.test("a relative path isn't given to Rex, which refuses it in init.lua, and a long one neither", function()
   local asked = 0
   local function count()
     asked = asked + 1
     return nil
   end
   with_api({ stat = count, list = count }, function()
-    for _, path in ipairs({ ".", "tests", "~", "~x/y", "" }) do
+    local long = "/" .. ("x/"):rep(501)
+    for _, path in ipairs({ ".", "tests", "~", "~x/y", "", long }) do
       Fs.is_dir(path)
       Fs.is_file(path)
       Fs.exists(path)
@@ -468,6 +704,7 @@ T.test("a relative path isn't given to Rex, which refuses it in init.lua", funct
     end
     Fs.list_dir("some/where")
     Fs.list_files("some/where", "*.lua")
+    Fs.list_dir(long)
     return nil
   end)
   assert_eq(asked, 0)
@@ -484,7 +721,9 @@ T.test("Rex is asked before the native helper, and the helper before a process",
   end
   local answer = { kind = "directory" }
   local function stat()
-    order[#order + 1] = "rex"
+    if order[#order] ~= "rex" then -- one listing takes several questions
+      order[#order + 1] = "rex"
+    end
     return answer
   end
   local ok, res, processes = pcall(with_api, { stat = stat }, function()
@@ -495,7 +734,7 @@ T.test("Rex is asked before the native helper, and the helper before a process",
   Native.call = call
   assert_true(ok, res)
   assert_eq(Util.inspect(res), Util.inspect({ true, true, 0 }))
-  assert_eq(table.concat(order, " "), "rex rex fs.stat fs.list")
+  assert_eq(table.concat(order, " "), "rex fs.stat rex fs.list")
   assert_eq(processes, 0)
 end)
 

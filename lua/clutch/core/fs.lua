@@ -20,16 +20,21 @@ local M = {}
 ---@type table|false|nil
 M._rex_fs = nil
 
+--- The longest path, in bytes, that Rex is asked about. macOS takes 1023 and Linux 4095. Near those
+--- limits a directory can be listed while the paths of what is in it are too long for `test`.
+local REX_PATH_BYTES = 1000
+
 --- Ask Rex about an absolute `path`. Nil when Rex can't be asked, or when what it says isn't an
 --- answer: the caller then asks the helper or the system's tools. False when nothing is there, and
 --- only then, so that "no permission" is never taken for it.
 ---
---- Rex isn't asked about a relative path, which it refuses in `init.lua`.
+--- Rex isn't asked about a relative path, which it refuses in `init.lua`, or about a long one
+--- (`REX_PATH_BYTES`).
 ---@param op "stat"|"list"
 ---@param path string
 ---@return table|false|nil
 local function ask_rex(op, path)
-  if Platform.windows or path:sub(1, 1) ~= "/" then
+  if Platform.windows or not Platform.is_abs(path) or #path > REX_PATH_BYTES then
     return nil
   end
   local api = M._rex_fs
@@ -44,7 +49,7 @@ local function ask_rex(op, path)
   if not ran then
     return nil
   elseif type(found) == "table" then
-    return found
+    return err == nil and found or nil
   elseif found == nil and err == path .. ": not found" then
     return false
   end
@@ -66,44 +71,55 @@ end
 
 local REX_KINDS = { file = true, directory = true, other = true, link = true }
 
---- What Rex lists in `dir`, as Rex gives it: false when there is no `dir`, nil when it can't be
---- listed or when what Rex says can't be a listing (`ask_rex`). Also nil for a directory that can
---- be read but not searched. Rex lists the names there, while `test` can't look at any of them, and
---- `find` fails, or fails only when there is a directory in it: that depends on whose `find` it is.
+--- What Rex lists in `dir`, as Rex gives it. Nil when there is no `dir`, when it can't be listed, or
+--- when what Rex says can't be a listing: that has entries from 1 on without a gap, each name once,
+--- and a kind of `link` only on what is marked as a link. Also nil for a directory that can be read
+--- but not searched. Rex lists the names there, while `test` can't look at any of them, and `find`
+--- fails, or fails only when there is a directory in it: that depends on whose `find` it is.
 ---@param dir string
----@return RexFsEntry[]|false|nil
+---@return RexFsEntry[]?
 local function rex_entries(dir)
   local found = ask_rex("list", dir)
   if not found then
-    return found
+    return nil
   end
-  for i, entry in pairs(found) do
+  local count, seen = 0, {}
+  for _ in pairs(found) do
+    count = count + 1
+  end
+  for i = 1, count do
+    local entry = found[i] -- nil when a key is anything but 1 to `count`
     local name = type(entry) == "table" and entry.name
     if
-      type(i) ~= "number"
-      or type(name) ~= "string"
+      type(name) ~= "string"
       or name == ""
       or name == "."
       or name == ".."
       or name:find("[/%z]")
+      or seen[name]
       or not REX_KINDS[entry.kind]
       or (entry.link ~= nil and entry.link ~= true)
+      or (entry.kind == "link" and not entry.link)
     then
       return nil
     end
+    seen[name] = true
   end
   return rex_type(dir .. "/.") == "directory" and found or nil
 end
 
 --- Whether `path` itself is a link, as Rex's listing of its directory says (`rex.fs.stat` follows
 --- links). Nil when the listing has no such name: nothing may be there, or the filesystem takes
---- the name for one that is spelled otherwise.
+--- the name for one that is spelled otherwise. Also nil when Rex can't look at `path` itself, since
+--- the listing alone doesn't say that `test` can.
 ---@param path string
 ---@return boolean?
 local function rex_link(path)
   local parent, name = path:match("^(.*)/([^/]+)$")
   if not parent or name == "." or name == ".." then
     return nil -- `x/`, `x/.` and `x/..` are what a link leads to, never the link
+  elseif rex_type(path) == nil then
+    return nil
   end
   for _, entry in ipairs(rex_entries(parent == "" and "/" or parent) or {}) do
     if entry.name == name then
@@ -1066,14 +1082,16 @@ end
 ---@param links? boolean whether to find out which links are broken (one question for each that may be)
 ---@return ClutchFsEntry[]?
 local function rex_list(dir, links)
-  local found = rex_entries(dir)
-  if not found then
-    return found == false and {} or nil
-  end
+  -- `find` doesn't go through a link it is given, and Rex does. Callers delete what is listed, so
+  -- the names must be from `dir` itself: it is no link before Rex lists it, and still none after.
   local link = rex_link(dir)
   if link then
-    return {} -- `find` doesn't go through a link it is given, and Rex does
+    return {}
   elseif link == nil or dir:find("\n", 1, true) then
+    return nil
+  end
+  local found = rex_entries(dir)
+  if not found or rex_link(dir) ~= false then
     return nil
   end
   local entries = {}
