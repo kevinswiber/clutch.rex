@@ -11,7 +11,8 @@
 -- A handle is asked about the same names, so a new method of one can be missed in the same way.
 --
 -- Not compared, because Rex doesn't say: positional arguments, results, what an action or handler
--- gets, the fields of `rex.json.encode`, `rex.layout.block`, and `rex.unbind`, and all descriptions.
+-- gets, the fields of `rex.json.encode`, `rex.json.decode`, `rex.layout.block`, and `rex.unbind`, what
+-- `rex.fs` would take as options, and all descriptions.
 
 local M = {}
 

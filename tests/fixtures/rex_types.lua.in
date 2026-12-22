@@ -21,6 +21,16 @@ rex.exec(argv, { stderr = output }) -- expect: assign-type-mismatch
 rex.exec(argv, { detach = true }) -- expect: assign-type-mismatch
 rex.plugin({ name = "notes", command = { "/usr/local/bin/notes" }, env = { NOTES_DIR = "/tmp" }, auto_update = true })
 rex.plugin({ name = "notes" }) -- expect: missing-fields
+rex.plugin({ name = "notes", module = "notes.block" })
+local stat, stat_error = rex.fs.stat("/tmp")
+print(stat and stat.kind == "directory", stat_error)
+for _, entry in ipairs(assert(rex.fs.list("/tmp"))) do
+  ---@type string
+  local name = entry.link -- expect: assign-type-mismatch
+  print(name, entry.kind)
+end
+rex.fs.write("/tmp/x") -- expect: missing-parameter
+print(rex.lock("notes"), rex.json.encode(rex.json.array()))
 local restarted, restart_error = rex.plugin.restart("notes")
 print(restarted, restart_error)
 local term = assert(rex.block("tests", "com.superlogical.terminal"))
