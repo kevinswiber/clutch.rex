@@ -28,6 +28,8 @@ end
 local T = require("helpers.build").new("process_which")
 -- What is tested here is how the system's `test` is used, which the native helper replaces.
 require("helpers.native").off()
+-- Nor does `rex.fs` answer in its place.
+Fs._rex_fs = false
 
 --- Run a command for real, whatever stands in for commands just now.
 local function real_exec(argv, opts)

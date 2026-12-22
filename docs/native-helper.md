@@ -1,9 +1,11 @@
 # Native helper
 
-clutch.rex is plain Lua. Rex's Lua can open files and run programs, and that's
-all it can do with the system it runs on, so anything else (listing a
+clutch.rex is plain Lua. Rex 1.0's Lua can open files and run programs, and
+that's all it can do with the system it runs on, so anything else (listing a
 directory, creating one exclusively, hashing a file) starts `find`, `mkdir`,
-`shasum` or a `cmd` line.
+`shasum` or a `cmd` line. Rex 1.1 can also say what is at a path and what is in
+a directory (`rex.fs`). On macOS and Linux clutch.rex asks it first, with or
+without a helper ([why only that](decisions.md#50-ask-rexfs-what-is-there-and-nothing-else)).
 
 A **native helper** is one optional program that answers those questions from
 the operating system instead. clutch.rex starts it once per config load, action
@@ -48,8 +50,8 @@ account's rights, like `git` does, and `strict_lockfile` doesn't cover it.
 
 | clutch.rex needs | Without a helper | With one |
 | --- | --- | --- |
-| What is at a path (macOS, Linux) | one `test` each | `fs.stat` |
-| A directory's entries | one `test` and up to four `find`, or one `cmd` line | `fs.list` |
+| What is at a path (macOS, Linux), when Rex can't say | one `test` each | `fs.stat` |
+| A directory's entries, when Rex can't say | one `test` and up to four `find`, or one `cmd` line | `fs.list` |
 | A directory only one caller creates | `mkdir`, GNU `mkdir` or perl | `fs.mkdir` |
 | A move that never replaces anything | `mkdir`, rename, `rmdir`, rename | `fs.rename`, one atomic step |
 | Removing a tree | `rm -rf` or `rmdir /s` | `fs.remove` |

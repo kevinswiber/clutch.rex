@@ -9,9 +9,125 @@ local Win = require("clutch.core.win")
 -- own tools, found by `Process.which` in `/bin` or `/usr/bin` (Alpine has no `/bin/test`).
 -- What takes a process is first asked of the native helper (`clutch.core.native`), when there
 -- is one; what takes none stays in Lua.
+--
+-- Rex 1.1 can answer a question itself (`rex.fs`), so on macOS and Linux the checks and listings
+-- ask it before the helper. It makes no changes for us (docs/decisions.md 50).
 
 ---@class ClutchCoreFs
 local M = {}
+
+--- Stands in for `rex.fs` when set: tests put their own here, or false for a Rex without it.
+---@type table|false|nil
+M._rex_fs = nil
+
+--- The longest path, in bytes, that Rex is asked about. macOS takes 1023 and Linux 4095. Near those
+--- limits a directory can be listed while the paths of what is in it are too long for `test`.
+local REX_PATH_BYTES = 1000
+
+--- Ask Rex about an absolute `path`. Nil when Rex can't be asked, or when what it says isn't an
+--- answer: the caller then asks the helper or the system's tools. False when nothing is there, and
+--- only then, so that "no permission" is never taken for it.
+---
+--- Rex isn't asked about a relative path, which it refuses in `init.lua`, or about a long one
+--- (`REX_PATH_BYTES`).
+---@param op "stat"|"list"
+---@param path string
+---@return table|false|nil
+local function ask_rex(op, path)
+  if Platform.windows or not Platform.is_abs(path) or #path > REX_PATH_BYTES then
+    return nil
+  end
+  local api = M._rex_fs
+  if api == nil and type(rex) == "table" then
+    api = rex.fs
+  end
+  local ask = type(api) == "table" and api[op]
+  if type(ask) ~= "function" then
+    return nil
+  end
+  local ran, found, err = pcall(ask, path)
+  if not ran then
+    return nil
+  elseif type(found) == "table" then
+    return err == nil and found or nil
+  elseif found == nil and err == path .. ": not found" then
+    return false
+  end
+  return nil
+end
+
+--- What Rex says is at `path`, links followed: its type, false when nothing is there (or only a
+--- link whose target is gone), nil when it can't say (`ask_rex`).
+---@param path string
+---@return "file"|"directory"|"other"|false|nil
+local function rex_type(path)
+  local found = ask_rex("stat", path)
+  if not found then
+    return found
+  end
+  local kind = found.kind
+  return (kind == "file" or kind == "directory" or kind == "other") and kind or nil
+end
+
+local REX_KINDS = { file = true, directory = true, other = true, link = true }
+
+--- What Rex lists in `dir`, as Rex gives it. Nil when there is no `dir`, when it can't be listed, or
+--- when what Rex says can't be a listing: that has entries from 1 on without a gap, each name once,
+--- and a kind of `link` only on what is marked as a link. Also nil for a directory that can be read
+--- but not searched. Rex lists the names there, while `test` can't look at any of them, and `find`
+--- fails, or fails only when there is a directory in it: that depends on whose `find` it is.
+---@param dir string
+---@return RexFsEntry[]?
+local function rex_entries(dir)
+  local found = ask_rex("list", dir)
+  if not found then
+    return nil
+  end
+  local count, seen = 0, {}
+  for _ in pairs(found) do
+    count = count + 1
+  end
+  for i = 1, count do
+    local entry = found[i] -- nil when a key is anything but 1 to `count`
+    local name = type(entry) == "table" and entry.name
+    if
+      type(name) ~= "string"
+      or name == ""
+      or name == "."
+      or name == ".."
+      or name:find("[/%z]")
+      or seen[name]
+      or not REX_KINDS[entry.kind]
+      or (entry.link ~= nil and entry.link ~= true)
+      or (entry.kind == "link" and not entry.link)
+    then
+      return nil
+    end
+    seen[name] = true
+  end
+  return rex_type(dir .. "/.") == "directory" and found or nil
+end
+
+--- Whether `path` itself is a link, as Rex's listing of its directory says (`rex.fs.stat` follows
+--- links). Nil when the listing has no such name: nothing may be there, or the filesystem takes
+--- the name for one that is spelled otherwise. Also nil when Rex can't look at `path` itself, since
+--- the listing alone doesn't say that `test` can.
+---@param path string
+---@return boolean?
+local function rex_link(path)
+  local parent, name = path:match("^(.*)/([^/]+)$")
+  if not parent or name == "." or name == ".." then
+    return nil -- `x/`, `x/.` and `x/..` are what a link leads to, never the link
+  elseif rex_type(path) == nil then
+    return nil
+  end
+  for _, entry in ipairs(rex_entries(parent == "" and "/" or parent) or {}) do
+    if entry.name == name then
+      return entry.link == true
+    end
+  end
+  return nil
+end
 
 --- What the native helper says is at `path`: its type, or false when the helper can't say or
 --- nothing is there (the same answer `test` gives for both). Nil without a helper.
@@ -62,14 +178,25 @@ local function misread_error(path)
   return ("Refusing to delete %s: Windows reads a name that ends in a dot or a space as another one"):format(path)
 end
 
---- Whether `test -<flag> <path>` holds, run with the `test` this system has
---- (`Process.which("test")`: `/bin/test`, or `/usr/bin/test` on Alpine). With no
---- `test` at all the answer is no, as it was when `/bin/test` could not be started.
+--- Whether `test -<flag> <path>` holds. Without an answer from Rex or the native helper it is run
+--- with the `test` this system has (`Process.which("test")`: `/bin/test`, or `/usr/bin/test` on
+--- Alpine). With no `test` at all the answer is no, as it was when `/bin/test` could not be started.
 ---@param flag "-d"|"-f"|"-L"|"-e"
 ---@param path string
 ---@return boolean
 local function test_check(flag, path)
-  local there = stat_type(path, flag ~= "-L")
+  local there
+  if flag == "-L" then
+    local link = rex_link(path)
+    if link ~= nil then
+      return link
+    end
+  else
+    there = rex_type(path)
+  end
+  if there == nil then
+    there = stat_type(path, flag ~= "-L")
+  end
   if there ~= nil then
     if flag == "-e" then
       return there ~= false
@@ -586,6 +713,10 @@ end
 --- Create one directory, without `-p`: fails if anything (directory, file, or symlink) is
 --- already at `path`, so at most one caller can create it. Never run `mkdir` for that anywhere
 --- else: not every system's `mkdir` keeps the promise (`M.mkdir_command`).
+---
+--- `rex.fs.mkdir` doesn't keep it either, so it must never be used here. It works like `mkdir -p`:
+--- it returns true for a directory that is already there, and takes `{ exclusive = true }` without
+--- a word and ignores it (Rex 1.1.0-preview.2, docs/decisions.md 50).
 ---@param path string
 ---@return boolean
 ---@return string?
@@ -943,6 +1074,53 @@ local function native_list(dir)
   return entries
 end
 
+--- What Rex lists in `dir` (which `Util.norm` made), by name and exactly as `find` would have it.
+--- Nil when Rex can't say, and when there is a name in it that comes out of the lines `find` prints
+--- as something else, so that the caller asks as it does without `rex.fs`: one with a newline is two
+--- lines, and one with a backslash is a path to somewhere else after `Util.norm`.
+---@param dir string
+---@param links? boolean whether to find out which links are broken (one question for each that may be)
+---@return ClutchFsEntry[]?
+local function rex_list(dir, links)
+  -- `find` doesn't go through a link it is given, and Rex does. Callers delete what is listed, so
+  -- the names must be from `dir` itself: it is no link before Rex lists it, and still none after.
+  local link = rex_link(dir)
+  if link then
+    return {}
+  elseif link == nil or dir:find("\n", 1, true) then
+    return nil
+  end
+  local found = rex_entries(dir)
+  if not found or rex_link(dir) ~= false then
+    return nil
+  end
+  local entries = {}
+  for _, entry in ipairs(found) do
+    local name = entry.name
+    if name:find("[\n\\]") then
+      return nil
+    end
+    local path = Util.join(dir, name)
+    local broken
+    if links and entry.kind == "link" then
+      -- The target is gone, can't be reached, or leads back here. Which of the last two `find`
+      -- calls broken also depends on whose `find` it is.
+      if rex_type(path) ~= false then
+        return nil
+      end
+      broken = true
+    end
+    -- What is neither file, directory nor link is left out, as it is by `find`.
+    if entry.link or entry.kind ~= "other" then
+      entries[#entries + 1] = { name = name, path = path, type = entry.link and "link" or entry.kind, broken = broken }
+    end
+  end
+  table.sort(entries, function(a, b)
+    return a.name < b.name
+  end)
+  return entries
+end
+
 --- A glob with `*` and `?` as a Lua pattern.
 ---@param glob string
 ---@return string
@@ -951,14 +1129,15 @@ local function glob_pattern(glob)
 end
 
 --- List direct children of a directory with their entry type.
---- Uses /usr/bin/find so it works identically on macOS and Linux with any filename.
+--- Without an answer from Rex or the native helper it uses /usr/bin/find, so it works identically
+--- on macOS and Linux with any filename.
 --- On Windows a name that a path can't lead to (`reachable`) is left out, here and in
 --- `M.list_files`.
 ---@param dir string
 ---@return ClutchFsEntry[]
 function M.list_dir(dir)
   dir = Util.norm(dir)
-  local listed = native_list(dir)
+  local listed = rex_list(dir, true) or native_list(dir)
   if listed then
     return listed
   end
@@ -1032,7 +1211,10 @@ end
 ---@return string[]
 function M.list_files(dir, pattern)
   dir = Util.norm(dir)
-  local listed = native_list(dir)
+  -- What `*` matches is the same everywhere. What `?` does with a letter of several bytes depends on
+  -- the locale `find` runs in, and only `find` knows `[a-z]`.
+  local plain = not (pattern and pattern:find("[?%[\\]"))
+  local listed = plain and rex_list(dir) or native_list(dir)
   if listed then
     local match = pattern and glob_pattern(Platform.fold(pattern))
     local files = {}
