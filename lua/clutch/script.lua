@@ -82,9 +82,26 @@ function M.config_path(args)
   return Util.join(Config.stdpaths().config, "init.lua")
 end
 
+--- A timer that never fires, with the methods of the ones Rex gives.
+---@return RexTimer
+local function idle_timer()
+  local active = true
+  return {
+    cancel = function()
+      active = false
+    end,
+    active = function()
+      return active
+    end,
+  }
+end
+
 -- Functions that would keep a script running (event handlers, timers) or that only make
--- sense in Rex's own config load. Stubbed while the config file runs.
-local STUBS = { "on", "every", "after" }
+-- sense in Rex's own config load, and what stands in for each while the config file runs. A
+-- config may use the timer it gets: a config load has `rex.after` since Rex 1.1.0-preview.2, and
+-- one that asks first (`if rex.every then`) finds both timers here, on any Rex. `rex.on` returns
+-- nothing in a config load either.
+local STUBS = { on = function() end, every = idle_timer, after = idle_timer }
 
 --- Run the user's config far enough to capture clutch.rex's spec and options.
 ---@param path string
@@ -102,12 +119,12 @@ function M.load_config(path)
 
   local saved = {}
   if type(rex) == "table" then
-    for _, name in ipairs(STUBS) do
+    for name, stub in pairs(STUBS) do
       saved[name] = rex[name]
       if rex[name] ~= nil then
         -- Stubbed while the config chunk runs, and put back below.
         ---@diagnostic disable-next-line: assign-type-mismatch
-        rex[name] = function() end -- luacheck: ignore 122
+        rex[name] = stub -- luacheck: ignore 122
       end
     end
   end
@@ -118,7 +135,7 @@ function M.load_config(path)
   Clutch._script = nil
 
   if type(rex) == "table" then
-    for _, name in ipairs(STUBS) do
+    for name in pairs(STUBS) do
       rex[name] = saved[name] -- luacheck: ignore 122
     end
   end
