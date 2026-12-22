@@ -4510,15 +4510,17 @@ so itself, without any answer changing.
 
 - **Not `mkdir`.** `Fs.mkdir` promises that one caller made the directory (decision 29), and
   `rex.fs.mkdir` tells every caller so.
-- **No writes and no `mkdir_p`.** `Fs.write_file` starts no process today, and it renames a file
-  into place with the operation lock's guard before each further try. `mkdir_p` could use
-  `rex.fs.mkdir`, but that is a change and wants its own look at what a failure leaves behind.
+- **No writes and no `mkdir_p`.** In a directory that is there, `Fs.write_file` writes and renames
+  without a process, with the operation lock's guard before each further try at the rename. What
+  takes a process is `mkdir_p`, which it calls first unless it is told not to. That could use
+  `rex.fs.mkdir`, but it is a change and wants its own look at what a failure leaves behind.
 - **Not `read`.** Reading starts no process either, and `rex.fs.read` has no size limit, which the
   metadata and hook reads need.
 - **Not `test -x`.** `executable` answers another question.
 - **Not Windows.** We haven't measured `rex.fs` there: junctions, names that end in a dot, and files
-  that another program holds. The checks there start no process as it is (decision 28), and only a
-  listing would gain.
+  that another program holds. Whether a file or a directory is there takes no process on Windows as
+  it is (decision 28). A listing takes a `cmd` without the helper, and so does asking whether
+  something is a link.
 
 **What it saves** (Rex 1.1.0-preview.2 on an M-series Mac, ten plugins from the test fixtures and
 nothing to update, no native helper, median of 15 loads and of 7 runs, the better of two rounds):
