@@ -3855,12 +3855,13 @@ way follows every use.
   macOS and Ubuntu a server of that build ends them when `rex.exec` times out, after `kill()`, and
   when the action that started the command ends. With `timeout = 2` the call returned at 2.0
   seconds while a child held the command's output. Before the fix it took 3.0. A detached command
-  still outlives the action, and so does a child that calls `setsid`. **We haven't checked
-  Windows.** `tests/exec_children_spec.lua` runs a timeout, `kill()`, the end of an action and a
-  detached command in a scratch server, and CI's preview job runs it on Windows. It fails if a
-  child survives, or if a timeout comes back at least 0.9 seconds late three times in a row. A
-  shorter delay, or one that comes and goes, gets past it.
-  A pass wouldn't be enough to drop the prefix. Stable 1.0.1 has neither fix. Rex for Windows
+  still outlives the action, and so does a child that calls `setsid`.
+  `tests/exec_children_spec.lua` runs a timeout, `kill()`, the end of an action and a detached
+  command in a scratch server. In CI's preview job on Windows (x64) it passed on the same build: no
+  child was left, and a 5 second timeout came back after 5.01. It fails if a child survives, or if
+  a timeout comes back at least 0.9 seconds late three times in a row. A shorter delay, or one that
+  comes and goes, gets past it.
+  That isn't enough to drop the prefix. Stable 1.0.1 has neither fix. Rex for Windows
   0.1.1-preview.61, the newest app, runs actions from its bundled server 1.1.0-preview.1, which
   has the window fix but not this one.
   The fix doesn't reach `rex do`. On macOS and Ubuntu a script on 1.1.0-preview.2 leaves the
@@ -3901,15 +3902,11 @@ user's rights and `strict_lockfile` doesn't cover it. Under a standalone Lua the
 is none, because only Rex can write to a running command.
 
 **Revisit if** Rex gains a filesystem API or lets a command outlive an action
-while staying connected, or if keeping both ways costs more than it saves. Look at the `exec`
-prefix again when `tests/exec_children_spec.lua` passes on Windows. Then a Rex server there ends
-a command's child within about 3 seconds of a timeout, a kill or the end of the action. A timeout
-also came back less than 0.9 seconds late in one of three tries at least, while the child held the
-command's output. That doesn't rule out a shorter or occasional delay, so measure it before
-relying on Rex alone: through the helper's `exec` the call returned at its timeout. Drop the
-prefix only when every Windows build clutch.rex supports has that fix (server 1.1.0-preview.2)
-and the console window fix (server 1.1.0-preview.1), since it isn't chosen by build. That includes
-the server that Rex for Windows bundles.
+while staying connected, or if keeping both ways costs more than it saves. Drop the `exec`
+prefix when every Windows build clutch.rex supports has this fix (server 1.1.0-preview.2) and the
+console window fix (server 1.1.0-preview.1), since it isn't chosen by build. That includes the
+server that Rex for Windows bundles. `tests/exec_children_spec.lua` has to pass on Windows with
+the build that becomes the minimum.
 
 ## 42. Preview one update by comparing committed Git objects
 

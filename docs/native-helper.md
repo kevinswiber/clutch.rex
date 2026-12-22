@@ -185,9 +185,9 @@ Rex builds with [the console window fix](windows.md#console-windows) don't need 
 windows, but clutch.rex can't tell them apart and uses it on every build (decision 41).
 It is also what ends a program's children when a timeout ends the program. Rex 1.0.1 and
 1.1.0-preview.1 end only the program, and while a child holds the program's output, the call
-doesn't return at its timeout. Server 1.1.0-preview.2 fixes that on macOS and Ubuntu. We haven't
-checked it on Windows. clutch.rex can stop using `exec` once the fix is confirmed there and every
-Windows build it supports has both fixes, the server that Rex for Windows bundles included.
+doesn't return at its timeout. Server 1.1.0-preview.2 fixes that, on Windows too. clutch.rex can
+stop using `exec` once every Windows build it supports has both fixes, the server that Rex for
+Windows bundles included.
 A program started by `rex do` shares that command's console, and clutch.rex starts it without
 `exec`.
 

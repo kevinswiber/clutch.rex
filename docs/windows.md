@@ -232,8 +232,9 @@ or later too. When a command that the server waits for times out, such as Git be
 1.1.0-preview.1 end only the command. While one of those programs keeps the command's output
 open, the action can wait until Rex stops it after 30 seconds.
 
-Server 1.1.0-preview.2 ends those programs itself on macOS and Ubuntu. We haven't checked it on
-Windows yet, so keep the helper there. clutch.rex uses it on every build.
+Server 1.1.0-preview.2 ends those programs itself, so there you don't need the helper for this.
+Rex 1.0.1 and Rex for Windows 0.1.1-preview.61 don't have that fix. With a helper, clutch.rex
+uses it on every build.
 
 ## Files and builds
 
