@@ -3760,6 +3760,12 @@ for what is at a path. `Process.which` still asks `test -x`, and Rex 1.0.1 needs
 system, without making pure Lua any less complete. Rex has no filesystem API for
 Lua ([requested](https://discord.com/channels/1546797889009881158/1582282990434652160)).
 
+**Revisited 2026-12-21.** Rex 1.1.0-preview.2 has one, `rex.fs`. On macOS and Linux it now answers
+what is at a path and what is in a directory before the helper does, and the scan of the plugin
+root starts no process ([decision 50](#50-ask-rexfs-what-is-there-and-nothing-else)). It can't take
+the helper's place: it has no exclusive `mkdir`, move, hard link, removal, hash or lock between
+processes. Rex 1.0.1 has none of it, and on Windows clutch.rex doesn't use it.
+
 **What we measured** (Rex 1.0.2-snapshot.3313 on an M-series Mac):
 
 | One question | Time |
