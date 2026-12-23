@@ -54,6 +54,7 @@ M.USAGE = table.concat({
   "  job=ID          set by background runs: the id their status is recorded under",
   "                  watch: the run to follow",
   "  job_state=PATH  set by background runs: the state directory their id was reserved in",
+  "  local_server=true set by background runs on Windows: their Rex server is on this machine",
   "  pane=true       watch, report: set by the floating pane the Plugins actions open",
   "  keys=true       watch, report: read single keys on a terminal set up to deliver them",
 }, "\n")
@@ -1043,7 +1044,7 @@ main = function(args, opts)
       Job.describe({ cmd = cmd, state = "running", started_at = started, log = log }, args, announced, true)
     )
     if not announced or Platform.windows then
-      Job.record_own_pid(id)
+      Job.record_own_pid(id, announced and args.local_server == true)
       if not announced then
         Job.publish(id)
       end
