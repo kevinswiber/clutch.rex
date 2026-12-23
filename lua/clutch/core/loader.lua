@@ -70,10 +70,10 @@ end
 ---@type function? the main chunk of the config file that called `setup`
 M._config_chunk = nil
 
---- Once setup records this frame, give Rex checked files on any stack. Publish the
---- registration record only while this frame is on the stack (decision 32).
----@type function?
-local hash_chunk
+--- Whether setup ran in a config file under Rex, on its own stack or in a coroutine. From then
+--- on Rex gets checked files on any stack, and the registration record while the file loads
+--- (decision 32).
+local feeds_hash = false
 
 --- Whether `M.startup` has run to its end in this load of the config.
 M._started = false
@@ -91,7 +91,7 @@ end
 --- the per-file checks. Outside Rex the outermost file on the main thread counts as the config.
 function M.record_config_chunk()
   M._config_chunk = nil
-  hash_chunk = nil
+  feeds_hash = false
   if in_rex_script() then
     return
   end
@@ -110,9 +110,7 @@ function M.record_config_chunk()
   if outer and outer.what == "main" and type(outer.source) == "string" and outer.source:find("%.lua$") then
     -- GopherLua also calls a coroutine's entry function "main". Keep feeding the hash
     -- there, but never let that skip a file check or reuse an approval's origin check.
-    if type(rex) == "table" then
-      hash_chunk = outer.func
-    end
+    feeds_hash = type(rex) == "table"
     -- On the main thread Rex and LuaJIT return nil. A LuaJIT built with Lua 5.2 compatibility
     -- returns the thread and true.
     local co, main = coroutine.running()
@@ -156,11 +154,19 @@ function M.did_dir()
   return Util.join(Config.options.state_dir, "config-load")
 end
 
+--- Whether Rex is still loading the config file, asked from any stack. `rex.modes` only lists
+--- modes, and Rex documents it as an error once the file has loaded. Use this for the hash
+--- alone. A file check may be skipped only on the config's own stack (`M.in_config_load`).
+---@return boolean
+local function rex_is_loading()
+  return (pcall(rex.modes))
+end
+
 --- Give Rex what the config load did for plugins so far (`Source.did`), when there is something
 --- it doesn't have yet. Only Rex can use it, and only during a config load. A coroutine
---- started by an action can look the same, but Rex has settled its hash by then.
+--- started by an action can have the same stack as one the config started, so ask Rex.
 local function publish_did()
-  if not Source.pending() or not on_stack(hash_chunk) then
+  if not Source.pending() or not feeds_hash or not rex_is_loading() then
     return
   end
   local ok, err = Source.publish(M.did_dir())
@@ -199,7 +205,7 @@ local function compile(file, bytes)
   if not bytes then
     return Source.load(file)
   end
-  if hash_chunk then
+  if feeds_hash then
     -- The config can resume a coroutine or return from one between setup and require.
     -- Give Rex the file even on a different stack. Discard the searcher's chunk and
     -- run only the verified bytes. After config load the hash is already settled.
@@ -864,7 +870,7 @@ end
 
 function M.reset()
   M._config_chunk = nil
-  hash_chunk = nil
+  feeds_hash = false
   M._loading = {}
   M._mod_owners = {}
   M._roots = {}
