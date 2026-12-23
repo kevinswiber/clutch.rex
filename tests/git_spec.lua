@@ -167,6 +167,18 @@ T.test("a staged link survives a later commit that adds the whole work tree", fu
   assert_true(run_git(repo.work, { "ls-tree", "HEAD", "alias" }):match("^120000 "))
 end)
 
+T.test("reading a checkout's state takes no index lock and writes no index", function()
+  local dir = make_remote_repo("no_lock", { ["a.lua"] = "return 1\n" }).work
+  local index = Util.join(dir, ".git", "index")
+  -- This index knows no file times. Git compares the text, and would save the times it found.
+  run_git(dir, { "read-tree", "HEAD" })
+  local before = assert(Fs.read_file(index))
+  assert_eq(Git.info(dir).dirty, false)
+  assert_true(Fs.read_file(index) == before, "git status saved the index")
+  run_git(dir, { "status", "--porcelain" })
+  assert_true(Fs.read_file(index) ~= before, "without the setting Git saves it")
+end)
+
 T.test("git lifecycle: install, build, lockfile, check, update, pin, semver, restore, clean", function()
   local L = lifecycle(Util.join(tmp_root, "lifecycle"))
   local repo_a, repo_b = L.repo_a, L.repo_b
