@@ -3,6 +3,9 @@
 -- restore, and clean work or fail without losing anything. Skipped everywhere else. The share is
 -- this machine's own `C$`, and those tests are skipped where it can't be written.
 --
+-- Where Windows' `LongPathsEnabled` is on, `cmd` takes longer paths. So the tests at its limit ask
+-- the machine's own `cmd` first, print what it does, and expect the library to do no less.
+--
 --   rex do tests\win_long_paths_spec.lua        (on Windows, against a scratch Rex server)
 
 local script_path = debug.getinfo(1, "S").source:gsub("^@", ""):gsub("\\", "/")
@@ -101,6 +104,45 @@ local function with_git_config(text, fn)
   if not ok then
     error(err, 0)
   end
+end
+
+--- Run `words` in this machine's `cmd`, where `!P!` is `path`: what it can do by itself, with none
+--- of the library's lines.
+---@param path string
+---@param words string[]
+local function cmd(path, words)
+  local argv = Util.list_extend({ "cmd.exe", "/d", "/v:on", "/c" }, words)
+  return assert(Process.exec(argv, { timeout = 30, env = { P = '"' .. Platform.native(path) .. '"' } }))
+end
+
+---@param path string
+---@return boolean
+local function there(path)
+  local f = io.open(path, "rb")
+  if f then
+    f:close()
+  end
+  return f ~= nil
+end
+
+--- Say in the log what this machine's `cmd` does, since the tests can't expect the same of each.
+---@param what string
+---@param can boolean
+local function note(what, can)
+  io.stderr:write(("  NOTE  %s: %s\n"):format(what, can and "yes" or "no"))
+end
+
+--- `T.test`, which also lets go of the lock and puts back what `fn` changed when it fails, so
+--- that one failure stays one.
+---@param name string
+---@param fn fun()
+local function test(name, fn)
+  local options, tries = Config.options, Fs.RENAME_TRIES
+  T.test(name, fn)
+  while Oplock.current() do
+    Oplock.release()
+  end
+  Config.options, Fs.RENAME_TRIES = options, tries
 end
 
 local PART = ("d"):rep(40)
@@ -240,31 +282,61 @@ local function failed_moves(base, deep)
   T.assert_eq(Fs.exists(aside), false)
 end
 
-T.test("a directory past cmd's limit is never read as empty or taken for removed", function()
+do
+  local key = "HKLM\\SYSTEM\\CurrentControlSet\\Control\\FileSystem"
+  local res = Process.exec({ "reg.exe", "query", key, "/v", "LongPathsEnabled" }, { timeout = 30 })
+  note("LongPathsEnabled is on", res ~= nil and res.stdout:find("0x1", 1, true) ~= nil)
+end
+
+test("a directory past cmd's limit is never read as empty or taken for removed", function()
   local parent = reach(T.tmp, 240)
   for _, length in ipairs({ 258, 259, 260, 300 }) do
-    local dir = parent .. "/" .. ("n"):rep(length - units(parent) - 1)
-    T.assert_eq(units(dir), length)
-    mkdir(dir)
-    local file = Util.join(dir, "kept.txt")
-    assert(Fs.write_file(file, "kept"))
-    local entries, err = Win.list(dir)
-    T.assert_eq(entries, nil, length .. ": it holds a file")
-    T.assert_true(err and err:find("Could not list", 1, true), tostring(err))
-    for name, remove in pairs({ rmdir = Win.rmdir, rm_rf = Fs.rm_rf }) do
-      local ok, rerr = remove(dir)
-      T.assert_eq(ok, false, length .. ": " .. name .. " doesn't claim it is gone")
-      T.assert_true(rerr and rerr:find("Failed to remove", 1, true), tostring(rerr))
+    --- A directory of that length with a file in it, named with `letter`.
+    local function made(letter)
+      local dir = parent .. "/" .. letter:rep(length - units(parent) - 1)
+      T.assert_eq(units(dir), length)
+      mkdir(dir)
+      assert(Fs.write_file(Util.join(dir, "kept.txt"), "kept"))
+      return dir, Util.join(dir, "kept.txt")
     end
-    T.assert_eq(Fs.read_file(file), "kept")
+    local other = made("o")
+    local lists = cmd(other, { "dir", "/b", "/a", "!P!" }).ok
+    note(("cmd lists a directory of %d characters"):format(length), lists)
+    cmd(other, { "rmdir", "/s", "/q", "!P!" })
+    local removes = not there(other)
+    note(("cmd removes a directory of %d characters"):format(length), removes)
+
+    local dir, file = made("n")
+    local entries, err = Win.list(dir)
+    if lists then
+      entries = assert(entries, err)
+      T.assert_eq(#entries, 1, length .. ": what it holds")
+      T.assert_eq(entries[1].name, "kept.txt")
+    else
+      T.assert_eq(entries, nil, length .. ": it holds a file")
+      T.assert_true(err and err:find("Could not list", 1, true), tostring(err))
+    end
     -- `os.remove` has no such limit.
-    T.assert_true(Fs.write_file(file, "again"))
-    T.assert_true(os.remove(file))
-    T.assert_eq(Fs.exists(file), false)
+    local again = Util.join(dir, "again.txt")
+    T.assert_true(Fs.write_file(again, "again"))
+    T.assert_true(os.remove(again))
+    T.assert_eq(there(again), false)
+
+    local ok, rerr = Win.rmdir(dir)
+    T.assert_eq(ok, false, length .. ": rmdir doesn't claim that a directory with a file is gone")
+    T.assert_true(rerr and rerr:find("Failed to remove", 1, true), tostring(rerr))
+    T.assert_eq(Fs.read_file(file), "kept")
+    ok, rerr = Fs.rm_rf(dir)
+    T.assert_eq(there(dir), not removes, length .. ": rm_rf removes it where cmd can")
+    T.assert_eq(ok, removes, length .. ": rm_rf says what it did: " .. tostring(rerr))
+    if not removes then
+      T.assert_true(rerr and rerr:find("Failed to remove", 1, true), tostring(rerr))
+      T.assert_eq(Fs.read_file(file), "kept")
+    end
   end
 end)
 
-T.test("a directory that can be named is removed with files past the limit in it", function()
+test("a directory that can be named is removed with files past the limit in it", function()
   local tree = Util.join(T.tmp, "deep tree")
   local file = Util.join(reach(tree, 300), "f.txt")
   mkdir(Util.dirname(file))
@@ -275,7 +347,7 @@ T.test("a directory that can be named is removed with files past the limit in it
   T.assert_eq(Fs.present(file), false)
 end)
 
-T.test("a root too long for the operation lock says so, and nothing in it changes", function()
+test("a root too long for the operation lock says so, and nothing in it changes", function()
   local opts = T.options(Util.join(T.tmp, "long root"))
   -- The lock file's own path is then 260 characters, one more than `cmd` opens.
   opts.root = reach(T.tmp, 260 - #"/.oplock")
@@ -283,17 +355,29 @@ T.test("a root too long for the operation lock says so, and nothing in it change
   assert(Fs.write_file(Util.join(opts.root, "stray", "kept.txt"), "kept"))
   T.load({}, opts, {})
   T.assert_eq(units(Oplock.path()), 260)
+  -- A name as long as the lock file's.
+  local probe = Util.join(opts.root, "probe.x")
+  T.assert_eq(units(probe), 260)
+  cmd(probe, { "type", "nul", ">!P!" })
+  local opens = there(probe)
+  note("cmd opens a file of 260 characters", opens)
   local ok, err
   -- With no lock file yet, and with one that was left when the root had a shorter name.
   for _, label in ipairs({ "no lock file", "a free lock file" }) do
     ok, err = Oplock.acquire()
-    T.assert_eq(ok, false, label)
-    T.assert_true(err and err:find("Could not take the operation lock", 1, true), label .. ": " .. tostring(err))
-    T.assert_true(err and err:find("may be too long", 1, true), label .. ": " .. tostring(err))
+    T.assert_eq(ok, opens, label .. ": " .. tostring(err))
+    if opens then
+      Oplock.release()
+    else
+      T.assert_true(err and err:find("Could not take the operation lock", 1, true), label .. ": " .. tostring(err))
+      T.assert_true(err and err:find("may be too long", 1, true), label .. ": " .. tostring(err))
+    end
     assert(Fs.write_file(Oplock.path(), "9-9-9 0\n"))
   end
-  T.assert_true(clutch.clean().busy, "clean does nothing without the lock")
-  T.assert_eq(Fs.read_file(Util.join(opts.root, "stray", "kept.txt")), "kept")
+  if not opens then
+    T.assert_true(clutch.clean().busy, "clean does nothing without the lock")
+    T.assert_eq(Fs.read_file(Util.join(opts.root, "stray", "kept.txt")), "kept")
+  end
 
   -- One character less works, in a directory that is there (`mkdir` stops at 247).
   opts.root = Util.dirname(opts.root) .. "/" .. Util.basename(opts.root):sub(2)
@@ -305,7 +389,7 @@ T.test("a root too long for the operation lock says so, and nothing in it change
   Oplock.release()
 end)
 
-T.test("a share that isn't there is an error, not an empty root or a held lock", function()
+test("a share that isn't there is an error, not an empty root or a held lock", function()
   local share = "//localhost/clutch-no-such-share/plugins"
   local entries, err = Win.list(share)
   T.assert_eq(entries, nil)
@@ -318,17 +402,17 @@ T.test("a share that isn't there is an error, not an empty root or a held lock",
   T.assert_true(why and why:find("Could not take the operation lock", 1, true), tostring(why))
 end)
 
-T.test("files past the limit go through install, update, restore, and clean", function()
+test("files past the limit go through install, update, restore, and clean", function()
   with_git_config(LONG_PATHS, function()
     lifecycle("deep", Util.join(T.tmp, "deep"), true)
   end)
 end)
 
-T.test("a failed move keeps a checkout that holds files past the limit", function()
+test("a failed move keeps a checkout that holds files past the limit", function()
   failed_moves(Util.join(T.tmp, "deep moves"), true)
 end)
 
-T.test("without core.longpaths a checkout that needs it fails and costs nothing", function()
+test("without core.longpaths a checkout that needs it fails and costs nothing", function()
   local repo = Util.join(T.tmp, "remote refused.git")
   with_git_config("", function()
     -- An update that adds the file: the old commit stays, and Restore puts its files back.
@@ -389,7 +473,7 @@ end
 if not writable() then
   io.stderr:write("  SKIP  a plugin root on a share: can't write " .. shared .. "\n")
 else
-  T.test("names on a share come back as they are, and only what is named is removed", function()
+  test("names on a share come back as they are, and only what is named is removed", function()
     local dir = Util.join(shared, "names", "a & b (c) 100% %TEMP% ^ !x! é")
     local ok, err = Fs.mkdir_p(Util.join(dir, "sub 日本"))
     T.assert_true(ok, err)
@@ -415,7 +499,7 @@ else
     T.assert_eq(Fs.exists(dir), false)
   end)
 
-  T.test("a root on a share goes through install, update, restore, and clean", function()
+  test("a root on a share goes through install, update, restore, and clean", function()
     with_git_config(SAFE, function()
       lifecycle("share", Util.join(shared, "on share"), false)
     end)
@@ -424,11 +508,11 @@ else
     end)
   end)
 
-  T.test("a failed move keeps the checkout on a share", function()
+  test("a failed move keeps the checkout on a share", function()
     failed_moves(Util.join(shared, "share moves"), false)
   end)
 
-  T.test("the operation lock on a share is held by one at a time, under either name", function()
+  test("the operation lock on a share is held by one at a time, under either name", function()
     local root = Util.join(T.tmp, "shared lock")
     Config.setup({ root = Util.join(shared, "shared lock") })
     local ok, err = Oplock.acquire()
@@ -442,7 +526,7 @@ else
     T.assert_eq((Oplock.held()), false)
   end)
 
-  T.test("an install that Git won't read again is refused, with the setting that allows it", function()
+  test("an install that Git won't read again is refused, with the setting that allows it", function()
     local repo = Util.join(T.tmp, "remote unsafe.git")
     TestGit.import(repo, { { files = files("one", false), message = "one" } })
     with_git_config("", function()

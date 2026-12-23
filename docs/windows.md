@@ -313,10 +313,14 @@ If the share can't be reached, Clutch says that it couldn't take the operation l
 changes nothing, and your pins stay.
 
 This was checked on one Windows 11 PC on ARM64 with Git 2.55.0.windows.3, under Rex 1.0.1 and
-1.1.0-snapshot.3718, with Windows' own long path setting (`LongPathsEnabled`) off. The share was
-the PC's own administrative share, `\\localhost\C$`, on an NTFS drive. A share on another computer,
-a Samba server or NAS, a mapped drive letter, and two computers that use one root at the same time
-weren't checked. Don't run Clutch on two computers against the same root.
+1.1.0-snapshot.3718, with Windows' own long path setting (`LongPathsEnabled`) off. GitHub's Windows
+machines, where Clutch's tests also run, turn it on. There, `cmd` listed a directory of 258
+characters and Clutch took the operation lock at a path of 260. Neither works with the setting off.
+Longer paths weren't measured there. Git doesn't look at that setting, only at `core.longpaths`.
+
+The share was the PC's own administrative share, `\\localhost\C$`, on an NTFS drive. A share on
+another computer, a Samba server or NAS, a mapped drive letter, and two computers that use one root
+at the same time weren't checked. Don't run Clutch on two computers against the same root.
 
 ## PowerShell hooks
 

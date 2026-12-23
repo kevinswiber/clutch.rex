@@ -2722,6 +2722,13 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   nothing, so the line reported success with the directory still there. `rmdir /s` of a directory
   with a short name removes files below it past 260 characters. A root of 251 characters can take
   the lock and one of 252 can't.
+- **Long paths with `LongPathsEnabled` on** (2026-12-22, GitHub's `windows-2025-vs2026` image
+  20261213.340.1, under Rex stable and preview). The image's build script turns the setting on.
+  There, `cmd` listed a directory of 258 characters, and a root of 252 took the lock. That's all
+  the logs show. A listing of 259 or more and a removal at 260 or more weren't measured.
+  `tests/win_long_paths_spec.lua` asks the machine's own `cmd` first, prints what it does and
+  whether the setting is on, and expects the library to do the same. Git for Windows doesn't read
+  the setting, only `core.longpaths` (its source, v2.56.1.windows.2).
 - **Long paths in Git.** Without `core.longpaths` a clone with a file past the limit fails with
   `Filename too long`, and the staging directory is removed. With it, a plugin whose module path
   has 271 characters installs, loads, updates, restores, and is cleaned. An update that adds such a
@@ -2911,7 +2918,8 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   startup from two names that can't exist, and a listing's link tag is read by shape), a command
   line past `cmd`'s 8191 characters (a background run's is a few hundred), a share on another
   machine or on a server that isn't Windows, a mapped drive letter, two machines that contend for
-  one root, Windows with `LongPathsEnabled` on, and the native helper with long paths or shares.
+  one root, Windows with `LongPathsEnabled` on past what the logs above show, and the native helper
+  with long paths or shares.
 - The library reads directories through Rex's Lua, where opening a directory succeeds. Under a
   standalone Lua on Windows it doesn't, so Windows is tested under Rex only.
 - Starting git costs more on Windows. The config-load test files that build git fixtures inside
