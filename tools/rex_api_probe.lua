@@ -131,6 +131,18 @@ local PROBES = {
       rex.ui.pick({ title = "t", items = { with({ id = "a" }, field) } })
     end,
   },
+  -- `rex.fs` names only the first unknown option of a load and `rex.json.decode` none, so their
+  -- options can't be probed. `meta/rex_api_strings.txt` shows a new one.
+  {
+    class = "RexProfileStartOptions",
+    has = function()
+      return rex.profile and rex.profile.start
+    end,
+    try = function(field)
+      pcall(rex.profile.start, with({}, field))
+      rex.profile.stop()
+    end,
+  },
   -- Rex raises this one instead of reporting it, and looks at the options before it looks for the
   -- block, so no probe asks a server.
   {
