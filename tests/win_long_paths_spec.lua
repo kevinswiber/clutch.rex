@@ -533,9 +533,8 @@ else
       -- Git itself says whether it takes this share's files for the user's own.
       local own = shared .. "/own"
       mkdir(own)
-      local git = assert(Process.find_git())
-      assert(assert(Process.exec({ git, "init", "-q", own })).ok)
-      if assert(Process.exec({ git, "-C", own, "status" })).ok then
+      TestGit.run(T.tmp, { "init", "-q", own })
+      if assert(Process.exec(TestGit.argv({ "-C", own, "status" }), { env = TestGit.env() })).ok then
         io.stderr:write("  SKIP  (Git takes this share's files for the user's own)\n")
         return
       end
