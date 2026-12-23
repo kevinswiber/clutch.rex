@@ -358,8 +358,13 @@ end
 ---@return string?
 function M.mkdir_p(path)
   path = bare(path)
-  if Platform.kind(path) == "directory" then
+  local kind = Platform.kind(path)
+  if kind == "directory" then
     return true, nil
+  end
+  if kind == "file" then
+    -- On a share `if exist` finds a file by its name with a slash after it too.
+    return false, "Failed to create directory: " .. path .. ": a file is there"
   end
   local res, err =
     M.exec("if not exist !AD! (mkdir !A!) & if exist !AD! (exit 0) else (exit 1)", { A = path, AD = path .. "/" })

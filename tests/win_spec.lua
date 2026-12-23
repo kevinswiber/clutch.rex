@@ -1050,6 +1050,22 @@ T.test("cmd finding no directory counts only when Rex finds none either", functi
   T.assert_eq(Fs.read_file(Util.join(dir, "file")), "x")
 end)
 
+T.test("a file in the way is never taken for the directory to create", function()
+  local file = Util.join(T.tmp, "in the way")
+  Fs.write_file(file, "x")
+  on(true, {}, function()
+    -- What `cmd` answers on a share, where `if exist` finds `file/` too.
+    with_commands(function()
+      return ok_result("")
+    end, function()
+      local ok, err = Win.mkdir_p(file)
+      T.assert_eq(ok, false)
+      T.assert_true(err and err:find("a file is there", 1, true), tostring(err))
+    end)
+  end)
+  T.assert_eq(Fs.read_file(file), "x")
+end)
+
 T.test("the operation lock's helper on Windows is cmd", function()
   on(true, { ComSpec = "C:\\Windows\\System32\\cmd.exe" }, function()
     Oplock.set_helpers(nil)
