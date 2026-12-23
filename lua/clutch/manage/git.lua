@@ -26,6 +26,10 @@ local M = {}
 
 local GIT_ENV = {
   GIT_TERMINAL_PROMPT = "0",
+  -- `git status` holds `.git/index.lock` while it looks, only to save what it learned about the
+  -- files. On Windows, Rex 1.1 leaves that lock behind when it ends a `git status` that ran out of
+  -- time, and then every checkout fails. Commands that change the index lock it all the same.
+  GIT_OPTIONAL_LOCKS = "0",
 }
 
 --- A hooks directory that can hold no hook: the null device. On Windows that is `NUL`, not
