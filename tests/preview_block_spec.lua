@@ -142,6 +142,13 @@ T.test("a program in another letter case is never called absent, new or removed"
       case[1] .. " to " .. case[2]
     )
   end
+  -- What is known of the revision is still said.
+  eq(
+    said("program", "case", "link"),
+    "A commit has this path in another letter case, so Clutch can't tell which file runs. "
+      .. "Check it in the source repository"
+      .. LINK
+  )
   -- What a pattern would match isn't the program.
   eq(said("program", "none", "pattern", "bin/weather?"), ABSENT)
   -- A file system can take two spellings of a letter that isn't ASCII for one name.

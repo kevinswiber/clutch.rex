@@ -284,7 +284,7 @@ local function program_change(dir, preview, path)
   end
   local old, why = tree_entry(dir, preview.current, path)
   if old == nil then
-    return why or "unknown"
+    return why or "unknown", link
   elseif not new then
     return old and "removed" or "absent"
   elseif not old then
