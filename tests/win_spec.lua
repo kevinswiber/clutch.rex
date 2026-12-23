@@ -1249,10 +1249,20 @@ T.test("each try for the lock that is told busy closes its helper", function()
         end,
       }
   end
+  local open, denied = io.open, true
+  rawset(io, "open", function(name, mode)
+    if denied and name == Oplock.path() and mode == "r+" then
+      return nil, name .. ": The process cannot access the file.", 32
+    end
+    return open(name, mode)
+  end)
   local ok, err = pcall(on, true, { ComSpec = "C:\\Windows\\System32\\cmd.exe" }, function()
     Oplock.set_helpers(nil)
-    with_commands(function()
-      return ok_result(utf16("*l\r\n*d\r\n*f\r\n.oplock\r\n*e ok\r\n"))
+    with_commands(function(argv)
+      if is_listing(line_of(argv)) then
+        return ok_result(utf16("*l\r\n*d\r\n*f\r\n.oplock\r\n*e ok\r\n"))
+      end
+      return { ok = false, code = 75, stdout = "", stderr = "", timed_out = false }
     end, function()
       local got, why = Oplock.acquire()
       T.assert_eq(got, false)
@@ -1260,15 +1270,19 @@ T.test("each try for the lock that is told busy closes its helper", function()
       T.assert_eq(started, Oplock.WINDOWS_TRIES)
       T.assert_eq(closed, started, "none is left running")
 
-      -- `cmd` says the same when it can't create the file. A holder's file is always there.
-      assert(os.remove(Oplock.path()))
-      got, why = Oplock.acquire()
-      T.assert_eq(got, false)
-      T.assert_true(why and why:find("Could not take the operation lock", 1, true), tostring(why))
-      T.assert_true(why and why:find("may be too long", 1, true), tostring(why))
-      T.assert_eq(closed, started)
+      -- `cmd` says the same of a file it can't open or create: a free one that is there, and none.
+      denied = false
+      for _, label in ipairs({ "a free lock file", "no lock file" }) do
+        got, why = Oplock.acquire()
+        T.assert_eq(got, false, label)
+        T.assert_true(why and why:find("Could not take the operation lock", 1, true), label .. ": " .. tostring(why))
+        T.assert_true(why and why:find("may be too long", 1, true), label .. ": " .. tostring(why))
+        T.assert_eq(closed, started, label)
+        os.remove(Oplock.path())
+      end
     end)
   end)
+  rawset(io, "open", open)
   Process.hold = hold
   Oplock.set_helpers(nil)
   T.assert_true(ok, err)

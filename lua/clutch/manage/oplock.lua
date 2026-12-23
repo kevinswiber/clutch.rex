@@ -541,7 +541,8 @@ local function acquire_hold(frame)
     if h then
       h.close()
     end
-    line, h, err = take(fallback, id)
+    helper = fallback
+    line, h, err = take(helper, id)
   end
   if line and h and line:match("^ok %d+$") then
     local pid = line:match("^ok (%d+)$")
@@ -556,16 +557,22 @@ local function acquire_hold(frame)
   end
   local why = tostring(err or line):gsub("^error ", "")
   if line == "busy" then
-    -- `Win.HOLD` says so whenever it can't open the file for writing. One that is held is there
-    -- and can be read, so without that the path is what Windows can't use (too long, or on a
-    -- share that is out of reach).
-    local there, unreadable = Fs.present(M.path())
-    if not Platform.windows or (there and not unreadable) then
+    ---@type boolean?
+    local held = true
+    if helper.name == "cmd" then
+      -- `Win.HOLD` says so whenever it can't open the file for writing: also when the path is too
+      -- long for `cmd` or can't be reached, whether or not an old lock file is there.
+      held, unknown = locked()
+    end
+    if held then
       return nil, busy_message(held_for())
     end
-    why = unreadable or root_err or "Windows can't create it there, and its path may be too long"
+    -- Its holder may also have let go after the last try.
+    why = unknown
+      or root_err
+      or "nothing holds it now, but Windows couldn't open it. Try again. If that doesn't help, its path may be too long"
   end
-  return nil, ("Could not take the operation lock %s: %s"):format(M.path(), why)
+  return nil, NOT_TAKEN:format(M.path(), why)
 end
 
 --- Acquire the lock, or explain who holds it. A bare `acquire()` isn't tied to a call: until
