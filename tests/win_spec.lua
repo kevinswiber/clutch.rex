@@ -1064,6 +1064,30 @@ T.test("a file in the way is never taken for the directory to create", function(
       local ok, err = Win.mkdir_p(file)
       T.assert_eq(ok, false)
       T.assert_true(err and err:find("a file is there", 1, true), tostring(err))
+
+      -- One that another program holds for itself can't be opened to see what it is.
+      local open = io.open
+      rawset(io, "open", function(name, mode)
+        if name == file then
+          return nil, name .. ": The process cannot access the file.", 32
+        end
+        return open(name, mode)
+      end)
+      ok, err = Win.mkdir_p(file)
+      rawset(io, "open", open)
+      T.assert_eq(ok, false, "a file that can't be opened")
+      T.assert_true(err and err:find("Failed to create directory", 1, true), tostring(err))
+    end)
+
+    -- Another program makes a file between the look and the command.
+    local late = Util.join(T.tmp, "late")
+    with_commands(function()
+      assert(Fs.write_file(late, "x"))
+      return ok_result("")
+    end, function()
+      local ok, err = Win.mkdir_p(late)
+      T.assert_eq(ok, false, "a file that came after the look")
+      T.assert_true(err and err:find("a file is there", 1, true), tostring(err))
     end)
   end)
   T.assert_eq(Fs.read_file(file), "x")

@@ -2796,8 +2796,8 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   the directory after a `*e none`, and `Win.rmdir` and `Win.remove` open the path after an
   `rmdir` that reported success. Both use `Fs.present`, which starts no process. A lock helper
   that says `busy` counts as another operation only when the lock file is there and can be read.
-  Otherwise the operation says that it couldn't take the lock, and why. `Win.mkdir_p` looks for a
-  file at the path before it runs its line.
+  Otherwise the operation says that it couldn't take the lock, and why. `Win.mkdir_p` takes
+  only a directory that Rex can open for one, before and after its line.
 - An install asks whether Git works in its clone before it goes on (`Git.readable`, 2026-12-22).
   Git clones to a share and then refuses to read the clone. It doesn't ask for HEAD, which a clone
   doesn't have when the remote's names a branch that is gone. A tag, a version, a commit, or a pin

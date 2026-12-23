@@ -358,20 +358,21 @@ end
 ---@return string?
 function M.mkdir_p(path)
   path = bare(path)
+  local fallback = "Failed to create directory: " .. path
   local kind = Platform.kind(path)
+  if kind == nil then
+    local res, err =
+      M.exec("if not exist !AD! (mkdir !A!) & if exist !AD! (exit 0) else (exit 1)", { A = path, AD = path .. "/" })
+    if not res or not res.ok then
+      return false, failure(res, err, fallback)
+    end
+    -- On a share `if exist` finds a file by its name with a slash after it too.
+    kind = Platform.kind(path)
+  end
   if kind == "directory" then
     return true, nil
   end
-  if kind == "file" then
-    -- On a share `if exist` finds a file by its name with a slash after it too.
-    return false, "Failed to create directory: " .. path .. ": a file is there"
-  end
-  local res, err =
-    M.exec("if not exist !AD! (mkdir !A!) & if exist !AD! (exit 0) else (exit 1)", { A = path, AD = path .. "/" })
-  if not res or not res.ok then
-    return false, failure(res, err, "Failed to create directory: " .. path)
-  end
-  return true, nil
+  return false, fallback .. (kind and ": a file is there" or ": what is there can't be opened as a directory")
 end
 
 --- Create the one directory `path`. Fails when anything is already there or its parent is
