@@ -519,7 +519,9 @@ function M.current_commit(dir)
   end
   -- Never discover an enclosing repository when this plugin has no usable .git.
   -- An explicit gitdir also accepts the gitdir: file of a linked worktree.
-  local res = M.read_objects(dir, { "--git-dir=.git", "rev-parse", "--verify", "HEAD^{commit}" }, nil, 128)
+  -- `show-ref` reads HEAD and nothing else. `rev-parse` goes on to a tag or a branch named HEAD
+  -- when the branch HEAD names has no commit.
+  local res = M.read_objects(dir, { "--git-dir=.git", "show-ref", "--verify", "--hash", "HEAD" }, nil, 128)
   if res and res.ok and not res.truncated then
     return sha_or_nil(Util.trim(res.stdout))
   end
@@ -738,7 +740,7 @@ function M.resolve_target(plugin, opts)
   if explicit then
     return nil, "Branch `" .. branch .. "` not found on the remote"
   end
-  local local_sha = not ns and (M.rev_parse(dir, "refs/heads/" .. branch) or M.rev_parse(dir, "HEAD")) or nil
+  local local_sha = not ns and (M.rev_parse(dir, "refs/heads/" .. branch) or M.current_commit(dir)) or nil
   if local_sha then
     return { kind = "branch", ref = branch, branch = branch, commit = local_sha }, nil
   end
@@ -2859,7 +2861,7 @@ function M.discard_changes(dir, commit, opts)
   if not Fs.fast_file_exists(Util.join(gitdir, "HEAD")) then
     return false, "Can't discard local changes: " .. gitdir .. " is not a git directory"
   end
-  local head = M.head_commit(dir) or M.rev_parse(dir, "HEAD")
+  local head = M.current_commit(dir)
   local target = commit and (M.is_full_sha(commit) and commit or M.rev_parse(dir, commit)) or head
   if not head or not target then
     return false, "Can't discard local changes: could not resolve " .. (head and tostring(commit) or "HEAD")
@@ -3350,7 +3352,7 @@ function M.checkout(plugin, target, opts)
     end
   end
   -- HEAD before anything changes, to tell whether a failed checkout moved it.
-  local info_head = M.head_commit(dir) or M.rev_parse(dir, "HEAD")
+  local info_head = M.current_commit(dir)
   -- `changed`: files may have changed; then a failure keeps the mark, and is reported as a
   -- change. `moved`: HEAD has moved.
   local st = { changed = false, moved = false }
@@ -3442,7 +3444,7 @@ function M.checkout(plugin, target, opts)
     end
     -- HEAD has moved: from here on a failure is reported with `moved`.
     st.moved = true
-    local now = M.head_commit(dir) or M.rev_parse(dir, "HEAD")
+    local now = M.current_commit(dir)
     if now ~= sha then
       return false,
         ("The checkout left HEAD at %s instead of %s. The plugin is held back until recovery finishes"):format(
@@ -3532,7 +3534,7 @@ function M.update_submodules(plugin, checked_out)
     ---@cast mark -?
     -- An ordinary checkout stopped partway: the mark goes only once the files and the index
     -- are at HEAD again (a later checkout, or a forced discard, puts them there).
-    local head = M.head_commit(dir) or M.rev_parse(dir, "HEAD")
+    local head = M.current_commit(dir)
     if not head or (checked_out ~= head and not M.at_commit(dir, head)) then
       return false, "Held back: " .. M.CHECKOUT_INCOMPLETE
     end

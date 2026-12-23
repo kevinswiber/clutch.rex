@@ -515,6 +515,27 @@ test("a remote whose default branch is gone still gives a tag, a version, a comm
   assert_true(not Fs.exists(Config.plugins["p-default"].dir), "nothing was installed")
   local lock = assert(Fs.read_file(Util.join(cfg_dir, "clutch-lock.json")))
   assert_true(lock:find('"p-tag"', 1, true) and not lock:find('"p-default"', 1, true), lock)
+
+  -- Nor is there one when the remote has a tag named HEAD, which Git reads where HEAD has none.
+  TestGit.run(work, { "symbolic-ref", "HEAD", "refs/heads/trunk" })
+  Fs.write_file(Util.join(work, "lua", "p.lua"), "return { later = true }\n")
+  TestGit.run(work, { "add", "." })
+  TestGit.run(work, { "commit", "-m", "later" })
+  TestGit.run(work, { "update-ref", "refs/tags/HEAD", "HEAD" })
+  TestGit.run(work, { "tag", "-d", "v1.0.0" })
+  local bare = (spec("p-named"))
+  local any = (spec("p-any", { version = "*" }))
+  local chosen = (spec("p-chosen", { commit = head }))
+  for _, name in ipairs({ "p-named", "p-any", "p-chosen" }) do
+    TestGit.run(Util.join(tmp_root, "headless_" .. name .. ".git"), { "symbolic-ref", "HEAD", "refs/heads/main" })
+  end
+  setup({ bare, any, chosen })
+  summary = clutch.install()
+  assert_eq(#summary.failed, 2, Util.inspect(summary))
+  for _, name in ipairs({ "p-named", "p-any" }) do
+    assert_true(not Fs.exists(Config.plugins[name].dir), name .. " isn't installed")
+  end
+  assert_eq(Fs.read_file(Util.join(Config.plugins["p-chosen"].dir, "lua", "p.lua")), "return {}\n")
 end)
 
 Fs.rm_rf(tmp_root)

@@ -76,7 +76,7 @@ function M.new(label)
   -- The two commands that read HEAD where `Git.head_commit` can't (a reftable checkout):
   -- `Git.current_commit`'s and the strict checks'.
   local HEAD_READS = {
-    ["--git-dir=.git rev-parse --verify HEAD^{commit}"] = true,
+    ["--git-dir=.git show-ref --verify --hash HEAD"] = true,
     ["rev-parse --verify -q HEAD"] = true,
   }
 

@@ -2802,6 +2802,8 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   Git clones to a share and then refuses to read the clone. It doesn't ask for HEAD, which a clone
   doesn't have when the remote's names a branch that is gone. A tag, a version, a commit, or a pin
   installs from such a clone. With none of them there is no commit to pin, and the install fails.
+  `Git.current_commit` reads HEAD with `git show-ref --verify HEAD`, because `rev-parse HEAD` goes
+  on to a tag or a branch named HEAD when HEAD has no commit.
 - A name that ends in a dot or a space is left out of listings, and `Fs.rm_rf` and `Fs.rmdir`
   refuse a path with one. Windows drops those characters: `rmdir /s /q` of `x.`, when both were
   there, emptied and removed `x` beside it and left `x.` (measured, 2026-12-15), so Clean
