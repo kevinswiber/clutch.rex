@@ -71,8 +71,8 @@ end
 M._config_chunk = nil
 
 --- Whether setup ran in a config file under Rex, on its own stack or in a coroutine. From then
---- on Rex gets checked files on any stack, and the registration record while the file loads
---- (decision 32).
+--- on Rex gets checked files on any stack (decision 32). The registration record asks Rex instead
+--- (`publish_did`).
 local feeds_hash = false
 
 --- Whether `M.startup` has run to its end in this load of the config.
@@ -159,14 +159,15 @@ end
 --- alone. A file check may be skipped only on the config's own stack (`M.in_config_load`).
 ---@return boolean
 local function rex_is_loading()
-  return (pcall(rex.modes))
+  return type(rex) == "table" and not in_rex_script() and (pcall(rex.modes))
 end
 
 --- Give Rex what the config load did for plugins so far (`Source.did`), when there is something
 --- it doesn't have yet. Only Rex can use it, and only during a config load. A coroutine
---- started by an action can have the same stack as one the config started, so ask Rex.
+--- started by an action can have the same stack as one the config started, and a chunk can have
+--- any name, so ask Rex and not the stack.
 local function publish_did()
-  if not Source.pending() or not feeds_hash or not rex_is_loading() then
+  if not Source.pending() or not rex_is_loading() then
     return
   end
   local ok, err = Source.publish(M.did_dir())

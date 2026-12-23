@@ -460,6 +460,15 @@ else
     check_fileless_load("bare_main", "coroutine.wrap(function()", "end)()\n%s require('clutch').load('probe') end")
   end)
 
+  -- The outermost function of that coroutine isn't named after a file, as the config's own is.
+  T.test("a coroutine of a chunk from a string running setup changes the hash like any other", function()
+    check_fileless_load(
+      "bare_chunk",
+      "coroutine.wrap(assert(loadstring('local setup = ... setup()', 'bootstrap')))(function()",
+      "end)\n%s require('clutch').load('probe') end"
+    )
+  end)
+
   -- The hash is settled once the config has loaded. A load after that must not leave a record,
   -- whatever started it and whatever stack it runs on.
   T.test("a load after the config load writes no record", function()
