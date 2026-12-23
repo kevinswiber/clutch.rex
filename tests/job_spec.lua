@@ -550,26 +550,49 @@ else
     assert(pipe:match("^npipe:////%./pipe/clutch%-%x+$") and #pipe == #"npipe:////./pipe/clutch-" + 32)
     local config = T.tmp .. "/owner.lua"
     assert(Fs.write_file(config, 'require("clutch").setup({})\n'))
-    local id = fake_run(Job.ABANDON_SECONDS + 10, "started")
-    -- This file runs under `rex do` too. Behind a helper's `exec` the child would be the helper.
-    local console = Process.has_console
-    Process.has_console = true
-    local child = assert(Process.start({
-      assert(Process.find_rex_cli()),
-      "--autostart=false",
-      "do",
-      "bin/clutch.lua",
-      "cmd=status",
-      "config=" .. config,
-      "job=" .. id,
-      "job_state=" .. Job.state_dir(),
-    }))
-    Process.has_console = console
-    local result = assert(child:wait(20))
-    assert_true(result.ok, result.stderr)
-    local pid = assert(tonumber(Fs.read_file(Job.pid_path(id))), "missing rex do pid")
-    assert_eq(pid, child.pid, "the worker, not its launcher or probe")
-    assert_true(not Job.alive(pid), "the child exited")
+    --- Whether `done` holds within ten tries. Windows can give a dead worker's PID to another
+    --- program within seconds, and the worker counts as alive for as long as that one runs.
+    local function soon(done)
+      for try = 1, 10 do
+        if done() then
+          return true
+        elseif try < 10 then
+          rex.sleep(0.5)
+        end
+      end
+      return false
+    end
+    --- Run a worker for a new run. Gives its process, the run's id and the pid it recorded.
+    local function work(extra, env)
+      local id = fake_run(Job.ABANDON_SECONDS + 10, "started")
+      local argv = {
+        assert(Process.find_rex_cli()),
+        "--autostart=false",
+        "do",
+        "bin/clutch.lua",
+        "cmd=status",
+        "config=" .. config,
+        "job=" .. id,
+        "job_state=" .. Job.state_dir(),
+        extra,
+      }
+      -- This file runs under `rex do` too. Behind a helper's `exec` the child would be the helper.
+      local console = Process.has_console
+      Process.has_console = true
+      local child = assert(Process.start(argv, { env = env }))
+      Process.has_console = console
+      local result = assert(child:wait(20))
+      assert_true(result.ok, result.stderr)
+      return child, id, tonumber((Fs.read_file(Job.pid_path(id))))
+    end
+    local child, id, pid = work()
+    assert_eq(assert(pid, "missing rex do pid"), child.pid, "the worker, not its launcher or probe")
+    assert_true(
+      soon(function()
+        return not Job.alive(pid)
+      end),
+      "the child exited"
+    )
     -- The operation already finished. A dead worker cannot tell us how the reload went.
     Job.write_run(
       id,
@@ -584,8 +607,26 @@ else
     -- Simulate a missing final write using the real departed worker's identity.
     Job.write_run(id, { cmd = "status", state = "running" })
     Job.publish(fake_run(0, "finished"))
-    Job.prune_runs()
-    assert_true(not Fs.is_dir(Job.run_dir(id)), "a day-old abandoned run can be pruned")
+    assert_true(
+      soon(function()
+        Job.prune_runs()
+        return not Fs.is_dir(Job.run_dir(id))
+      end),
+      "a day-old abandoned run can be pruned"
+    )
+    -- A SystemRoot without Windows PowerShell stands for a machine that blocks it.
+    local blocked = { SystemRoot = Util.join(T.tmp, "no windows here") }
+    -- What the runner's server is: on this machine, on the pipe checked above.
+    local told, _, told_pid = work("local_server=true", blocked)
+    assert_eq(assert(told_pid, "missing pid from the server"), told.pid, "the server names the worker")
+    local _, unknown, no_pid = work(nil, blocked)
+    if not require("clutch.core.native").has("proc.parent") then
+      assert_eq(no_pid, nil, "no way left to learn the pid")
+      Job.write_run(unknown, { cmd = "status", state = "running" })
+      Job.publish(fake_run(0, "finished"))
+      Job.prune_runs()
+      assert_true(Fs.is_dir(Job.run_dir(unknown)), "a run without a pid is never taken for dead")
+    end
   end)
 
   T.test("the Windows launcher records the exit without claiming a pid", function()

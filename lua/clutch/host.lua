@@ -122,11 +122,12 @@ end
 -- Only these operations cross the connection. Never take a script, a checkout path,
 -- a listener or an arbitrary set of job arguments from the caller.
 ---@param ctx? ClutchContext
-local function perform(ctx, op, a)
+---@param status? table `server.status` as `M.serve` got it for this request
+local function perform(ctx, op, a, status)
   if op == "status" then
     return Manage.status()
   elseif op == "health" then
-    return Manage.health()
+    return Manage.health({ ctx = ctx, status = status })
   elseif op == "profile" then
     return Manage.profile()
   elseif op == "verify" then
@@ -228,7 +229,7 @@ function M.serve(ctx, args)
     error("Cannot determine the selected Rex server's address", 0)
   end
   ctx.viewer_host = Pane.reveal(args.label)
-  return { protocol = PROTOCOL, data = perform(ctx, args.host_op, args) }
+  return { protocol = PROTOCOL, data = perform(ctx, args.host_op, args, status) }
 end
 
 ---@param ctx? ClutchContext

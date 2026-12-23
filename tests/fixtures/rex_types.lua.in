@@ -59,3 +59,21 @@ rex.call("session.new_split", { session_id = b.session_id }) -- expect: missing-
 rex.call("example.not_in_this_version", { anything = true })
 print(columns, called, status, list, pcall(rex.call, "server.status"))
 print(pcall(rex.block, "tests"), pcall(rex.block.call, "com.superlogical.terminal", "size"))
+rex.fs.mkdir("/tmp/x", { exclusive = true })
+rex.fs.stat("/tmp/x", { follow = false })
+rex.fs.symlink("/tmp/x", "/tmp/y")
+rex.fs.symlink("/tmp/x") -- expect: missing-parameter
+rex.fs.remove() -- expect: missing-parameter
+print(rex.json.decode("null", { keep_null = true }) == rex.json.null)
+rex.profile.start({ interval = 0.01 })
+local report = rex.profile.stop()
+print(report and report.samples, rex.profile.callbacks())
+-- Rex 1.0.1 lacks these, so they stay errors although 1.1.0-preview.3 has them.
+print(table.unpack({})) -- expect: deprecated
+print(table.pack(1)) -- expect: deprecated
+print(table.move({}, 1, 1, 2)) -- expect: deprecated
+print(string.pack("i4", 1)) -- expect: deprecated
+print(string.unpack("i4", "abcd")) -- expect: deprecated
+print(utf8.char(1)) -- expect: undefined-global
+print(bit.band(1, 1)) -- expect: undefined-global
+print(buffer.create(1)) -- expect: undefined-global

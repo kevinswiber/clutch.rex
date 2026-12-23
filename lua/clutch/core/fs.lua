@@ -11,7 +11,8 @@ local Win = require("clutch.core.win")
 -- is one; what takes none stays in Lua.
 --
 -- Rex 1.1 can answer a question itself (`rex.fs`), so on macOS and Linux the checks and listings
--- ask it before the helper. It makes no changes for us (docs/decisions.md 50).
+-- ask it before the helper. The one change it makes for us is `M.mkdir`'s directory, and only on
+-- a Rex that was seen to do it exclusively (docs/decisions.md 50).
 
 ---@class ClutchCoreFs
 local M = {}
@@ -24,16 +25,12 @@ M._rex_fs = nil
 --- limits a directory can be listed while the paths of what is in it are too long for `test`.
 local REX_PATH_BYTES = 1000
 
---- Ask Rex about an absolute `path`. Nil when Rex can't be asked, or when what it says isn't an
---- answer: the caller then asks the helper or the system's tools. False when nothing is there, and
---- only then, so that "no permission" is never taken for it.
----
---- Rex isn't asked about a relative path, which it refuses in `init.lua`, or about a long one
---- (`REX_PATH_BYTES`).
----@param op "stat"|"list"
+--- The function of `rex.fs` that does `op`, when it can be used for `path`. Never on Windows, for a
+--- relative path, which Rex refuses in `init.lua`, or for a long one (`REX_PATH_BYTES`).
+---@param op "exists"|"stat"|"list"|"mkdir"
 ---@param path string
----@return table|false|nil
-local function ask_rex(op, path)
+---@return function?
+local function rex_function(op, path)
   if Platform.windows or not Platform.is_abs(path) or #path > REX_PATH_BYTES then
     return nil
   end
@@ -41,11 +38,44 @@ local function ask_rex(op, path)
   if api == nil and type(rex) == "table" then
     api = rex.fs
   end
-  local ask = type(api) == "table" and api[op]
-  if type(ask) ~= "function" then
+  local fn = type(api) == "table" and api[op]
+  return type(fn) == "function" and fn or nil
+end
+
+--- Whether Rex finds anything at `path`, links followed: false when nothing is there (or only a link
+--- whose target is gone), nil when Rex can't say.
+---
+--- While the config loads, Rex adds a warning to it for each call of `rex.fs` that fails, whatever we
+--- do with the answer, and the user sees them all. Only `exists` never adds one. So it is asked before
+--- any other, and nothing else is asked about a path where it finds nothing or can't say.
+---@param path string
+---@return boolean?
+local function rex_finds(path)
+  local exists = rex_function("exists", path)
+  if not exists then
     return nil
   end
-  local ran, found, err = pcall(ask, path)
+  local ran, found, err = pcall(exists, path)
+  if ran and err == nil and type(found) == "boolean" then
+    return found
+  end
+  return nil
+end
+
+--- Ask Rex about `path`. Nil when Rex can't be asked (`rex_function`), or when what it says isn't
+--- an answer: the caller then asks the helper or the system's tools. False when nothing is there,
+--- and only then, so that "no permission" is never taken for it.
+---@param op "stat"|"list"
+---@param path string
+---@param opts? table Rex before 1.1.0-preview.3 ignores these without a word (`honored`)
+---@return table|false|nil
+local function ask_rex(op, path, opts)
+  local ask = rex_function(op, path)
+  local there = ask and rex_finds(path)
+  if not ask or not there then
+    return there
+  end
+  local ran, found, err = pcall(ask, path, opts)
   if not ran then
     return nil
   elseif type(found) == "table" then
@@ -75,11 +105,12 @@ local REX_KINDS = { file = true, directory = true, other = true, link = true }
 --- when what Rex says can't be a listing: that has entries from 1 on without a gap, each name once,
 --- and a kind of `link` only on what is marked as a link. Also nil for a directory that can be read
 --- but not searched. Rex lists the names there, while `test` can't look at any of them, and `find`
---- fails, or fails only when there is a directory in it: that depends on whose `find` it is.
+--- fails, or fails only when there is a directory in it: that depends on whose `find` it is. That is
+--- looked at first, since a listing that fails adds a warning to a config load (`rex_finds`).
 ---@param dir string
 ---@return RexFsEntry[]?
 local function rex_entries(dir)
-  local found = ask_rex("list", dir)
+  local found = rex_type(dir .. "/.") == "directory" and ask_rex("list", dir)
   if not found then
     return nil
   end
@@ -105,28 +136,136 @@ local function rex_entries(dir)
     end
     seen[name] = true
   end
-  return rex_type(dir .. "/.") == "directory" and found or nil
+  return found
 end
 
---- Whether `path` itself is a link, as Rex's listing of its directory says (`rex.fs.stat` follows
---- links). Nil when the listing has no such name: nothing may be there, or the filesystem takes
---- the name for one that is spelled otherwise. Also nil when Rex can't look at `path` itself, since
---- the listing alone doesn't say that `test` can.
+--- Whether a function of `rex.fs` does what the option we need asks for: `follow = false` for
+--- `stat`, `exclusive = true` for `mkdir`. The builds before 1.1.0-preview.3 have both functions and
+--- ignore both options without a word, so each function is tried where the answer is known, for its
+--- own option only (docs/decisions.md 50). True or false once an answer said so, and kept: the
+--- function stays the same as long as this Lua state does. Nil while none did, so it's tried again.
+---@type table<function, boolean?>
+local honored = {}
+
+--- A link on macOS and on Linux. On a system where it is missing, or something else, Rex's `stat`
+--- isn't trusted with links, and its listings are used.
+local KNOWN_LINK = "/dev/stdin"
+
+--- Whether Rex's `stat` can look at a link instead of following it. Told to, it says `link` for
+--- one. It never says that when it follows links, so no other answer counts.
+---@return boolean
+local function rex_sees_links()
+  local stat = rex_function("stat", KNOWN_LINK)
+  if not stat then
+    return false
+  end
+  if honored[stat] == nil then
+    local found = ask_rex("stat", KNOWN_LINK, { follow = false })
+    if found then
+      honored[stat] = found.kind == "link"
+    end
+  end
+  return honored[stat] == true
+end
+
+--- What Rex says is at `path` itself, without following a link there: its type, false when nothing
+--- is there, nil when it can't say.
+---
+--- `stat` says it where anything answers, on a Rex that can look at a link (`rex_sees_links`). Where
+--- nothing does, `stat` would fail and add a warning to a config load (`rex_finds`), so the listing of
+--- the directory above tells a dead link from nothing. On an older Rex the listing says it all.
+--- When the listing lacks the name, the filesystem may still take it for one that is spelled
+--- otherwise. So that is false only where no other name in it can be what `path` leads to.
 ---@param path string
----@return boolean?
-local function rex_link(path)
+---@return "file"|"directory"|"other"|"link"|false|nil
+local function rex_itself(path)
   local parent, name = path:match("^(.*)/([^/]+)$")
   if not parent or name == "." or name == ".." then
     return nil -- `x/`, `x/.` and `x/..` are what a link leads to, never the link
-  elseif rex_type(path) == nil then
-    return nil
   end
-  for _, entry in ipairs(rex_entries(parent == "" and "/" or parent) or {}) do
-    if entry.name == name then
-      return entry.link == true
+  local there = rex_finds(path)
+  if there == nil then
+    return nil
+  elseif there and rex_sees_links() then
+    local found = ask_rex("stat", path, { follow = false })
+    if not found then
+      return found
+    end
+    return REX_KINDS[found.kind] and found.kind or nil
+  end
+  parent = parent == "" and "/" or parent
+  if not there then
+    local above = rex_type(parent)
+    if above == nil then
+      return nil
+    elseif above ~= "directory" then
+      return false
     end
   end
-  return nil
+  local entries = rex_entries(parent)
+  if not entries then
+    return nil
+  end
+  local misspelled = there
+  for _, entry in ipairs(entries) do
+    if entry.name == name then
+      return entry.link and "link" or entry.kind
+    end
+    misspelled = misspelled or entry.kind == "link" -- a dead link, which nothing answers for either
+  end
+  if misspelled then
+    return nil
+  end
+  return false
+end
+
+--- Whether `mkdir`, Rex's own, fails for a name that is taken when it is told to. It is told to
+--- create `/`: that is always there, so no Rex creates anything, and one that ignores the option
+--- returns true. Neither answer adds a warning to a config load. Any other than those two says
+--- nothing, and `mkdir` isn't used.
+---@param mkdir function
+---@return boolean
+local function rex_is_exclusive(mkdir)
+  if honored[mkdir] == nil then
+    local ran, made, err = pcall(mkdir, "/", { exclusive = true })
+    if ran and made == nil and err == "/: already exists" then
+      honored[mkdir] = true
+    elseif ran and made == true then
+      honored[mkdir] = false
+    end
+  end
+  return honored[mkdir] == true
+end
+
+--- Create one directory with Rex, for one caller only. Nil when Rex can't be used for it, and when
+--- it says that it failed for any reason but a name that is taken: the next way then tries, and
+--- gives its own reason.
+---
+--- Rex creates missing parents, which `M.mkdir` doesn't. So it is asked only where the parent is
+--- there, and that look is the last thing before the call: a parent removed in between comes back.
+---@param path string
+---@return boolean? made
+---@return string? err
+local function rex_mkdir(path)
+  local mkdir = rex_function("mkdir", path)
+  local parent = path:match("^(.*)/[^/]+$")
+  if not mkdir or not parent or not rex_is_exclusive(mkdir) then
+    return nil, nil
+  end
+  if rex_type(parent == "" and "/" or parent) ~= "directory" then
+    return nil, nil
+  end
+  local ran, made, err = pcall(mkdir, path, { exclusive = true })
+  if ran and made == true and err == nil then
+    return true, nil
+  elseif ran and made == nil and err == path .. ": already exists" then
+    return false, "Failed to create directory: " .. err
+  elseif ran and made == nil and type(err) == "string" and err:sub(1, #path + 2) == path .. ": " then
+    return nil, nil
+  end
+  -- It may have created the directory. Then that is nobody's: another try would only find it taken.
+  honored[mkdir] = false
+  return false, ("Failed to create directory: %s: no clear answer from Rex (%s)"):format(path, tostring(err or made))
 end
 
 --- What the native helper says is at `path`: its type, or false when the helper can't say or
@@ -187,10 +326,7 @@ end
 local function test_check(flag, path)
   local there
   if flag == "-L" then
-    local link = rex_link(path)
-    if link ~= nil then
-      return link
-    end
+    there = rex_itself(path)
   else
     there = rex_type(path)
   end
@@ -718,14 +854,24 @@ end
 --- already at `path`, so at most one caller can create it. Never run `mkdir` for that anywhere
 --- else: not every system's `mkdir` keeps the promise (`M.mkdir_command`).
 ---
---- `rex.fs.mkdir` doesn't keep it either, so it must never be used here. It works like `mkdir -p`:
---- it returns true for a directory that is already there, and takes `{ exclusive = true }` without
---- a word and ignores it (Rex 1.1.0-preview.2, docs/decisions.md 50).
+--- Nor does every `rex.fs.mkdir`: before 1.1.0-preview.3 it returns true for a directory that is
+--- already there, whatever it is told. So `rex_mkdir` finds out first (docs/decisions.md 50).
+---
+--- It fails without a parent too. With Rex that is a look beforehand, and a parent that another
+--- process removes in the few microseconds after it is made again. With `opts.parents` false Rex
+--- isn't asked, so nothing is: for a directory under a checkout's `.git` (see `M.write_file`).
 ---@param path string
+---@param opts? {parents?: boolean}
 ---@return boolean
 ---@return string?
-function M.mkdir(path)
-  local made, nerr = native_change("fs.mkdir", path, "Failed to create directory")
+function M.mkdir(path, opts)
+  local made, nerr
+  if not (opts and opts.parents == false) then
+    made, nerr = rex_mkdir(path)
+  end
+  if made == nil then
+    made, nerr = native_change("fs.mkdir", path, "Failed to create directory")
+  end
   if made ~= nil then
     return made, nerr
   end
@@ -1095,14 +1241,14 @@ end
 local function rex_list(dir, links)
   -- `find` doesn't go through a link it is given, and Rex does. Callers delete what is listed, so
   -- the names must be from `dir` itself: it is no link before Rex lists it, and still none after.
-  local link = rex_link(dir)
-  if link then
+  local itself = rex_itself(dir)
+  if itself == "link" then
     return {}
-  elseif link == nil or dir:find("\n", 1, true) then
+  elseif itself ~= "directory" or dir:find("\n", 1, true) then
     return nil
   end
   local found = rex_entries(dir)
-  if not found or rex_link(dir) ~= false then
+  if not found or rex_itself(dir) ~= "directory" then
     return nil
   end
   local entries = {}

@@ -54,6 +54,7 @@ M.USAGE = table.concat({
   "  job=ID          set by background runs: the id their status is recorded under",
   "                  watch: the run to follow",
   "  job_state=PATH  set by background runs: the state directory their id was reserved in",
+  "  local_server=true set by background runs on Windows: their Rex server is on this machine",
   "  pane=true       watch, report: set by the floating pane the Plugins actions open",
   "  keys=true       watch, report: read single keys on a terminal set up to deliver them",
 }, "\n")
@@ -461,6 +462,42 @@ end
 
 local operations = { install = "Install", update = "Update", restore = "Restore" }
 
+-- What a review says about the program that Rex runs from the revision (`Preview.review`).
+-- `SYMLINK` follows it when the program is one.
+local PROGRAMS = {
+  added = "New in this revision",
+  changed = "Changed in this revision",
+  unchanged = "The same in both commits. It can use other files",
+  present = "Part of this revision",
+  removed = "Removed in this revision. A build, a submodule, or a symbolic link has to supply it",
+  absent = "This commit has no file of that name. A build, a submodule, or a symbolic link has to supply it",
+  case = "A commit has this path in another letter case, so Clutch can't tell which file runs. "
+    .. "Check it in the source repository",
+}
+local SYMLINK = ". It's a symbolic link, and Clutch doesn't check what it leads to"
+
+-- The block that the spec asks for, also when the revision changes nothing: the spec can have
+-- changed since the approval, which doesn't cover it.
+local function show_block(lines, block)
+  if not block then
+    return
+  elseif not block.program then
+    add(lines, "block", "No program runs. The block in your Rex config isn't valid. " .. tostring(block.reason))
+    return
+  end
+  add(
+    lines,
+    "block",
+    ("Your Rex config names %s for Rex to run%s, as the block %s"):format(
+      block.program,
+      block.arguments and " with arguments" or "",
+      block.name
+    )
+  )
+  local change = PROGRAMS[block.change] or "Could not compare it. Check it in the source repository"
+  add(lines, "program", change .. (block.link and SYMLINK or ""))
+end
+
 local function show_preview(lines, p)
   add(lines, "preview", p.name .. " on " .. p.host)
   if p.up_to_date then
@@ -477,6 +514,7 @@ local function show_preview(lines, p)
     add(lines, "source", p.source)
     add(lines, "current", p.current)
     add(lines, "scope", "Committed revision only. Local edits excluded.")
+    show_block(lines, p.block)
     return
   end
   if p.approved_for then
@@ -499,6 +537,7 @@ local function show_preview(lines, p)
   else
     add(lines, "scope", "Committed changes only. Excludes local edits. Update may resolve a newer commit.")
   end
+  show_block(lines, p.block)
   if p.current == p.target and not p.from_empty then
     add(lines, "current", "Already at the proposed commit")
     return
@@ -1043,7 +1082,7 @@ main = function(args, opts)
       Job.describe({ cmd = cmd, state = "running", started_at = started, log = log }, args, announced, true)
     )
     if not announced or Platform.windows then
-      Job.record_own_pid(id)
+      Job.record_own_pid(id, announced and args.local_server == true)
       if not announced then
         Job.publish(id)
       end

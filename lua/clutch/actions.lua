@@ -338,7 +338,7 @@ function M.register()
         UI.report("health", nil, ctx)
         return
       end
-      return Manage.health()
+      return Manage.health({ ctx = ctx })
     end,
   })
 

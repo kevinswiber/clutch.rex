@@ -30,7 +30,7 @@
 | **Plugins: Build** ¹ | `rex do clutch_build --json` | Run pending builds. Add `force=true` to rebuild all |
 | **Plugins: Last Background Run** | `rex do clutch_job --json` | Read the latest run and log. Add `id=ID` for [one structured result](#tracking-one-background-run) |
 | **Plugins: Log** ² | `rex do clutch_log plugin=panes.rex --json` | Show recent commits for one plugin or omit `plugin` for all. Set `limit=N` for the number of commits per plugin |
-| **Plugins: Health Check** ² | `rex do clutch_health --json` | Diagnose git, specs, dirty repos and lockfile drift. See how long checkout checks took at startup |
+| **Plugins: Health Check** ² | `rex do clutch_health --json` | Diagnose git, specs, dirty repos and lockfile drift. See how long checkout checks took at startup, and whether [block programs](../README.md#block-plugins-experimental) run |
 | **Plugins: Verify Integrity** ² | `rex do clutch_verify --json` | Verify lockfile SHAs, allowed URLs, dirty trees, and signatures |
 | **Plugins: Shell Hooks** | `rex do clutch_shell --json` | [Read, approve or revoke hooks](#shell-hooks). Add `action=review plugin=NAME` to inspect one plugin's scripts |
 | **Plugins: Startup Profile** ² | `rex do clutch_profile --json` | Inspect setup time, checkout checks and per-plugin load times |
@@ -332,8 +332,8 @@ diagnostics fails the run and leaves the previous config active. Look in
 If `rex keymap` shows a new binding but the app still uses the old one, reload
 the config from the Rex app. Older servers track changes to `init.lua` and
 modules loaded through `require`. clutch.rex also makes plugin files and
-registrations count. This includes a lazy module first required in a coroutine
-while the config loads. For your own Lua modules, use `require` so those
+registrations count. This includes plugins and lazy modules that a coroutine
+loads while the config loads. For your own Lua modules, use `require` so those
 servers notice edits.
 
 Servers that hash the resulting keymap, including `1.0.2-snapshot.3291`, pick
@@ -579,6 +579,8 @@ sync the shell loaders again to resume automatic hook loading.
    **Review installed · native.rex**.
 2. Check the host, source, full commits, submodules, build type, build
    hash and selected file changes. Check the command in your Rex config.
+   If your spec has a [`block`](../README.md#block-plugins-experimental),
+   check which program Rex runs, and what the review says about it.
    **Review alone grants no permission.**
 3. Press `a` to **Approve**. Wait for the confirmation, check the exact
    revision and press `y`. On Windows or with line input, press Enter after
@@ -600,6 +602,19 @@ recheck, capital `B` for the named build, or `t` to go back. Choosing a
 number or changing pages never starts a job. Install, Update and Restore
 remain separate operations.
 
+**The block program.** The review names the program from your spec, and says
+whether the revision adds, changes, or removes it, or leaves it as it was. It
+shows the program's text along with the build files when the program is a
+small text file. It says when the program isn't a file in the commit, so that
+the build has to make it. When a commit has the path in another letter case,
+the review says that it can't tell which file runs. Write the path in your
+spec the way the repository does. The program can use other files, and the
+review doesn't follow a symbolic link. Arguments, environment, and settings
+stay in your config. If the field isn't valid, the review says which part to
+check, and **Plugins: Status** says why. An approval doesn't cover the `block` field itself. If you change
+it later, the program it names then runs from the approved revision without
+another review.
+
 Press `q` to close. To resume later, or if a pane cannot open, return to
 **Plugins: Review Plugin Revisions…** on the same host. If you switched
 panes while the job ran, focus the original pane to continue. If the
@@ -613,7 +628,8 @@ runs leaves it running. **Plugins: Last Background Run** is read-only.
 For an approved, unpinned plugin, choose **Check for changes** to see
 what Update would select. If the installed revision, source and approval
 match, Clutch shows **Up to date · Already approved** and keeps any pending
-review intact. **Build succeeded** means the build ran successfully for
+review intact. It still names the program of a `block`, which you may have
+added or changed since the approval. **Build succeeded** means the build ran successfully for
 that exact revision and approval. For **Build required**, run **Plugins: Build**.
 **Command with arguments** describes a program and its argument list.
 
@@ -1037,8 +1053,11 @@ format notes. A lone carriage return still appears as `\x0d` with a warning.
 
 ## Security
 
-A plugin's Lua code runs with access to Rex. Only install plugins you trust.
-The sandbox below applies specifically to plugin metadata.
+A plugin's Lua code runs with access to Rex, your files, and your programs.
+Only install plugins you trust. The sandbox below applies specifically to
+plugin metadata. Clutch can't limit what a plugin does once it runs.
+[Per-plugin permissions](plugin-permissions.md) says why, and what Rex would
+need to do it.
 
 ### Plugin metadata and names
 
@@ -1160,10 +1179,11 @@ Installs clone into a hidden `.staging-*` directory under the plugin root,
 check out the selected revision and verify any required signature before
 moving the checkout into place. An existing directory, file or symlink blocks
 the move, even if the directory is empty. On macOS and Linux the move first
-claims a directory with an exclusive `mkdir`. On Ubuntu 25.10 and later,
-clutch.rex uses GNU's `gnumkdir` or Perl for this step. On Windows the move
-fails if the destination already exists. Install and Update sweep staging
-directories left by interrupted runs.
+claims a directory with an exclusive `mkdir`. That is Rex's own from
+1.1.0-preview.3 on, and the system's before. On Ubuntu 25.10 and later,
+clutch.rex uses GNU's `gnumkdir` or Perl instead of the system's. On Windows
+the move fails if the destination already exists. Install and Update sweep
+staging directories left by interrupted runs.
 
 ### One operation at a time
 

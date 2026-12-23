@@ -215,6 +215,22 @@ T.test("only fresh keys on separate screens submit the worker's exact decision",
   end
 end)
 
+T.test("the confirmation names the block program beside the build", function()
+  local o, e, _, without = viewer({ "a", "n", "q" })
+  eq(Review.main(o, e), 0)
+  check(not without():find("Block program", 1, true))
+
+  local o2, e2, calls, output, st = viewer({ "a", "n", "q" })
+  local with = assert(Util.json_decode(body))
+  with.preview.block = { name = "clutch.null", program = "bin/p", change = "present" }
+  local text = assert(Util.json_encode(with))
+  st.review = { body = text, nonce = nonce, token = assert(Approval.pane_token("first", nonce, text)) }
+  eq(Review.main(o2, e2), 0)
+  eq(#calls, 0)
+  local screen = output():match("Approve this revision%?.*")
+  check(screen and screen:find("Block program: bin/p", 1, true), output())
+end)
+
 -- A nonblocking read can return nil between any two bytes, including
 -- during the job before a fresh screen. Each chunk is a separate poll.
 local function keys_in(chunks, during_job)

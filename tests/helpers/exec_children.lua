@@ -1,5 +1,6 @@
--- The scratch server's side of tests/exec_children_spec.lua: a command with a child, and one action
--- for each way the command can end. The spec shares the look at a process and what a command is.
+-- The Rex side of tests/exec_children_spec.lua: a command with a child, and one case for each way
+-- the command can end. A case runs as an action of the scratch server or in a `rex do` script. The
+-- spec shares the look at a process and what a command is.
 --
 -- Nothing here ends a process by its ID, which another process may have by then. A child runs
 -- until its stop file is there, and for `CHILD_SECONDS` at most.
@@ -139,11 +140,11 @@ local function pause(seconds)
   end
 end
 
-local ACTIONS = {}
+local CASES = {}
 
 --- What is left of the child is looked at in here, before the action ends: a Rex that ended it only
---- then would leave it running for as long as the action goes on.
-function ACTIONS.timeout(args)
+--- then would leave it running for as long as the action or script goes on.
+function CASES.timeout(args)
   local argv, env = command(args.file)
   local t0 = os.clock()
   local res, err = rex.exec(argv, { env = env, timeout = args.seconds })
@@ -159,27 +160,27 @@ function ACTIONS.timeout(args)
 end
 
 --- As above, after `handle:kill()`.
-function ACTIONS.kill(args)
+function CASES.kill(args)
   local handle, pid = start(args.file, {})
   handle:kill()
   local child = M.look(rex.exec, pause, pid, "child")
   return { pid = pid, child = child, ended = handle:wait(5) ~= nil }
 end
 
---- Leaves the command and its child running, for the end of the action to end them.
-function ACTIONS.finish(args)
+--- Leaves the command and its child running, for the end of the action or script to end them.
+function CASES.finish(args)
   local _, pid = start(args.file, {})
   return { done = true, pid = pid, running = M.running(rex.exec, pid, "child") }
 end
 
-function ACTIONS.detach(args)
+function CASES.detach(args)
   local handle, pid = start(args.file, { detach = true, stdout = false, stderr = false })
   return { done = true, pid = pid, command = handle.pid }
 end
 
 --- Register the actions. The scratch server's config calls this.
 function M.define()
-  for name, run in pairs(ACTIONS) do
+  for name, run in pairs(CASES) do
     rex.action({
       name = name,
       title = name,
@@ -188,6 +189,11 @@ function M.define()
       end,
     })
   end
+end
+
+--- Run the case a `rex do` script was asked for, and return what it found.
+function M.script()
+  return CASES[rex.args.case](rex.args)
 end
 
 return M

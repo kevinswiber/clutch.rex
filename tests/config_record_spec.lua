@@ -28,7 +28,9 @@ io.stderr:write("Running clutch.rex config record tests in " .. _VERSION .. "...
 T.test("a config load has Rex read a file named after what it did for plugins", function()
   local base = Util.join(T.tmp, "did")
   local dir = Util.join(base, "decl")
+  local other = Util.join(base, "other")
   Fs.mkdir_p(dir)
+  Fs.mkdir_p(other)
   local opts = T.options(base)
   local spec = {
     dir = dir,
@@ -42,7 +44,7 @@ T.test("a config load has Rex read a file named after what it did for plugins", 
     return Fs.fast_file_exists(Util.join(Loader.did_dir(), Source.digest() .. ".lua"))
   end
 
-  clutch.setup({ spec }, opts)
+  clutch.setup({ spec, { dir = other, name = "other", lazy = true } }, opts)
   T.assert_eq(Loader.did_dir(), Util.join(base, "state", "config-load"))
   if type(rex) ~= "table" then
     -- A standalone Lua has no hash to feed: nothing is written.
@@ -58,6 +60,15 @@ T.test("a config load has Rex read a file named after what it did for plugins", 
   clutch.load("decl")
   T.assert_true(Source.digest() ~= registered, "loading the plugin is something else")
   T.assert_true(recorded(), "and Rex was given that")
+  T.assert_eq(Source.pending(), false)
+
+  -- So is one in a coroutine the config starts.
+  local again = Source.digest()
+  coroutine.wrap(function()
+    clutch.load("other")
+  end)()
+  T.assert_true(Source.digest() ~= again, "the coroutine loaded the other plugin")
+  T.assert_true(recorded(), "and Rex was given that too")
   T.assert_eq(Source.pending(), false)
 
   -- The same load again: the same file, and no command started for it.

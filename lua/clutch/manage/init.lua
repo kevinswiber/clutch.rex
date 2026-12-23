@@ -1,4 +1,5 @@
 local Approval = require("clutch.manage.approval")
+local Block = require("clutch.core.block")
 local Builds = require("clutch.manage.builds")
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
@@ -2375,9 +2376,12 @@ function M.verify(opts)
   }
 end
 
---- Run a diagnostic health check.
+--- Run a diagnostic health check. An action passes its context as `ctx`, so that Health can ask
+--- its server which blocks run. Without it Health says that it can't tell. `status` is that
+--- server's `server.status`, when the caller has it already.
+---@param opts? {ctx?: ClutchContext, status?: table}
 ---@return {ok: boolean, git?: string, root: string, lockfile: string, checks: table[], checkout_checks_ms?: number}
-function M.health()
+function M.health(opts)
   local checks = {}
   local all_ok = true
   local function record(level, label, detail)
@@ -2439,6 +2443,9 @@ function M.health()
   Lock.reset()
   Builds.reset()
   local lock = Lock.load()
+  -- Asked at most once, and only when there is a block to ask about.
+  ---@type ClutchBlockAnswer?
+  local answer
   for _, plugin in ipairs(select_plugins().plugins) do
     if plugin._.broken then
       record("error", plugin.name, plugin._.broken)
@@ -2496,6 +2503,15 @@ function M.health()
     local block = plugin._.block
     if block and block.problem then
       record(block.unsupported and "info" or "warn", plugin.name, "block not declared: " .. tostring(block.reason))
+    elseif block and block.declared then
+      answer = answer or Block.ask(opts and opts.ctx, opts and opts.status)
+      local level, text = Block.live(block.name, answer)
+      record(level, plugin.name, text)
+    elseif not block and plugin.block then
+      -- This Lua isn't the server's, so it doesn't know what the server's config load decided. A
+      -- `rex do` run is one: the server it reaches may have another config.
+      local level, text = Block.live("", Block.ask())
+      record(level, plugin.name, text)
     end
   end
 

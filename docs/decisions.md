@@ -2016,8 +2016,8 @@ record it and skip the per-file check on the same stack, even after startup.
 Before treating the frame as a config load we now check `coroutine.running()`. On the main
 thread Rex and LuaJIT return nil, and Lua 5.4 returns the thread and true. A thread without
 that true result leaves `Loader._config_chunk` empty. On both servers only the direct
-config call qualified, on initial load and on `rex config reload`. The separate frame
-used for Rex's config hash (decision 32) never authorizes skipping a file or origin check.
+config call qualified, on initial load and on `rex config reload`. What feeds Rex's config
+hash (decision 32) never authorizes skipping a file or origin check.
 
 A coroutine has its own stack, so a read from a coroutine that the config load runs counts as after
 the config load and gets the per-file check: more git inside the five seconds, never less
@@ -3025,7 +3025,12 @@ there), or Rex's Lua gains a call that creates a directory and fails when it is 
 
 **Revisited 2026-12-21.** Rex 1.1.0-preview.2 has `rex.fs.mkdir`, which returns true for a
 directory that is already there. So `Fs.mkdir` never uses it, and everything above stands
-([decision 50](#50-ask-rexfs-what-is-there-and-nothing-else)).
+([decision 50](#50-ask-rexfs-what-is-there-and-create-one-directory-with-it)).
+
+**Revisited 2026-12-22.** In Rex 1.1.0-preview.3 it can be told to be exclusive, and exactly one of
+four scripts racing for each of 1000 directories got it. `Fs.mkdir` now asks Rex first, once Rex has
+shown that it does as it is told (decision 50). Then it takes no `gnumkdir` and no perl. Everything
+above still holds on any other Rex, and for a directory under a checkout's `.git`.
 
 ## 30. A plugin's name is one name in any letter case
 
@@ -3208,7 +3213,7 @@ starting that worker and checks for exit after waiting for it (decision 33).
 
 ## 32. Keep key bindings current on Rex servers that hash files
 
-**Status:** Active for compatibility (2026-12-11, revisited 2026-12-15)
+**Status:** Active for compatibility (2026-12-11, revisited 2026-12-15 and 2026-12-22)
 
 **Goal:** After a config reload, every Rex client has the keys and actions the config now gives,
 whoever asked for the reload: a background run, `rex config reload` in a terminal, or the app.
@@ -3360,15 +3365,33 @@ For the file:
 - When the config runs `setup()` in a coroutine, Rex 1.0.1 still hashes files read there.
   Restricting publication to the main thread left the hash unchanged when a newly installed
   plugin gained its spec's key. Publishing the record alone missed a binding changed inside
-  a checked module. Keep the outer file frame for hashing separately from the main-thread
-  check in decision 24. Publish the record on the stack that called `setup()`.
+  a checked module. So what feeds the hash is decided apart from the main-thread check in
+  decision 24. `setup()` in a file, on any stack, turns it on for checked files, and the
+  record asks Rex (below).
 - A config can call `setup()` on one stack and first `require` a lazy module on another
   ([#94](https://github.com/kevinswiber/clutch.rex/issues/94)). On Rex 1.0.1 the binding
   changed but the hash stayed the same whether the coroutine ran `setup()` or `require`.
-  Once `setup()` records a frame for hashing, give Rex checked files through `Source.note`
-  on either stack. Discard the searcher's chunk and run only the verified bytes.
+  Once `setup()` ran in a file, give Rex checked files through `Source.note` on either
+  stack. Discard the searcher's chunk and run only the verified bytes.
   `tests/config_hash_spec.lua` checks the binding and hash together across both changes
   and an unchanged reload.
+- Publish the record on any stack while Rex loads the config
+  ([#109](https://github.com/kevinswiber/clutch.rex/issues/109)). It used to need the frame
+  that called `setup()` on the stack. On Rex 1.0.1 a lazy plugin with no Lua files, loaded on
+  another stack, added the key from its inline `config` and left the hash as it was. That
+  happened with `setup()` on the config's own stack and the load in a coroutine, and the
+  other way round.
+  - A stack can't tell a coroutine of the config from one of an action, and a chunk compiled
+    from a string has any name it was given. So ask Rex, and nothing else.
+    `pcall(rex.modes)` succeeds while the file loads and fails later. The call only lists the
+    modes, and Rex's Lua reference documents both answers. On 1.0.1 and 1.1.0-preview.3 it
+    succeeded on the config's own stack and in a coroutine. It failed in an action, a
+    coroutine of an action, and a key press on both, and in a config timer on the preview.
+    One call took less than 0.1 ms with 30 modes.
+  - We tried `rex.set`, `rex.action` and `rex.mode` without valid arguments first. They tell
+    the two apart too, but each adds an error to the config.
+  - Only the record asks this. A file check is still skipped on the config's own stack alone
+    (`Loader.in_config_load`, decision 24).
 
 **Trade-offs on servers that hash files:**
 - This leans on things Rex doesn't document: that the second `package.loaders` entry is its
@@ -3381,9 +3404,9 @@ For the file:
   keys. The operations and plugin guides recommend `require` for compatibility.
 - A lazy module first loaded after the config returns has no effect on that load's hash.
   Its spec can declare the keys and actions that trigger the load.
-- After `setup()`, a call to `require("clutch").load` on another stack does not publish
-  the registration record. Rex still sees the files Clutch loads. If a plugin changes
-  a binding without loading a file, the hash can stay the same.
+- A load inside a lazy `require` after `setup()` isn't published by itself. When a module
+  that the config requires loaded a plugin with no Lua files, 1.0.1 added the key and kept the
+  hash. A call to `require("clutch").load` after that `require` publishes it.
 - Any change to a loaded file changes the hash, also one that changes no key (a comment). Every
   client then fetches its keymap once more than it needed to.
 - A file whose path has a `;` or a `?` in it isn't covered: `package.path` can't name it. That
@@ -3392,8 +3415,8 @@ For the file:
   digest and the decoder.
 - A coroutine started by an action can look just like one started by the config.
   Rex's searcher can read and compile a checked file again after config load, when the
-  hash is already settled. Calling `setup()` in an action coroutine can still write a
-  record. Neither case relaxes the per-file checks.
+  hash is already settled. No record is written then, also when that coroutine calls
+  `setup()`. The per-file checks stay as they are.
 - A config load now writes a small file, `rex config check` included, when it did something
   for plugins that no file in the directory stands for. When it can't be written, the load
   warns and the hash covers the files only, as in the first version.
@@ -3443,8 +3466,9 @@ to run a downloaded PowerShell script. Decision 3's custom listener limitation a
 If the server is still starting or PowerShell is restricted, users can reload or install
 manually. A missing explicit development checkout is an error.
 
-A detached launcher can die while its child keeps working. The worker asks a Windows
-PowerShell child for its parent PID through CIM, including for a run started by hand.
+A detached launcher can die while its child keeps working. The worker records its own PID.
+A background run asks its Rex server for it (2026-12-22, below). Without an answer, and for a
+run started by hand, the worker asks a Windows PowerShell child for its parent PID through CIM.
 It waits up to 30 seconds for that answer. It asks once per run and nothing limits a run,
 and a run without a recorded PID can never be found dead. A liveness check keeps its
 five-second limit because a viewer waits for it. On 2026-12-18 the worker's lookup once
@@ -3465,8 +3489,42 @@ PID lookup. A stale record can therefore still appear active in the menu or API.
 Windows pruning runs in the worker outside the config and action time limits, with the
 same one-day age threshold and protection for the latest run as on Unix.
 
-**Revisit if:** Rex supplies process identity and liveness to Lua, or provides a first-run
-installation mechanism.
+**The server says which process the worker is** (2026-12-22). `server.whoami` describes the
+connection that asks. On a named pipe its `principal.pid` is the PID of the process that opened
+the pipe, which is the worker itself. The API reference has the field "usually", and says to use
+it only for debugging because PIDs are reused. A reused PID already keeps a run here.
+
+What we measured on Windows 11 ARM64 in a virtual machine, with stable 1.0.1 and snapshot 3718:
+
+- The PID was the `rex do` process's on both, also for a script that the config load started.
+- `server.whoami` took 0.1 to 0.3 ms (100 calls in a row). The PowerShell lookup took 500 to
+  710 ms, the medians of two rounds of 15 on each build. Starting PowerShell alone was 230 to
+  280 ms of that. `NtQueryInformationProcess` in place of CIM was no faster (660 to 760 ms).
+- A repeat Sync of one plugin without a helper, in ms after the run was reserved. Medians of 10,
+  two rounds of each, taken in turns:
+
+| | PID recorded | First progress line |
+| --- | --- | --- |
+| 1.0.1, PowerShell | 738, 729 | 1243, 1193 |
+| 1.0.1, server | 195, 221 | 736, 790 |
+| 3718, PowerShell | 982, 986 | 1883, 1940 |
+| 3718, server | 275, 198 | 1549, 1119 |
+
+The PID is only right when the server is on this machine. A script can also reach a server over
+`ssh`, where the other end may see a process of its own (not tried), and a script can't see which
+address its CLI was given. So `Job.start` decides. It passes `local_server=true` when the address
+is a named pipe, or when there is none and the CLI takes this machine's default server (decision
+3). Both builds refuse a pipe address with any host but `.`. A run started by hand isn't told, so
+it still starts PowerShell. An answer without a PID, for another kind of client, or over another
+transport is no answer, and the worker goes on to PowerShell. The native helper still comes first
+when there is one.
+
+*Considered:* A program that Windows ships and that prints its parent's PID. That is another
+process to start, and this starts none. Having the launcher hand the PID over: `cmd` doesn't know
+its child's.
+
+**Revisit if:** Rex supplies process identity and liveness to Lua, `server.whoami` stops giving the
+PID, a script can tell where its server is, or Rex provides a first-run installation mechanism.
 
 ## 34. PowerShell hooks run from encoding-checked snapshots
 
@@ -3488,8 +3546,26 @@ requires copying the line again.
 
 The generated `init.ps1` dot-sources `hooks/<sha256>.ps1` relative to `$PSScriptRoot`
 so functions stay in the profile's scope. It checks the literal snapshot path with
-`Test-Path`. The profile line for an encoded path still needs `[Uri]::UnescapeDataString`,
-which a restricted host may disallow. The loader respects the host's script policy.
+`Test-Path`. The loader respects the host's script policy.
+
+**Constrained Language Mode allows the line.** The line for an encoded path calls
+`[Uri]::UnescapeDataString`. This mode blocks .NET calls except on a fixed list of types,
+and `[uri]` is on Microsoft's list for both 5.1 and 7. On the Windows ARM64 VM (build 26300),
+PowerShell 7.6.11 and Windows PowerShell 5.1.26100.10248 loaded the approved snapshot into the
+caller's scope from roots with ASCII, accented, apostrophe, curly quote, and percent escape
+names. We turned the mode on in two ways: by setting `LanguageMode` in the session, and by
+starting a runspace in it. A call to `[Math]` failed each time, so the mode was on. That VM
+had no AppLocker rules, App Control was off for user-mode code, and the execution policy was
+the user's `RemoteSigned`. So this says what the mode allows, not what a policy that enforces
+it does. Microsoft says a policy also refuses to dot-source between scripts with different
+trust levels, which we haven't tried.
+
+Building the path from `[char]` casts works in the mode too. We kept the decoder because it
+isn't blocked, and because lines already copied into profiles stay the same as the ones
+Clutch shows. `tests/powershell_spec.lua` loads each kind of name in both modes and fails if the
+line or the loader starts to use a type outside the list. The Windows bootstrap does use such
+types (`[IO.Directory]`, `[IO.Path]`), and stops there in this mode. The manual install in
+the Windows guide doesn't need it.
 
 **Encoding is part of approval.** Review Hooks reads UTF-8. On the Windows ARM64 VM,
 Windows PowerShell 5.1 used the system code page for an unmarked script. In Windows-1252
@@ -3505,8 +3581,9 @@ approved bytes. Review Hooks notes one leading BOM and CRLF line endings after h
 the original bytes. An embedded BOM or a lone carriage return stays visible and counts
 toward the warning, since a lone carriage return can end a PowerShell line.
 
-**Revisit if** PowerShell changes how profiles or dot-sourced files are decoded, or users
-need a portable profile line across machines with different plugin roots.
+**Revisit if** PowerShell changes how profiles or dot-sourced files are decoded, a policy
+that enforces Constrained Language Mode blocks the line or the loader, or users need a
+portable profile line across machines with different plugin roots.
 
 ## 35. Each plugin gets its own egg
 
@@ -3810,7 +3887,7 @@ abstraction would remove the process per check altogether, which this does not
 `mkdir` outside `/bin` and `/usr/bin`.
 
 **Revisited 2026-12-21.** Rex 1.1.0-preview.2 has one, and
-[decision 50](#50-ask-rexfs-what-is-there-and-nothing-else) uses it before `test`
+[decision 50](#50-ask-rexfs-what-is-there-and-create-one-directory-with-it) uses it before `test`
 for what is at a path. `Process.which` still asks `test -x`, and Rex 1.0.1 needs
 `test` for everything, so this stays.
 
@@ -3824,9 +3901,14 @@ Lua ([requested](https://discord.com/channels/1546797889009881158/15822829904346
 
 **Revisited 2026-12-21.** Rex 1.1.0-preview.2 has one, `rex.fs`. On macOS and Linux it now answers
 what is at a path and what is in a directory before the helper does, and the scan of the plugin
-root starts no process ([decision 50](#50-ask-rexfs-what-is-there-and-nothing-else)). It can't take
-the helper's place: it has no exclusive `mkdir`, move, hard link, removal, hash or lock between
+root starts no process
+([decision 50](#50-ask-rexfs-what-is-there-and-create-one-directory-with-it)). It can't take the
+helper's place: it has no exclusive `mkdir`, move, hard link, removal, hash or lock between
 processes. Rex 1.0.1 has none of it, and on Windows clutch.rex doesn't use it.
+
+**Revisited 2026-12-22.** Rex 1.1.0-preview.3 has an exclusive `mkdir`, and clutch.rex asks for that
+before the helper too. The move, the hard link, the removal of a tree, the hash and the lock still
+need one.
 
 **What we measured** (Rex 1.0.2-snapshot.3313 on an M-series Mac):
 
@@ -3941,7 +4023,17 @@ way follows every use.
   children running after a timeout, after `kill()` and after the script ends, and a 1 second
   timeout returned after 2.0. On macOS 1.0.1 does the same. During a config load a timeout and
   `kill()` do end them. So a background run gains nothing from the fix, and what a timed-out `git`
-  started can keep running after it.
+  started can keep running after it. (2026-12-22: 1.1.0-preview.3 has the fix
+  in scripts too, see the next item.)
+- **Rex 1.1.0-preview.3 ends them in `rex do` scripts too** (2026-12-22). On macOS a script on
+  that build leaves no child running after a timeout, after `kill()`, or after the script ends.
+  With `timeout = 1` the call returned at 1.0 seconds while a child held the command's output.
+  A detached command and its child still outlive the script. `tests/exec_children_spec.lua` now
+  runs the same four cases in a script as in an action, and skips the script ones before
+  preview.3. Run there anyway with `CLUTCH_TEST_EXEC_CHILDREN=1`, the three that end a command
+  fail on 1.1.0-preview.2 and on 1.0.1. So on macOS a background run on preview.3 no longer leaves
+  running what a timed-out command started. Stable 1.0.1 still does. This changes nothing about
+  the prefix, which clutch.rex adds only in a server.
 
 **What it saves** (milliseconds each through the library, without and with the
 Go helper; macOS and Windows 11 on the same Mac, Windows and Ubuntu 26.04 in
@@ -4073,6 +4165,26 @@ verify the server instance and the original app's ownership of the
 focused pane. Recheck the installation in the worker. Closing the pane
 never cancels a job. Skip consumes a pending token and retains grants.
 
+When the spec has a `block` (decision 46), name its program in the review and
+on the confirmation screen, since Rex runs it once the revision is active. Say
+whether the revision adds, changes, or removes it, or leaves it as it was, from
+two lookups of that one path. The change list can't be used for that. It is
+cut at 64 KiB and 64 paths, and it never says that a file stayed as it was.
+Say so when the commit has no file there, since a build then makes the program
+and the review can't show it. A symbolic link is compared as a link, by its own
+text, and the review says that it wasn't followed. The lookups ignore case.
+When a commit has the path in another letter case, say that Clutch can't tell
+which file runs. macOS usually opens that file and Linux doesn't, so calling
+the program new, removed, or absent could be wrong. A path that isn't ASCII
+and isn't in the commit counts as unknown for a similar reason: macOS takes
+two spellings of an accented letter for one name. Show the program's text with the
+build files, within the same limits. A check that finds the checkout already
+approved and up to date names the program too, since the spec can have changed
+since the approval. Never show its arguments, environment, or settings. When
+the field isn't valid, name only the part that is wrong, since the full reason
+quotes the spec and a review is saved. The grant stays as it was. It covers the
+commit that holds the program and the build steps, and not the `block` field.
+
 After approval, read the selected server's status following reload even
 if focus moved. Keep the completed job's result if status is unavailable
 and withhold follow-up actions until the user checks again. Offer
@@ -4111,8 +4223,9 @@ approved one.
 **Trade-offs.** Enabling the policy on an existing installation can hold
 every managed plugin at once. Checking the working tree at startup costs
 local Git calls. Review and approval can each need a temporary clone.
-The policy assumes that the user's config, state, local tools and machine
-are trusted. Approved code retains its usual privileges. A reload cannot
+A `block` added or changed after an approval starts a program from the approved
+commit that no review named. The policy assumes that the user's config, state,
+local tools and machine are trusted. Approved code retains its usual privileges. A reload cannot
 recall code already running. See [the migration steps](operations.md#approving-plugin-revisions).
 
 **Revisit if** Rex provides a way to run approved plugins with fewer
@@ -4290,6 +4403,50 @@ would not.
 - An exit counts as a crash, even with status 0. Rex starts a crashed block again after 2, 2, 4,
   8 and 16 seconds. A reload that sets the same entry again starts that over.
 
+What `server.status` says about blocks (Rex 1.1.0-preview.3 on macOS, 2026-12-22. The test
+in `tests/block_server_spec.lua` also passed on Ubuntu with snapshot 3718):
+
+- `plugins` lists each block with its `name`. A running one has a `pid`, its `version`, and no
+  `availability`. Any other has an `availability` with a `reason`.
+- A program that hasn't answered yet is `plugin_starting`. One that Rex stopped to start again is
+  `plugin_restarting`.
+- A program that exits, isn't executable, or has a `#!` line that names nothing is
+  `plugin_crashed`, with the time of the next try and a `last_error`. It stays `plugin_crashed`
+  while Rex tries, also when the entry has a `pid`. After six crashes it is `plugin_failed`. A
+  reload, or a change to the program's file, starts it again.
+- A program that ran for four seconds and died was listed as running in between, with its
+  `last_error` and a count of `restarts`. Rex keeps both after the program runs well again, and
+  the count includes restarts that nothing went wrong for.
+- An entry with `enabled = false` is `plugin_disabled`.
+- An entry Rex refused isn't in the list. Neither is one whose data socket gets a path longer than
+  103 bytes, which happens on macOS with a long home directory. `rex config check` shows the
+  first, and only the server's log shows the second.
+- With no block in the list Rex leaves `plugins` out. Rex 1.0.1 has no such member either.
+
+What a block does on Windows (Rex 1.1.0-snapshot.3718 on Windows 11 ARM64, 2026-12-22. A small
+Go program that answers the server was started from `rex.plugin` entries on a scratch server,
+with Git 2.55 and without clutch.rex):
+
+- Rex starts an `.exe`, with forward slashes or backslashes in its path. The path needs the
+  extension: without it Rex says the program is missing. A program file whose own name has no
+  extension runs.
+- A `.cmd` file runs too, and a program it starts can answer in its place. A `.ps1`, a `.py`, and a
+  file with a `#!` line don't start. `server.status` says only that the program could not be
+  started, and the server's log has Windows' reason.
+- `server.status` has the same members and reasons as on macOS. For a `.cmd` file the `pid` is that
+  of `cmd.exe`.
+- While an `.exe` runs, Windows refuses to overwrite it, delete it, or rename another file over it.
+  Renaming the file itself, its directory, or the whole checkout works, and so does putting a new
+  file at the old path. Rex started the new one within 52 seconds.
+- `git checkout` of a commit with another version of a running `.exe` prints
+  `unable to unlink old 'p.exe'` and still exits with 0. `HEAD` and the other files move, and the
+  old program stays as a local change. `git reset --hard` fails with 128 there. Once the program had
+  ended, `git reset --hard` replaced it.
+- `go build -o` replaces a running `.exe`. It leaves the old one next to it as `p.exe~`, which Git
+  then lists as untracked.
+- A reload without the entry ended the program and a child it had started within about a second.
+  The file could be replaced and deleted after that.
+
 **Options considered:**
 
 - Plugin metadata declares the program, on by default. Rejected: the user doesn't agree to it,
@@ -4336,9 +4493,29 @@ would not.
   record from before builds were counted has no count, and its stamp stays `<commit>.<time>`. A
   run that changes the stamp ends in a reload, which restarts the block. Nothing calls
   `rex.plugin.restart`.
-- No block on Windows yet. There, and on a Rex without `rex.plugin`, the log notes it once per
-  config load, also across a second `setup()`.
+- No block on Windows yet. Rex runs one there, but a run changes the checkout before it reloads,
+  while the program still runs. For a program that is in the repository, Git would then report a
+  checkout that kept the old program as done, and clutch.rex goes by Git's exit status. There, and
+  on a Rex without `rex.plugin`, the log notes it once per config load, also across a second
+  `setup()`.
 - Rex support is found by looking for `rex.plugin`, never by version (as in decision 41).
+- Health asks `server.status` for the blocks that the config load declared, once per check. Only
+  the action can ask, since the server that runs it is the one that declared them. When its
+  session is on another server (`ctx.server` is set), the answer would be about that machine, so
+  Health doesn't ask. A `rex do` run loads the config on its own, and the server it reaches may
+  have another one. So it doesn't ask either, and it names the action that can.
+- What Rex says can change a second later, so each line speaks of the moment Rex was asked. Only a
+  block with a process, no `availability`, and no earlier problem is `ok`. One that runs again
+  after a problem is `info`, with the time of that problem, because a program that keeps dying is
+  up in between. A crash, a block Rex gave up on, a disabled one, and one that isn't in the list
+  are warnings. When the call fails, or there is no list, Health warns that it can't tell. It
+  never reads silence as a block that runs. A block that is down doesn't fail the whole check, as
+  one that couldn't be declared doesn't.
+- Health shows the words Rex gives for a reason it doesn't know, since Rex says it may add some.
+  It does so for a block that Rex calls starting, too.
+- A session host already asks `server.status` to check the connection. Health uses that answer
+  there and doesn't ask again.
+- A revision review names the program and says whether the revision changes it (decision 43).
 - The config-load record gets a line for each declared block, after `rex.plugin` returned. The
   line holds the plugin, the block's name and the program, not the arguments. Sixty-four
   arguments of 4 KiB each would make the record too large to hash within the load's five seconds.
@@ -4352,11 +4529,11 @@ would not.
   or the size of the settings and the environment. Reading the mode needs a process at every
   config load. Predicting the rest means copying Rex's JSON encoder and the system's rules for
   starting a program, and a trial of such checks (2026-12-18) still let through programs that
-  macOS wouldn't start. Status says declared, and `rex server status` says the program could not
-  be started.
+  macOS wouldn't start. Status says declared, and Health says that the program could not be
+  started.
 - An entry the config itself makes under a block's name before `setup()` wins. Rex ignores
-  clutch.rex's entry and runs the config's command, and Status says declared. Nothing in Rex's Lua
-  lists the entries.
+  clutch.rex's entry and runs the config's command, and Status says declared. `server.status`
+  doesn't say which command runs, so Health describes that entry too.
 - A reload that declares a block's entry again starts Rex's backoff over. So a block that keeps
   crashing gets a fresh burst of starts after every reload, and a run that changed something
   ends in one unless it has `reload=false`. Rex decides that.
@@ -4379,16 +4556,18 @@ would not.
 - A plugin with `build` in a reftable checkout is judged by its record alone. Without
   `strict_lockfile` or revision approval the load has no commit to compare the record with, as
   in the hold-back check at startup (decision 11).
-- Status says what the config load declared, not whether Rex runs the block. Live state comes
-  later.
+- Status says what the config load declared, not whether Rex runs the block. Health says that, for
+  the moment it asked. A block it calls running can be one that crashes a second later.
+- `rex do bin/clutch.lua cmd=health` never says whether a block runs.
 
 **Revisit if:**
 
 - Rex documents or changes `rex.plugin`.
-- `rex.plugin` says whether Rex took an entry, or Rex's Lua can list the entries.
+- `rex.plugin` says whether Rex took an entry, or `server.status` says which command a block runs.
 - `auto_update = false` starts to matter.
 - Rex offers a way to pin a program by its hash.
-- Block plugins are tried on Windows.
+- clutch.rex gets a way to stop a block, or to move its program aside, before a run changes the
+  checkout. Windows needs that first.
 - Authors ask to declare programs in metadata.
 - The config-load record retires.
 
@@ -4540,9 +4719,9 @@ on changes between a check and a read still apply.
 **Revisit if** Rex can open a file relative to a verified directory and report
 the path it actually opened.
 
-## 50. Ask `rex.fs` what is there, and nothing else
+## 50. Ask `rex.fs` what is there, and create one directory with it
 
-**Status:** Active (2026-12-21)
+**Status:** Revisited (2026-12-22)
 
 **Goal:** Stop starting a process to find out whether a directory exists, on a Rex that can say
 so itself, without any answer changing.
@@ -4568,6 +4747,17 @@ so itself, without any answer changing.
   Everything else goes on to the next way: no permission, a loop, an error Rex raises, a kind of
   file we don't know, a listing with a gap or with a name twice. So "couldn't tell" ends up as
   whatever it was before.
+- **`exists` is asked before `stat` and `list`** (added 2026-12-22). While the config loads, Rex adds
+  a warning to it for each call of `rex.fs` that fails, also when the caller handles the failure.
+  `rex config check`, `rex config reload` and our own report after an update show them. At first we
+  asked `stat` about everything, and two warnings came with every plugin that has no `plugin` and no
+  `rex/lua` directory. With ten such plugins that was 20, and now it's none.
+  - `exists` never adds one, on 1.1.0-preview.2, 1.1.0-snapshot.3642, 1.1.0-preview.3 and
+    1.1.0-snapshot.3718. It says false for a dead link and for a path under a file, as `test -e`
+    does, and gives a reason for a loop or no permission. That reason counts as no answer.
+  - It takes 0.002 ms more for each path that is there.
+  - A directory that can be searched but not read still gives one, since only listing it shows that.
+  - A server doesn't log these warnings when it starts. Actions, `rex.after` and `rex do` get none.
 - **The answers are the ones `test` and `find` give.** Where Rex says more or something else, it
   isn't used:
   - A link given as the directory. `find` lists nothing in it, so a caller that deletes what it
@@ -4583,13 +4773,14 @@ so itself, without any answer changing.
   - A glob with `?` or `[a-z]`. `find` matches those by locale. We only use `*`.
   - A path of more than 1000 bytes. macOS takes 1023 and Linux 4095, and close to that a directory
     can be listed while what is in it has a path too long for `test`.
-- **`is_symlink` looks for the name in the listing of the directory above.** When the name isn't
-  there it asks the next way, because a filesystem that ignores letter case may still have it.
+- **`is_symlink` looks for the name in the listing of the directory above**, on a Rex whose `stat`
+  always follows links. When the name isn't there but something may be, it asks the next way, because
+  a filesystem that ignores letter case may still have it.
 
 **Why not more:**
 
-- **Not `mkdir`.** `Fs.mkdir` promises that one caller made the directory (decision 29), and
-  `rex.fs.mkdir` tells every caller so.
+- **Not `mkdir`** before 1.1.0-preview.3 (below). `Fs.mkdir` promises that one caller made the
+  directory (decision 29), and until then `rex.fs.mkdir` tells every caller so.
 - **No writes and no `mkdir_p`.** In a directory that is there, `Fs.write_file` writes and renames
   without a process, with the operation lock's guard before each further try at the rename. What
   takes a process is `mkdir_p`, which it calls first unless it is told not to. That could use
@@ -4622,7 +4813,146 @@ for `git` in three places.
   Ubuntu) have it, and those report a failure without failing the run.
 - "Not found" is recognized by its text. A Rex that words it otherwise costs the processes it saved,
   and the same spec fails, because it also checks that everyday paths start none.
-- `is_symlink` reads a whole directory for one name.
+- `is_symlink` reads a whole directory for one name where nothing is there, and for every name on a
+  Rex whose `stat` always follows links.
 
-**Revisit if** `rex.fs` behaves otherwise in a later Rex (the spec fails), if it gets an exclusive
-`mkdir`, a `stat` that doesn't follow links, or error codes, or if somebody measures it on Windows.
+**Revisited 2026-12-22: an exclusive `mkdir`, and a look at a link itself.** Rex 1.1.0-preview.3 has
+`exclusive` for `rex.fs.mkdir` and `follow` for `rex.fs.stat`. On macOS and Linux `Fs.mkdir` and
+`Fs.is_symlink` now use them.
+
+What we measured, on 1.1.0-preview.3 on macOS and 1.1.0-snapshot.3718 on Ubuntu 26.10 (both ARM64):
+
+- Exclusive `mkdir` returns true for a directory it made. When a directory, a file, a link or a dead
+  link has the name, it returns nil and `PATH: already exists`.
+- Four scripts that waited for each other before each of 1000 directories: one winner for each. In
+  the same race a `mkdir` that looks first and creates afterwards had 1965 winners on macOS and 1412
+  on Ubuntu.
+- The permissions are the ones the system's `mkdir` gives, for a umask of 000, 002, 022 and 077 and
+  in a directory with the setgid bit.
+- It creates missing parents, exclusive or not.
+- `already exists` adds no warning to a config load. Any other failure of `mkdir` does.
+- `stat` with `follow = false` says `link` for a link, a dead one, and one that leads to itself. It
+  still follows a path that ends in a slash, as `test -L` does.
+- 1.1.0-snapshot.3642 on macOS has both functions and ignores both options without a word, like
+  1.1.0-preview.2. We haven't tried the builds between 3642 and 3718.
+
+What we decided:
+
+- **What a function does decides**, never its version and never that it is there. Each one is tried
+  where the answer is known, for its own option only, so a build that has one of them is right too.
+  - `mkdir` is told to create `/`. That is always there, so no build creates anything.
+    `/: already exists` means that it can be trusted, and true that it can't. We don't ask about the
+    directory above the new one: another process may remove it at that moment, and then an older Rex
+    would create it.
+  - `stat` is told not to follow `/dev/stdin`, which is a link on macOS and on Linux. Only `link`
+    counts. A Rex that follows links never says that.
+  - Both answers are kept, since a Lua state never gets another Rex. Any other answer says nothing.
+    Then the function isn't used, and the next call tries again.
+- **The order stays Rex, helper, system**, because only Rex needs no process at all. Starting the
+  helper takes one for each config load, action or run.
+- **True is a yes, and `already exists` is a no that ends it.** After any other `PATH: reason` the
+  next way tries, and gives its own reason. An answer that is none of these may mean that the
+  directory was made. Then `Fs.mkdir` fails, no other way tries, since that would only find the
+  name taken, and this Lua state doesn't use Rex's `mkdir` again. A helper that stopped before it
+  answered is treated the same (decision 41).
+- **A missing parent still fails.** Rex is asked only right after it said that the parent is a
+  directory. A parent that is removed after that look comes back, with only the new directory in
+  it. We called `Fs.mkdir` in a loop while another process took the parent away 3000 times. It came
+  back 173 times on macOS and 277 times on Ubuntu, and never in 1000 times with the system's
+  `mkdir`.
+  - Under a checkout's `.git` that would bring back a checkout that somebody removed. So those three
+    callers pass `{ parents = false }`, and then Rex isn't asked.
+  - The others create the parent just before, or work in the plugin root, which every operation
+    creates when it's missing.
+- **`is_symlink` asks about the path alone where something is there.** Where nothing is, `stat`
+  would add a warning, and `exists` also says false for a dead link. So the listing of the directory
+  above tells the two apart. Only when a dead link of another name is in it do we still ask `test`,
+  because the filesystem may take the two names for one.
+
+What it saves, without a helper (1.1.0-preview.3 on an M-series Mac, snapshot 3718 on Ubuntu 26.10
+in a VM, median of 5 rounds of 50 or 200 calls):
+
+| One call | macOS before | after | Ubuntu before | after |
+| --- | --- | --- | --- | --- |
+| `Fs.mkdir` | 1.18 ms | 0.06 ms | 0.80 ms | 0.02 ms |
+| `Fs.mkdir`, name taken | 1.13 ms | 0.02 ms | 0.82 ms | 0.007 ms |
+| `Fs.is_symlink`, 10 names in the directory | 0.04 ms | 0.01 ms | 0.03 ms | 0.01 ms |
+| the same, nothing there | 1.33 ms | 0.05 ms | 2.34 ms | 0.03 ms |
+| `Fs.is_symlink`, 1000 names | 0.71 ms | 0.01 ms | 0.58 ms | 0.008 ms |
+| the same, nothing there | 2.04 ms | 0.71 ms | 2.58 ms | 0.60 ms |
+
+With ten small plugins, the counts of processes are the same on both systems:
+
+| | Before | After |
+| --- | --- | --- |
+| Config load | 0 | 0 |
+| `cmd=status` | 24 | 24 |
+| `cmd=sync`, nothing to update | 222 | 220 |
+| `cmd=install`, all ten missing | 105 | 92 |
+
+The sync saves the `mkdir` for the run and one `mkdir --version`. The install also saves one `mkdir`
+for each plugin and one `test`. Every `mkdir` that is left is a `mkdir -p`. The time of a whole
+command didn't change by more than it varies from run to run, since most of what it starts is `git`.
+The Mac was busy with other work (a load of 17 to 25), so its times are high.
+
+More trade-offs:
+
+- The check says that Rex knows the option, not that nothing can come in between. Only the race in
+  `tests/fs_mkdir_spec.lua` shows that, and until 1.1 is stable only CI's preview jobs run it with
+  Rex's `mkdir`.
+- `already exists` is recognized by its text, like "not found". A Rex that words it otherwise isn't
+  trusted, and costs the processes again.
+
+**Revisit if** `rex.fs` behaves otherwise in a later Rex (the specs fail), if its `mkdir` can be
+told not to create parents, if it gets error codes, or if somebody measures it on Windows.
+
+## 51. Plugins stay trusted until Rex can limit one
+
+**Status:** Active (2026-12-22). Issue #50, part of #45.
+
+**Goal:** Say what a user can rely on when a plugin is buggy or hostile, before anyone offers a
+sandbox setting. The example is a session picker that can list sessions and do nothing else.
+
+**What we measured** (macOS, scratch configs and a scratch server):
+
+- Plugins that Clutch loads share one Lua state. One replaced `rex.json.encode`, and the plugin
+  loaded after it got the replacement. Rex 1.0.1 and 1.1.0-preview.3 do the same.
+- Rex 1.1.0-preview.3 runs each Lua block plugin (`rex.plugin` with `module`) in a process of its
+  own, with its own globals and modules. It stopped a timer that never returned after 1 second.
+- That process still runs as the user. It read and wrote files outside the plugin, ran programs,
+  listed every session, typed into a terminal it didn't open, and reloaded the config.
+
+[The design note](plugin-permissions.md) has the details and the smallest set of permissions for
+the picker and for the Scratchpad example.
+
+**Options considered:**
+
+- A list of permissions in the manifest or the spec. Rejected: Clutch can't enforce it, and people
+  would rely on it.
+- Load plugins in an empty environment, as `clutch.lua` metadata is, and hand them a checked copy of
+  `rex`. Rejected: plugins need `require` and most of `rex`, and Clutch would have to get every
+  function it hands over right. It has no limit on memory, and none of its own on time. Builds,
+  shell hooks, and block programs run outside it anyway.
+- Run a plugin as a Lua block to contain it. Rejected for now: that separates its state and nothing
+  else, and a Lua block has no palette action, key, or picker. Rex hasn't documented it either.
+- Ask Rex for a picker that takes plain data and runs no plugin code. Not chosen as the answer: it
+  helps one kind of plugin. It's in the note as the smaller way.
+- **Keep the trusted model, and write down what a real limit needs from Rex.** Chosen.
+
+**Decision:** A plugin that Clutch loads has all of the user's rights. Clutch has no sandbox or
+permission setting, and the docs say so where they say to install only plugins you trust. What
+Clutch does control stays as it is: which revision runs (decisions 24 and 43), which helpers are
+installed, and separate consent for builds, shell hooks, and block programs (decision 46).
+
+**Trade-offs:**
+
+- Someone who wants only the picker has to trust its author with everything, or read the code.
+- Revision approval says that somebody accepted a revision. It says nothing about what the code
+  does, and revoking it undoes nothing.
+
+**Revisit if:**
+
+- Rex can start a plugin's Lua without file, process, and general API access, and checks its calls
+  in the server.
+- Rex documents Lua block plugins, or gives them permissions of their own.
+- Rex gets a picker that takes only data.

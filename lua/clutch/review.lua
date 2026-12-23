@@ -174,18 +174,22 @@ local function decide(view, data, keys, manual_job)
     if action ~= "approve" then
       return action
     end
+    local confirm = {
+      { text = p.name .. " on " .. p.host .. " · " .. targets[data.target], style = "bold" },
+      { text = p.source, literal = true },
+      p.target,
+      "Build type: " .. Script.build_label(p.build),
+      "Build hash: " .. p.build_id,
+      "Submodules: " .. (p.submodules and "enabled" or "disabled"),
+    }
+    if p.block and p.block.program then
+      confirm[#confirm + 1] = { text = "Block program: " .. p.block.program, literal = true }
+    end
+    confirm[#confirm + 1] = ""
+    confirm[#confirm + 1] = "Reload can activate installed code. Builds and checkout changes require another action."
     local answer = view({
       title = "Approve this revision?",
-      items = {
-        { text = p.name .. " on " .. p.host .. " · " .. targets[data.target], style = "bold" },
-        { text = p.source, literal = true },
-        p.target,
-        "Build type: " .. Script.build_label(p.build),
-        "Build hash: " .. p.build_id,
-        "Submodules: " .. (p.submodules and "enabled" or "disabled"),
-        "",
-        "Reload can activate installed code. Builds and checkout changes require another action.",
-      },
+      items = confirm,
       prompt = keys and "[y] Approve   [n] Back   [q] Close" or "Type approve to confirm   [n] Back   [q] Close",
       choices = { [keys and "y" or "approve"] = "approve", n = "back" },
       confirm = true,

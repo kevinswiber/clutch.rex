@@ -322,20 +322,27 @@ successful build with the current build step counts, whatever commit it was
 for. The program of a plugin without `build` restarts only when the program
 file changes.
 
-`rex server status` shows whether the program runs. **Plugins: Status** says
-whether clutch.rex declared it, and why not. **Plugins: Health Check** warns
-about a block it couldn't declare. On Windows and on a Rex without block
-plugins, such as 1.0.1, clutch.rex declares no block, the plugin's Lua loads
-as usual, and Health Check notes it.
+**Plugins: Status** says whether clutch.rex declared the program, and why not.
+**Plugins: Health Check** asks Rex whether it runs, and warns about one that
+crashes, that Rex can't start, that Rex gave up on, or that couldn't be
+declared. Rex starts a crashed program again a few times, with longer and
+longer pauses, so the answer is about that moment. Check again if it says the
+program is starting. In a terminal, use `rex do clutch_health --json` or
+`rex server status`. The script's `cmd=health` can't tell, since it doesn't
+run in the server that loaded your config.
+
+On Windows and on a Rex without block plugins, such as 1.0.1, clutch.rex
+declares no block, the plugin's Lua loads as usual, and Health Check notes it.
 
 Names that start with `clutch.` belong to clutch.rex. Rex keeps the first
 entry with a name. So an entry of your own under such a name wins when your
-config makes it before `setup()`, and Status can't tell. If you declared the
-plugin's program with `rex.plugin` under another name, remove that entry when
-you add `block`, or two copies run. Rex gives each block a state directory
-named after it, so renaming the plugin starts its program with an empty one.
-clutch.rex doesn't check symbolic links in the checkout or whether the program
-is executable. If Rex can't start the program, `rex server status` says so.
+config makes it before `setup()`, and Status and Health Check can't tell. If
+you declared the plugin's program with `rex.plugin` under another name, remove
+that entry when you add `block`, or two copies run. Rex gives each block a
+state directory named after it, so renaming the plugin starts its program with
+an empty one. clutch.rex doesn't check symbolic links in the checkout or
+whether the program is executable. If Rex can't start the program, Health
+Check says so.
 
 ### Letter case in names
 
@@ -452,8 +459,9 @@ went to verifying your plugins, open **Plugins: Startup Profile** or
 **Plugins: Health Check**. If a reload times out, both reports still
 describe the last successful load.
 
-Only install plugins you trust. Their Lua runs in Rex. Shell integration is
-separate and requires approval by default.
+Only install plugins you trust. Their Lua runs in Rex, and
+[Clutch can't limit what it does](docs/plugin-permissions.md). Shell integration
+is separate and requires approval by default.
 
 ## Writing a plugin
 

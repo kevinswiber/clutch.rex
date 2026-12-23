@@ -99,6 +99,8 @@ If setup stalls, check `%LOCALAPPDATA%\rex\state\clutch\bootstrap.log` (or
 `%XDG_STATE_HOME%\rex\clutch\bootstrap.log`). The detached script logs the time and
 which step failed. `another install won` means a concurrent install put the checkout
 in place first. If the clone failed, try the manual clone below to see Git's error.
+In Constrained Language Mode the script stops before it can write the log. Use the manual
+install there.
 An interrupted clone can leave a `.bootstrap-*` directory beside the checkout.
 The bootstrap leaves any existing destination alone.
 
@@ -269,9 +271,12 @@ the pane preserves the operation result and reports that the reload outcome is u
 The menu and `clutch_job` return the saved status without starting PowerShell. They can
 still show a run as active after a crash that left no exit record.
 
-Windows PowerShell and CIM identify the worker. If the process died before recording
-its ID, Windows reused the ID, or a policy blocks the check, the viewer may be unable
-to confirm that it exited. Check the run's `output.log` under
+A background run learns its process ID from the Rex server. If the server doesn't say, or
+you started the run by hand, it asks Windows PowerShell and CIM, which can take a second or
+more. The pane's checks use Windows PowerShell too. A [native helper](native-helper.md)
+replaces both. If the process died before recording its ID, Windows reused the ID, or a
+policy blocks the check, the viewer may be unable to confirm that it exited.
+Check the run's `output.log` under
 `%LOCALAPPDATA%\rex\state\clutch\jobs\runs\` for details.
 
 ## Long paths and network shares
@@ -358,5 +363,22 @@ after an update. Revoking approval stops future loads. If you trust future chang
 PowerShell. These settings override revocation and refresh the PowerShell copy
 whenever loaders sync. Use `false` to disable hooks. Open a fresh session to drop
 functions already defined in the current one.
+
+### Constrained Language Mode
+
+The setup line, the guarded loader above, and the files that Clutch generates work in
+Constrained Language Mode. We checked PowerShell 7.6.11 and Windows PowerShell 5.1.26100
+on Windows 11 ARM64, with roots that have accents, apostrophes, curly quotes, and percent
+escapes in their names. If the root's name isn't ASCII, the line calls
+`[Uri]::UnescapeDataString`, and `uri` is one of the
+[types this mode allows](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_language_modes).
+A hook that uses a type outside that list still fails there.
+
+We turned the mode on inside the session. We haven't tested a policy that enforces it, such
+as App Control for Business or AppLocker. A policy also decides which scripts it trusts, and
+Microsoft says that a script
+[can't dot-source one with a different trust level](https://learn.microsoft.com/powershell/scripting/security/app-control/how-app-control-works).
+So if your policy trusts your profile, we expect it has to trust `init.ps1` and the
+`hooks\*.ps1` files in Clutch's `shell` directory too. Clutch doesn't sign them.
 
 [Example plugins](../README.md#example-plugins) · [Commands and troubleshooting](operations.md) · [Back to the README](../README.md)
