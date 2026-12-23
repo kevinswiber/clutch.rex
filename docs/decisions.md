@@ -3430,8 +3430,26 @@ requires copying the line again.
 
 The generated `init.ps1` dot-sources `hooks/<sha256>.ps1` relative to `$PSScriptRoot`
 so functions stay in the profile's scope. It checks the literal snapshot path with
-`Test-Path`. The profile line for an encoded path still needs `[Uri]::UnescapeDataString`,
-which a restricted host may disallow. The loader respects the host's script policy.
+`Test-Path`. The loader respects the host's script policy.
+
+**Constrained Language Mode allows the line.** The line for an encoded path calls
+`[Uri]::UnescapeDataString`. This mode blocks .NET calls except on a fixed list of types,
+and `[uri]` is on Microsoft's list for both 5.1 and 7. On the Windows ARM64 VM (build 26300),
+PowerShell 7.6.11 and Windows PowerShell 5.1.26100.10248 loaded the approved snapshot into the
+caller's scope from roots with ASCII, accented, apostrophe, curly quote, and percent escape
+names. We turned the mode on in two ways: by setting `LanguageMode` in the session, and by
+starting a runspace in it. A call to `[Math]` failed each time, so the mode was on. That VM
+had no AppLocker rules, App Control was off for user-mode code, and the execution policy was
+the user's `RemoteSigned`. So this says what the mode allows, not what a policy that enforces
+it does. Microsoft says a policy also refuses to dot-source between scripts with different
+trust levels, which we haven't tried.
+
+Building the path from `[char]` casts works in the mode too. We kept the decoder because it
+isn't blocked, and because lines already copied into profiles stay the same as the ones
+Clutch shows. `tests/powershell_spec.lua` loads each kind of name in both modes and fails if the
+line or the loader starts to use a type outside the list. The Windows bootstrap does use such
+types (`[IO.Directory]`, `[IO.Path]`), and stops there in this mode. The manual install in
+the Windows guide doesn't need it.
 
 **Encoding is part of approval.** Review Hooks reads UTF-8. On the Windows ARM64 VM,
 Windows PowerShell 5.1 used the system code page for an unmarked script. In Windows-1252
@@ -3447,8 +3465,9 @@ approved bytes. Review Hooks notes one leading BOM and CRLF line endings after h
 the original bytes. An embedded BOM or a lone carriage return stays visible and counts
 toward the warning, since a lone carriage return can end a PowerShell line.
 
-**Revisit if** PowerShell changes how profiles or dot-sourced files are decoded, or users
-need a portable profile line across machines with different plugin roots.
+**Revisit if** PowerShell changes how profiles or dot-sourced files are decoded, a policy
+that enforces Constrained Language Mode blocks the line or the loader, or users need a
+portable profile line across machines with different plugin roots.
 
 ## 35. Each plugin gets its own egg
 
