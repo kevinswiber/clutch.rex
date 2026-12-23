@@ -1,5 +1,6 @@
 -- Compare the Git objects Check fetched, before releasing its temporary refs.
 -- Candidate data never goes through the spec reader or the filesystem loader.
+local Block = require("clutch.core.block")
 local Builds = require("clutch.manage.builds")
 local Config = require("clutch.core.config")
 local Git = require("clutch.manage.git")
@@ -151,7 +152,9 @@ end
 
 -- Review metadata before scripts even when many scripts sort before clutch.lua.
 -- A build can call arbitrary programs. Don't try to parse a shell command here.
-local function priority(path)
+-- `program` is the block program the spec names, which Rex runs. Its text matters as much as a
+-- build file's.
+local function priority(path, program)
   -- A case-insensitive checkout can open Clutch.lua as clutch.lua even on
   -- macOS. Include possible aliases on every host, preserving the Git path.
   local folded = path:lower()
@@ -165,7 +168,8 @@ local function priority(path)
   end
   local name = (path:match("^.*/(.*)$") or path):lower()
   if
-    name == "makefile"
+    (program and program:lower() == folded)
+    or name == "makefile"
     or name == "cmakelists.txt"
     or name == "package.json"
     or name == ".gitmodules"
@@ -222,7 +226,53 @@ local EMPTY = {
   [64] = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
 }
 
-local function changes(dir, preview, review)
+--- What `commit` has at `path`: its mode and object ID, false when there is nothing, or nil when
+--- Git didn't say.
+---@return {mode: string, oid: string}|false|nil
+local function tree_entry(dir, commit, path)
+  local res = Git.read_objects(dir, { "ls-tree", "-z", "--full-tree", commit, "--", path }, true, 1024)
+  if not res or not res.ok or res.truncated then
+    return nil
+  end
+  if res.stdout == "" then
+    return false
+  end
+  local mode, oid, name = res.stdout:match("^(%d+) %a+ (%x+)\t(.*)%z$")
+  if name ~= path or not Git.is_full_sha(oid) then
+    return nil
+  end
+  return { mode = mode, oid = oid }
+end
+
+--- How the block program at `path` differs between the compared commits. The change list can be
+--- cut short, and it never says that a file stayed as it was.
+---@return string change
+local function program_change(dir, preview, path)
+  local new = tree_entry(dir, preview.target, path)
+  local old
+  if not preview.from_empty then
+    old = tree_entry(dir, preview.current, path)
+    if old == nil then
+      return "unknown"
+    end
+  end
+  if new == nil then
+    return "unknown"
+  elseif not new then
+    return old and "removed" or "absent"
+  elseif new.mode == "120000" then
+    return "link"
+  elseif not REGULAR[new.mode] then
+    return "absent"
+  elseif preview.from_empty then
+    return "present"
+  elseif not old then
+    return "added"
+  end
+  return old.mode == new.mode and old.oid == new.oid and "unchanged" or "changed"
+end
+
+local function changes(dir, preview, review, program)
   local raw = Git.read_objects(dir, {
     "diff-tree",
     "-r",
@@ -259,7 +309,7 @@ local function changes(dir, preview, review)
     end
     preview.changes[#preview.changes + 1] = {
       path = reveal(path),
-      priority = priority(path),
+      priority = priority(path, program),
       status = status,
       old_mode = old_mode,
       new_mode = new_mode,
@@ -304,7 +354,14 @@ function M.review(plugin, current, target, from_empty)
     preview.up_to_date = true
     return preview
   end
-  return changes(plugin.dir, preview, plugin)
+  local block = Block.named(plugin)
+  local program = block and block.program
+  if block and program then
+    block.change = program_change(plugin.dir, preview, program)
+    block.program = reveal(program)
+  end
+  preview.block = block
+  return changes(plugin.dir, preview, plugin, program)
 end
 
 function M.compare(plugin, ns)

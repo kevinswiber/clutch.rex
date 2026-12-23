@@ -4015,6 +4015,17 @@ verify the server instance and the original app's ownership of the
 focused pane. Recheck the installation in the worker. Closing the pane
 never cancels a job. Skip consumes a pending token and retains grants.
 
+When the spec has a `block` (decision 46), name its program in the review and
+on the confirmation screen, since Rex runs it once the revision is active. Say
+whether the revision adds, changes, or removes it, or leaves it as it was, from
+two lookups of that one path. The change list can't be used for that. It is
+cut at 64 KiB and 64 paths, and it never says that a file stayed as it was.
+Say so when the commit has no file there, since a build then makes the program
+and the review can't show it, and when it is a symbolic link. Show the
+program's text with the build files, within the same limits. Never show its
+arguments, environment, or settings. The grant stays as it was. It covers the
+commit that holds the program and the build steps, and not the `block` field.
+
 After approval, read the selected server's status following reload even
 if focus moved. Keep the completed job's result if status is unavailable
 and withhold follow-up actions until the user checks again. Offer
@@ -4053,8 +4064,9 @@ approved one.
 **Trade-offs.** Enabling the policy on an existing installation can hold
 every managed plugin at once. Checking the working tree at startup costs
 local Git calls. Review and approval can each need a temporary clone.
-The policy assumes that the user's config, state, local tools and machine
-are trusted. Approved code retains its usual privileges. A reload cannot
+A `block` added or changed after an approval starts a program from the approved
+commit that no review named. The policy assumes that the user's config, state,
+local tools and machine are trusted. Approved code retains its usual privileges. A reload cannot
 recall code already running. See [the migration steps](operations.md#approving-plugin-revisions).
 
 **Revisit if** Rex provides a way to run approved plugins with fewer
@@ -4314,6 +4326,7 @@ in `tests/block_server_spec.lua` also passed on Ubuntu with snapshot 3718):
   never reads silence as a block that runs. A block that is down doesn't fail the whole check, as
   one that couldn't be declared doesn't.
 - Health shows the words Rex gives for a reason it doesn't know, since Rex says it may add some.
+- A revision review names the program and says whether the revision changes it (decision 43).
 - The config-load record gets a line for each declared block, after `rex.plugin` returned. The
   line holds the plugin, the block's name and the program, not the arguments. Sixty-four
   arguments of 4 KiB each would make the record too large to hash within the load's five seconds.

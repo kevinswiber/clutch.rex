@@ -258,6 +258,33 @@ local function check(block)
   return { program = program, args = args, env = env, settings = settings }, nil
 end
 
+--- The block a spec asks for, for someone who decides about a revision of its plugin.
+---@class ClutchNamedBlock
+---@field name? string the name Rex would know it by
+---@field program? string its path inside the plugin
+---@field arguments? boolean it gets arguments
+---@field reason? string why it can't be declared as it is written; then the rest is missing
+---@field change? string what the revision does to the program (`Preview.review` adds it)
+
+--- The block that `plugin`'s spec asks for, or nil without one. Reads nothing on disk, and says
+--- nothing about whether the block starts now.
+---@param plugin table
+---@return ClutchNamedBlock?
+function M.named(plugin)
+  if plugin.block == nil or plugin.block == false then
+    return nil
+  end
+  local spec, invalid = check(plugin.block)
+  if not spec then
+    return { reason = invalid }
+  end
+  local name, bad_name = M.name(plugin)
+  if bad_name then
+    return { reason = bad_name }
+  end
+  return { name = name, program = spec.program, arguments = #spec.args > 0 or nil }
+end
+
 --- Judge the records on disk at declaration, shared by the blocks in this pass.
 --- A block requires a build clutch.rex ran itself. Activation also accepts an adopted one.
 ---@param plugin table

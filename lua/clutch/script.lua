@@ -461,6 +461,17 @@ end
 
 local operations = { install = "Install", update = "Update", restore = "Restore" }
 
+-- What a review says about the program that Rex runs from the revision (`Preview.review`).
+local PROGRAMS = {
+  added = "New in this revision",
+  changed = "Changed in this revision",
+  unchanged = "The same file in both commits. It can use other files",
+  present = "Part of this revision",
+  removed = "Removed in this revision. A build, a submodule, or a symbolic link has to supply it",
+  absent = "This commit has no file of that name. A build, a submodule, or a symbolic link has to supply it",
+  link = "A symbolic link in this revision. Clutch doesn't check what it leads to",
+}
+
 local function show_preview(lines, p)
   add(lines, "preview", p.name .. " on " .. p.host)
   if p.up_to_date then
@@ -498,6 +509,20 @@ local function show_preview(lines, p)
     )
   else
     add(lines, "scope", "Committed changes only. Excludes local edits. Update may resolve a newer commit.")
+  end
+  if p.block and p.block.program then
+    add(
+      lines,
+      "block",
+      ("Your Rex config names %s for Rex to run%s, as the block %s"):format(
+        p.block.program,
+        p.block.arguments and " with arguments" or "",
+        p.block.name
+      )
+    )
+    add(lines, "program", PROGRAMS[p.block.change] or "Could not compare it. Check it in the source repository")
+  elseif p.block then
+    add(lines, "block", "No program runs. The block in your Rex config isn't valid: " .. tostring(p.block.reason))
   end
   if p.current == p.target and not p.from_empty then
     add(lines, "current", "Already at the proposed commit")

@@ -579,6 +579,8 @@ sync the shell loaders again to resume automatic hook loading.
    **Review installed · native.rex**.
 2. Check the host, source, full commits, submodules, build type, build
    hash and selected file changes. Check the command in your Rex config.
+   If your spec has a [`block`](../README.md#block-plugins-experimental),
+   check which program Rex runs, and what the review says about it.
    **Review alone grants no permission.**
 3. Press `a` to **Approve**. Wait for the confirmation, check the exact
    revision and press `y`. On Windows or with line input, press Enter after
@@ -599,6 +601,16 @@ to page through longer lists. Press `r` to start the named review or
 recheck, capital `B` for the named build, or `t` to go back. Choosing a
 number or changing pages never starts a job. Install, Update and Restore
 remain separate operations.
+
+**The block program.** The review names the program from your spec, and says
+whether the revision adds, changes, or removes it, or leaves it as it was. It
+shows the program's text along with the build files when the program is a
+small text file. It says when the program isn't a file in the commit, so that
+the build has to make it. The program can use other files, and the review
+doesn't follow a symbolic link. Arguments, environment, and settings stay in
+your config. An approval doesn't cover the `block` field itself. If you change
+it later, the program it names then runs from the approved revision without
+another review.
 
 Press `q` to close. To resume later, or if a pane cannot open, return to
 **Plugins: Review Plugin Revisions…** on the same host. If you switched
