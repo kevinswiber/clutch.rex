@@ -38,7 +38,7 @@ root_dir = require("helpers.host").root(root_dir)
 
 -- Rex makes a socket for each block under the server's home directory, and leaves a block out when
 -- that path has more than 103 bytes on macOS. `T.tmp` is too long for that.
-local base = ("/tmp/clutch_b_%d"):format(math.random(10000, 99999))
+local base = ("%s/clutch_b_%d"):format(require("helpers.tmp").base(), math.random(10000, 99999))
 assert(Fs.mkdir(base), "the scratch server's directory")
 
 -- The least that Rex 1.1.0-preview.3 takes for an answer: it says hello on the first of the two
