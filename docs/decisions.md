@@ -2724,8 +2724,8 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   the lock and one of 252 can't.
 - **Long paths with `LongPathsEnabled` on** (2026-12-22, GitHub's `windows-2025-vs2026` image
   20261213.340.1, under Rex stable and preview). The image's build script turns the setting on.
-  There, `cmd` listed a directory of 258 characters, and a root of 252 took the lock. That's all
-  the logs show. A listing of 259 or more and a removal at 260 or more weren't measured.
+  There, `cmd` listed and removed directories of 258, 259, 260, and 300 characters, opened a file of
+  260, and a root of 252 took the lock. `mkdir`, `ren`, and `certutil` weren't measured.
   `tests/win_long_paths_spec.lua` asks the machine's own `cmd` first, prints what it does and
   whether the setting is on, and expects the library to do the same. Git for Windows doesn't read
   the setting, only `core.longpaths` (its source, v2.56.1.windows.2).
@@ -2921,7 +2921,7 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   startup from two names that can't exist, and a listing's link tag is read by shape), a command
   line past `cmd`'s 8191 characters (a background run's is a few hundred), a share on another
   machine or on a server that isn't Windows, a mapped drive letter, two machines that contend for
-  one root, Windows with `LongPathsEnabled` on past what the logs above show, and the native helper
+  one root, Windows with `LongPathsEnabled` on past what is measured above, and the native helper
   with long paths or shares.
 - The library reads directories through Rex's Lua, where opening a directory succeeds. Under a
   standalone Lua on Windows it doesn't, so Windows is tested under Rex only.
