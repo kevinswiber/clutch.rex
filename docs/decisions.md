@@ -3893,7 +3893,17 @@ way follows every use.
   children running after a timeout, after `kill()` and after the script ends, and a 1 second
   timeout returned after 2.0. On macOS 1.0.1 does the same. During a config load a timeout and
   `kill()` do end them. So a background run gains nothing from the fix, and what a timed-out `git`
-  started can keep running after it.
+  started can keep running after it. (2026-12-22: 1.1.0-preview.3 has the fix
+  in scripts too, see the next item.)
+- **Rex 1.1.0-preview.3 ends them in `rex do` scripts too** (2026-12-22). On macOS a script on
+  that build leaves no child running after a timeout, after `kill()`, or after the script ends.
+  With `timeout = 1` the call returned at 1.0 seconds while a child held the command's output.
+  A detached command and its child still outlive the script. `tests/exec_children_spec.lua` now
+  runs the same four cases in a script as in an action, and skips the script ones before
+  preview.3. Run there anyway with `CLUTCH_TEST_EXEC_CHILDREN=1`, the three that end a command
+  fail on 1.1.0-preview.2 and on 1.0.1. So on macOS a background run on preview.3 no longer leaves
+  running what a timed-out command started. Stable 1.0.1 still does. This changes nothing about
+  the prefix, which clutch.rex adds only in a server.
 
 **What it saves** (milliseconds each through the library, without and with the
 Go helper; macOS and Windows 11 on the same Mac, Windows and Ubuntu 26.04 in
