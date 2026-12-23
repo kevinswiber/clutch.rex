@@ -1004,14 +1004,15 @@ local function exec_error(res, err, what)
   return what .. " failed"
 end
 
---- Whether Git reads the current commit of the checkout in `dir`, or why not. Git for Windows
---- clones to a share and then refuses the clone, since it isn't on a local drive. The path that it
---- says to add to `safe.directory` may be a staging directory's, so name all of the plugin root's.
+--- Whether Git works in the checkout in `dir`, or why not. Git for Windows clones to a share and
+--- then refuses the clone, since it isn't on a local drive. The path that it says to add to
+--- `safe.directory` may be a staging directory's, so name all of the plugin root's. This doesn't
+--- ask for HEAD: a clone has none when the remote's HEAD names a branch that is gone.
 ---@param dir string
 ---@return boolean ok
 ---@return string? err
 function M.readable(dir)
-  local res, err = M.exec({ "rev-parse", "--verify", "HEAD^{commit}" }, { cwd = dir, timeout = 30 })
+  local res, err = M.exec({ "rev-parse", "--git-dir" }, { cwd = dir, timeout = 30 })
   if res and res.ok then
     return true, nil
   end
@@ -3405,7 +3406,9 @@ function M.checkout(plugin, target, opts)
     if not discard then
       -- A failed dry run cannot have written files. Once we dispatch checkout,
       -- leave its durable marker on every failure, including timeout or lock loss.
-      local probe, why = M.exec({ "read-tree", "--dry-run", "-u", "-m", "HEAD", sha }, {
+      -- A fresh clone has no HEAD to move from when the remote's names a branch that is gone.
+      local trees = (opts.fresh and not info_head) and { sha } or { "HEAD", sha }
+      local probe, why = M.exec(Util.list_extend({ "read-tree", "--dry-run", "-u", "-m" }, trees), {
         cwd = dir,
         env = target.source and offline_env() or nil,
       })

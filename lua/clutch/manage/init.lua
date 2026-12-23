@@ -532,7 +532,7 @@ local function install_unlocked(opts, selection)
         error = r and r.error or "Clone failed",
       }
     else
-      -- Without this, a clone that Git won't read again would be installed with no pin.
+      -- Without this and the check for a commit below, a clone could be installed with no pin.
       local ok_ref, ref_err = Git.readable(staged.dir)
       ref_err = ref_err and "Git can't read the new checkout: " .. ref_err
       local target_tag = nil
@@ -598,6 +598,11 @@ local function install_unlocked(opts, selection)
           target_tag = target.tag
           ok_ref, ref_err = Git.checkout(staged, target, { fresh = true })
         end
+      end
+      if ok_ref and not Git.current_commit(staged.dir) then
+        ok_ref = false
+        ref_err = "The clone has no commit checked out. The remote is empty, or its default branch is gone. "
+          .. "Set `branch`, `tag`, `version`, or `commit` for this plugin"
       end
 
       if ok_ref and should_verify_signature(plugin) then

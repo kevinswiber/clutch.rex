@@ -2795,8 +2795,10 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   that says `busy` counts as another operation only when the lock file is there and can be read.
   Otherwise the operation says that it couldn't take the lock, and why. `Win.mkdir_p` looks for a
   file at the path before it runs its line.
-- An install reads its clone's commit back before it goes on (`Git.readable`, 2026-12-22). Git
-  clones to a share and then refuses to read the clone.
+- An install asks whether Git works in its clone before it goes on (`Git.readable`, 2026-12-22).
+  Git clones to a share and then refuses to read the clone. It doesn't ask for HEAD, which a clone
+  doesn't have when the remote's names a branch that is gone. A tag, a version, a commit, or a pin
+  installs from such a clone. With none of them there is no commit to pin, and the install fails.
 - A name that ends in a dot or a space is left out of listings, and `Fs.rm_rf` and `Fs.rmdir`
   refuse a path with one. Windows drops those characters: `rmdir /s /q` of `x.`, when both were
   there, emptied and removed `x` beside it and left `x.` (measured, 2026-12-15), so Clean
