@@ -204,6 +204,7 @@ function M.set_helpers(order)
 end
 
 local NO_HELPER = "clutch.rex needs `flock`, `lockf`, or `perl` for its operation lock, and found none of them"
+local NOT_TAKEN = "Could not take the operation lock %s: %s"
 
 --- Whether helper `name` is installed (tests).
 ---@param name string
@@ -521,9 +522,12 @@ local function acquire_hold(frame)
     return nil, NO_HELPER
   end
   local _, root_err = Fs.mkdir_p(Config.options.root)
-  if Fs.is_symlink(M.path()) then
-    -- Every helper opens the file for writing and empties it, and would do that to the target.
+  -- Every helper opens the file for writing and empties it, and would do that to a link's target.
+  local link, unknown = Fs.is_symlink(M.path())
+  if link then
     return nil, ("%s is a link, and the operation lock has to be a file of its own. Remove the link"):format(M.path())
+  elseif unknown then
+    return nil, NOT_TAKEN:format(M.path(), root_err or unknown)
   end
   local id = new_id()
   local line, h, err = take(helper, id)

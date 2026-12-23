@@ -15,6 +15,7 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
+local Me = require("clutch.manage.me")
 local Oplock = require("clutch.manage.oplock")
 local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
@@ -264,7 +265,9 @@ T.test("a listing that failed is never taken for an empty directory", function()
         T.assert_true(rerr and rerr:find("Failed to remove: C:/root/plain", 1, true), label .. ": " .. tostring(rerr))
         T.assert_eq((Fs.rm_rf("C:/root/plain")), false, label)
         T.assert_eq((Win.rmdir("C:/root/plain")), false, label)
-        T.assert_eq(Fs.is_symlink("C:/root/dev"), false, label)
+        local link, lerr = Fs.is_symlink("C:/root/dev")
+        T.assert_eq(link, false, label)
+        T.assert_true(type(lerr) == "string", label .. ": whether it is a link isn't known")
       end)
       for _, line in ipairs(ran) do
         T.assert_true(is_listing(line), label .. ": nothing but listings ran: " .. line)
@@ -1066,6 +1069,55 @@ T.test("a file in the way is never taken for the directory to create", function(
   T.assert_eq(Fs.read_file(file), "x")
 end)
 
+T.test("a listing that failed stops what would open, replace, or remove a link", function()
+  local root = Util.join(T.tmp, "unlisted")
+  Config.setup({ root = root })
+  local lock, new, live = Oplock.path(), Util.join(root, "new"), Util.join(root, Me.NAME)
+  local olds = {}
+  for i = 1, 2 do
+    local name = Me.OLD_PREFIX .. i .. "-1"
+    olds[i] = { name = name, path = Util.join(root, name), type = "directory" }
+    assert(Fs.write_file(Util.join(olds[i].path, "f"), "old " .. i))
+  end
+  assert(Fs.write_file(lock, "9-9-9 0\n"))
+  assert(Fs.write_file(Util.join(new, "f"), "new"))
+  local hold, was_me, started = Process.hold, Config.me, 0
+  ---@diagnostic disable-next-line: duplicate-set-field -- a stand-in for the helper; put back below
+  Process.hold = function()
+    started = started + 1
+    return "busy", nil
+  end
+  Config.me = nil
+  local ok, err = pcall(on, true, nil, function()
+    Oplock.set_helpers(nil)
+    with_commands(function(argv)
+      T.assert_true(is_listing(line_of(argv)), "nothing but listings ran: " .. line_of(argv))
+      return ok_result(utf16("*l\r\n*d\r\n*f\r\n*e failed\r\n"))
+    end, function()
+      local got, why = Oplock.acquire()
+      T.assert_eq(got, false)
+      T.assert_eq(started, 0, "no helper opens a lock file that may be a link")
+      T.assert_true(why and why:find("Could not take the operation lock", 1, true), tostring(why))
+      T.assert_true(why and why:find("can't be read", 1, true), tostring(why))
+
+      -- Nothing opens `live`: it may be a link to nothing, or not there.
+      got, why = Fs.swap_dir(new, live, Util.join(root, "aside"))
+      T.assert_eq(got, false)
+      T.assert_true(why and why:find("can't be read", 1, true), tostring(why))
+      T.assert_eq(Me.recover(olds), nil)
+    end)
+  end)
+  Process.hold, Config.me = hold, was_me
+  Oplock.set_helpers(nil)
+  T.assert_true(ok, err)
+  T.assert_eq(Fs.read_file(lock), "9-9-9 0\n")
+  T.assert_eq(Fs.read_file(Util.join(new, "f")), "new", "the new one wasn't moved")
+  T.assert_eq(Fs.exists(live), false)
+  for i, old in ipairs(olds) do
+    T.assert_eq(Fs.read_file(Util.join(old.path, "f")), "old " .. i, "every old one is kept")
+  end
+end)
+
 T.test("the operation lock's helper on Windows is cmd", function()
   on(true, { ComSpec = "C:\\Windows\\System32\\cmd.exe" }, function()
     Oplock.set_helpers(nil)
@@ -1175,19 +1227,23 @@ T.test("each try for the lock that is told busy closes its helper", function()
   end
   local ok, err = pcall(on, true, { ComSpec = "C:\\Windows\\System32\\cmd.exe" }, function()
     Oplock.set_helpers(nil)
-    local got, why = Oplock.acquire()
-    T.assert_eq(got, false)
-    T.assert_true(why and why:find("Another clutch.rex operation", 1, true), tostring(why))
-    T.assert_eq(started, Oplock.WINDOWS_TRIES)
-    T.assert_eq(closed, started, "none is left running")
+    with_commands(function()
+      return ok_result(utf16("*l\r\n*d\r\n*f\r\n.oplock\r\n*e ok\r\n"))
+    end, function()
+      local got, why = Oplock.acquire()
+      T.assert_eq(got, false)
+      T.assert_true(why and why:find("Another clutch.rex operation", 1, true), tostring(why))
+      T.assert_eq(started, Oplock.WINDOWS_TRIES)
+      T.assert_eq(closed, started, "none is left running")
 
-    -- `cmd` says the same when it can't create the file. A holder's file is always there.
-    assert(os.remove(Oplock.path()))
-    got, why = Oplock.acquire()
-    T.assert_eq(got, false)
-    T.assert_true(why and why:find("Could not take the operation lock", 1, true), tostring(why))
-    T.assert_true(why and why:find("may be too long", 1, true), tostring(why))
-    T.assert_eq(closed, started)
+      -- `cmd` says the same when it can't create the file. A holder's file is always there.
+      assert(os.remove(Oplock.path()))
+      got, why = Oplock.acquire()
+      T.assert_eq(got, false)
+      T.assert_true(why and why:find("Could not take the operation lock", 1, true), tostring(why))
+      T.assert_true(why and why:find("may be too long", 1, true), tostring(why))
+      T.assert_eq(closed, started)
+    end)
   end)
   Process.hold = hold
   Oplock.set_helpers(nil)

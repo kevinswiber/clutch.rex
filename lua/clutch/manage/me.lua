@@ -180,7 +180,16 @@ function M.recover(entries, on_recovered)
   end)
   local recovered
   local live = M.live_dir()
-  if not (Fs.exists(live) or Fs.is_symlink(live)) then
+  local there, unknown = Fs.exists(live), nil
+  if not there then
+    there, unknown = Fs.is_symlink(live)
+  end
+  if unknown then
+    -- One of the old ones may be all that is left of clutch.rex.
+    Util.log("error", "Could not tell whether " .. live .. " is there, so its old copies stay: " .. unknown)
+    return nil
+  end
+  if not there then
     Oplock.ensure()
     local ok, err = os.rename(olds[1].path, live)
     if ok then

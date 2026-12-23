@@ -2787,7 +2787,10 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   isn't there (`*e none`), or is there and a plain `dir` of it failed (`*e failed`). A listing
   that failed, was cut short, or couldn't be started is an error (`Win.list` and `Win.stat`
   return nil and why), never an empty directory: removal fails on it instead of reporting that
-  nothing was there.
+  nothing was there. `Fs.is_symlink` gives the reason too (2026-12-22), and whoever would open,
+  replace, or remove what is there stops: the operation lock starts no helper, since `Win.HOLD`
+  empties what a link leads to (measured), and a swap of clutch.rex's own checkout and its
+  recovery move and remove nothing.
 - `cmd` finding nothing counts only when Rex finds nothing either (2026-12-22). `if exist` says
   no to a path that is too long for it and to a share that is out of reach. So `Win.list` opens
   the directory after a `*e none`, and `Win.rmdir` and `Win.remove` open the path after an
