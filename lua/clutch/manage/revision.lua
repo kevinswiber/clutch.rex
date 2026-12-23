@@ -119,6 +119,7 @@ local function candidate(plugin, kind, compare, stage, check_job)
         or (current == commit and (kind ~= "update" or Git.incomplete_reason(plugin) ~= nil))
         or not Git.origin_matches(plugin)
         or not Approval.check(plugin, current)
+        or not Approval.check_block(plugin, current)
       return Preview.review(repo, current, commit, full)
     end
     return { current = current, target = commit }

@@ -300,13 +300,15 @@ clutch.rex declares the program to Rex while the config loads, under the name
 bytes, so the plugin's name can have at most 57. It does that only when the
 plugin may load: installed, not held back, `cond` not false, and passing the
 checks of `security.strict_lockfile` and `security.require_revision_approval`
-when those are on. A lazy plugin's program runs too. A plugin with `build`
-also needs a successful build that clutch.rex ran on this machine, with the
-build step it has now and for the commit it is on (a reftable checkout is an
-exception, see below). If **Plugins: Status** says its build was assumed (not
-run by clutch.rex), choose **Rebuild** once from **Manage a Plugin…**. A local
-checkout (`dir` or `dev = true`) needs no build record, so its program runs
-whether or not you have built it.
+when those are on. With revision approval, the program and its arguments [need
+an approval too](docs/operations.md#review-and-decide). A lazy plugin's
+program runs too. A plugin with `build` also needs a successful build that
+clutch.rex ran on this machine, with the build step it has now and for the
+commit it is on (a reftable checkout is an exception, see below). If
+**Plugins: Status** says its build was assumed (not run by clutch.rex), choose
+**Rebuild** once from **Manage a Plugin…**. A local checkout (`dir` or
+`dev = true`) needs no build record, so its program runs whether or not you
+have built it.
 
 When a run installs, updates, or builds the plugin, the reload at its end
 restarts the program. Rex also restarts it within about a minute when the

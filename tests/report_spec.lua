@@ -1005,6 +1005,18 @@ T.test("report: status of one plugin says what the config load did with its bloc
   has(text, "\n  block      not declared: `cond` is false\n")
   assert_eq(view.items[2].label, "dim")
 
+  -- The approval is read now, so it is listed beside what the load did, unless they say the same.
+  local waits = "Block approval required"
+  res.plugins[1].block_approval = waits
+  res.plugins[1].block = { name = "clutch.alpha", program = "bin/alpha", declared = true }
+  text = lines("status", res, { plugin = "alpha" })
+  has(text, "\n  block      " .. waits .. "\n  block      clutch.alpha declared")
+  res.plugins[1].block = { name = "clutch.alpha", program = "bin/alpha", reason = waits, problem = true }
+  text = lines("status", res, { plugin = "alpha" })
+  has(text, "\n  block      not declared: " .. waits .. "\n")
+  assert_eq(select(2, text:gsub(waits, "")), 1)
+  res.plugins[1].block_approval = nil
+
   -- It comes after what Status says about the build.
   res.plugins[8].block = { name = "clutch.waiting", reason = "clutch.rex hasn't run its build", problem = true }
   text = lines("status", res, { plugin = "waiting" })

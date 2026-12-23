@@ -296,6 +296,23 @@ function M.named(plugin)
   return { name = name, program = spec.program, arguments = #spec.args > 0 or nil }
 end
 
+--- The command that revision approval asks about: the program, as the spec gives its path, and its
+--- arguments. Nil when no block of `plugin` could start: without one, when it isn't valid, and on
+--- Windows. A Rex without `rex.plugin` still gives it, since the `rex` that runs an operation and
+--- the server can be different versions, and the server can get Rex 1.1 after the approval.
+---@param plugin table
+---@return string[]?
+function M.command(plugin)
+  if Platform.windows or plugin.block == nil or plugin.block == false then
+    return nil
+  end
+  local spec = check(plugin.block)
+  if not spec or select(2, M.name(plugin)) then
+    return nil
+  end
+  return { spec.program, unpack(spec.args) }
+end
+
 --- Judge the records on disk at declaration, shared by the blocks in this pass.
 --- A block requires a build clutch.rex ran itself. Activation also accepts an adopted one.
 ---@param plugin table
@@ -332,7 +349,8 @@ end
 --- block or none. The name comes from the plugin's name in lower case, and plugin names are one
 --- name in any letter case, so that is always the same plugin.
 --- Otherwise the checks go in this order: the spec, the system, Rex, the plugin's state
---- (installed, `cond`, held back, the lockfile), its build, the program on disk, and the name.
+--- (installed, `cond`, held back, the lockfile), its approval, its build, the program on disk, and
+--- the name.
 --- Only `strict_lockfile` and revision approval start processes here, to check a plugin the load
 --- hasn't loaded.
 ---@param plugin table
@@ -397,6 +415,12 @@ function M.plan(plugin, loader, builds)
     if not ok then
       return refuse(err)
     end
+  end
+  -- The user decides about the block along with the revision, and it has a grant of its own. The
+  -- strict check set the commit, also for a plugin that this load loaded.
+  local allowed, unapproved = Config.time_checkout(Approval.check_block, plugin, plugin._.revision_verified)
+  if not allowed then
+    return refuse(unapproved, true)
   end
   local rec
   if plugin.build and not Builds.exempt(plugin) then

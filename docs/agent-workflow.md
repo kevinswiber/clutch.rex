@@ -146,10 +146,11 @@ set watch_exit $status
 ### Check the running revision
 
 Ask the same server for `rex --autostart=false do clutch_status --json`.
-Repeat the identity checks in step 1. Match the plugin's `full_commit`
-to the intended target. Check for errors, holds (including `revision_hold`),
-disabled conditions and `needs_build`. For a required build, confirm
-`build.ok=true`. A foreground spec capture cannot confirm activation.
+Repeat the identity checks in step 1. Match the plugin's `full_commit` to the
+intended target. Check for errors, holds (including `revision_hold`), disabled
+conditions and `needs_build`. With `block_approval`, the plugin runs and its
+block program doesn't, until the user reviews it. For a required build,
+confirm `build.ok=true`. A foreground spec capture cannot confirm activation.
 
 When the server reports runtime status, require `runtime_observed=true`.
 Check the plugin's `activation` and compare `runtime_commit` with

@@ -613,6 +613,10 @@ local function status_plugin(res, name)
       "last ran at " .. one_line(p.build.commit) .. (p.build.adopted and " (assumed: not run by clutch.rex)" or "")
     )
   end
+  -- Read from disk. The last config load can have decided the same, which the next line then says.
+  if p.block_approval and not (type(p.block) == "table" and p.block.reason == p.block_approval) then
+    fact("block", one_line(p.block_approval), "yellow")
+  end
   -- What the last config load did with its block program. Health asks Rex whether it runs.
   if type(p.block) == "table" and p.block.declared then
     fact(

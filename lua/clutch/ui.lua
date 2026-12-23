@@ -145,6 +145,8 @@ local function plugin_flag(p)
     return "needs build"
   elseif p.held_back then
     return "held back"
+  elseif p.block_approval then
+    return p.needs_block_approval and "block needs approval" or "check block"
   end
   return nil
 end
@@ -261,8 +263,12 @@ function M.show_revisions(ctx, status)
       site = status.review_site,
       grant = action == "build" and p.revision_grant or nil,
     }
-    local subtitle = p.revision_hold or p.needs_build or plugin_subtitle(p)
+    local subtitle = p.revision_hold or p.needs_build or p.block_approval or plugin_subtitle(p)
     local detail = plugin_flag(p)
+    if task.kind == "reviews" and p.needs_block_approval then
+      -- The plugin's build can be due as well, and has a row of its own.
+      subtitle, detail = p.block_approval, "block needs approval"
+    end
     if task.hint then
       if not p.installed or not p.revision_hold then
         subtitle = task.hint
@@ -380,7 +386,7 @@ function M.show_plugin_detail(p, ctx)
       items[#items + 1] = {
         id = "revision",
         title = "Revision Approval…",
-        subtitle = p.revision_hold or "Review, approve, skip or revoke",
+        subtitle = p.revision_hold or p.block_approval or "Review, approve, skip or revoke",
         icon = "tag",
       }
     end
