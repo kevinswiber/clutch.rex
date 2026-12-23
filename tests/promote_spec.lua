@@ -417,6 +417,9 @@ test("a checkout that Git refuses to read is neither installed without a pin nor
   TestGit.run(work, { "add", "." })
   TestGit.run(work, { "commit", "-m", "initial" })
   local root, cfg_dir = Util.join(tmp_root, "owner plugins"), Util.join(tmp_root, "owner cfg")
+  -- Git compares the setting with the directory's real name (`/private/tmp` for macOS's `/tmp`).
+  local real = Util.dirname(TestGit.run(work, { "rev-parse", "--show-toplevel" }))
+  local advice = "Add " .. Util.join(real, "owner plugins") .. "/* to safe.directory"
   clutch.setup({ { url = "file://" .. work, name = "p-owner" } }, {
     root = root,
     config_dir = cfg_dir,
@@ -432,7 +435,7 @@ test("a checkout that Git refuses to read is neither installed without a pin nor
   local why = summary.failed[1].error
   assert_true(why:find("Git can't read the new checkout: ", 1, true), why)
   assert_true(why:find("dubious ownership", 1, true), why)
-  assert_true(why:find("Add " .. root .. "/* to safe.directory", 1, true), why)
+  assert_true(why:find(advice, 1, true), why)
   for _, entry in ipairs(Fs.list_dir(root)) do
     assert_true(entry.name:sub(1, 1) == "." and entry.name:sub(1, 9) ~= ".staging-", "left behind: " .. entry.name)
   end
@@ -445,7 +448,7 @@ test("a checkout that Git refuses to read is neither installed without a pin nor
   assert_eq(#summary.failed, 1, Util.inspect(summary))
   why = summary.failed[1].error
   assert_true(why:find("dubious ownership", 1, true), "Git's reason: " .. why)
-  assert_true(why:find("Add " .. root .. "/* to safe.directory", 1, true), why)
+  assert_true(why:find(advice, 1, true), why)
   assert_eq(Git.head_commit(Config.plugins["p-owner"].dir), head)
 end)
 

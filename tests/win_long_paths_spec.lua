@@ -542,15 +542,14 @@ else
       local M = managed(Util.join(shared, "unsafe"), "file:///" .. repo)
       local res = clutch.install()
       T.assert_eq(#res.failed, 1, Util.inspect(res))
-      T.assert_true(
-        res.failed[1].error:find("Add " .. M.opts.root .. "/* to safe.directory", 1, true),
-        res.failed[1].error
-      )
+      local allowed = res.failed[1].error:match("Add (.-) to safe%.directory")
+      T.assert_true(allowed and allowed:sub(-2) == "/*", res.failed[1].error)
       T.assert_eq(M.root(), "", "no checkout and no staging directory")
       T.assert_eq(M.pin(), nil)
       T.assert_eq(M.sentinel(), "keep")
 
-      with_git_config("[safe]\n\tdirectory = " .. M.opts.root .. "/*\n", function()
+      -- What the error says to add is enough, also under a temp directory with a short name.
+      with_git_config("[safe]\n\tdirectory = " .. allowed .. "\n", function()
         res = clutch.install()
         T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
         T.assert_eq(M.load(), "one")

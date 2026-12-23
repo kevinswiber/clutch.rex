@@ -2742,10 +2742,12 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   `safe.directory` the same steps work on a share, also with a module path of 283 characters.
   Without it Git clones, then refuses the clone (`detected dubious ownership`). Install used to go
   on, reported success, and wrote no pin. `*`, the root with `/*` after it, and the plugin's own
-  path work as the value, and a path in other letter case doesn't. For a share that isn't there,
-  the listing said that nothing was there. On a share `if exist` finds a file by its name with a
-  backslash after it too, so the line that creates directories reported success over a file.
-  Windows makes no junction on a share.
+  path work as the value. Git compares a value that ends in `/*` with the directory's real name, so
+  one in other letter case or with a short name in it (`CLUTCH~1`) doesn't. Git's error has the real
+  name, whichever way the path was given. For a share that isn't there, the listing said that
+  nothing was there. On a share `if exist` finds a file by its name with a backslash after it too,
+  so the line that creates directories reported success over a file. Windows makes no junction on a
+  share.
 - **The lock with two processes** (2026-12-22, Rex 1.0.1 and 1.1.0-snapshot.3718). Two `rex do`
   processes each took and released the lock ten times, on a local root, on a root on the share,
   and on one directory under its local name and its share name. They never held it together, and
@@ -2811,6 +2813,7 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   Git clones to a share and then refuses to read the clone. It doesn't ask for HEAD, which a clone
   doesn't have when the remote's names a branch that is gone. A tag, a version, a commit, or a pin
   installs from such a clone. With none of them there is no commit to pin, and the install fails.
+  The `safe.directory` value it says to add has the path from Git's error, not the one from `root`.
   `Git.current_commit` reads HEAD with `git show-ref --verify HEAD`, because `rev-parse HEAD` goes
   on to a tag or a branch named HEAD when HEAD has no commit.
 - A name that ends in a dot or a space is left out of listings, and `Fs.rm_rf` and `Fs.rmdir`

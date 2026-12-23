@@ -1020,7 +1020,14 @@ function M.readable(dir)
   end
   local why = exec_error(res, err, "git rev-parse")
   if why:find("safe.directory", 1, true) then
-    why = ("%s. Add %s/* to safe.directory in your global Git config"):format(why:match("^[^\r\n]+"), Util.dirname(dir))
+    why = why:match("^[^\r\n]+")
+    -- Git compares the setting with the directory's real name, which it gives here. `dir` may be in
+    -- other letter case, or have a short name in it (`PROGRA~1`).
+    local real = why:match("'(.+/[^/']+)'")
+    if not real or Platform.fold(Util.basename(real)) ~= Platform.fold(Util.basename(dir)) then
+      real = dir
+    end
+    why = ("%s. Add %s/* to safe.directory in your global Git config"):format(why, Util.dirname(real))
   end
   return false, why
 end

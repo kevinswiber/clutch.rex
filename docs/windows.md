@@ -305,9 +305,10 @@ repository that isn't on a local drive. Then Install fails and names the setting
 git config --global --add safe.directory '//server/share/clutch/*'
 ```
 
-Write the path as you wrote it in `root`, in the same letter case. The `/*` at the end needs Git
-2.46 or later. Only add a share where you trust everyone who can write to it, since Git runs with
-the configuration it finds in a checkout.
+Copy the path from the error. Git compares it with the directory's real name, so another letter
+case or a short name such as `PROGRA~1` doesn't match. The `/*` at the end needs Git 2.46 or later.
+Only add a share where you trust everyone who can write to it, since Git runs with the
+configuration it finds in a checkout.
 
 If the share can't be reached, Clutch says that it couldn't take the operation lock and why. It
 changes nothing, and your pins stay.
