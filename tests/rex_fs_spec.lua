@@ -2,10 +2,12 @@
 -- Linux `Fs` asks it before the native helper and before `test` and `find` (docs/decisions.md 50).
 -- The answers have to stay the same. The first test builds a tree with everything that could make
 -- them differ and compares the two ways, path by path, so a Rex that answers otherwise fails here.
--- It needs a Rex with `rex.fs`. The other tests put their own `rex.fs` there and run everywhere.
+-- The same goes for `Fs.mkdir`, which has Rex create the directory. These need a Rex with `rex.fs`.
+-- The other tests put their own `rex.fs` there and run everywhere.
 --
--- `rex.fs.stat` can look at a link itself only since 1.1.0-preview.3. Before that it ignores the
--- option that asks for it. `older` makes such a Rex out of any other.
+-- `rex.fs.stat` can look at a link itself and `rex.fs.mkdir` can refuse a name that is taken only
+-- since 1.1.0-preview.3. Before that both ignore the option that asks for it. `older` makes such a
+-- Rex out of any other. tests/fs_mkdir_spec.lua races for a directory.
 --
 --   tests/run.sh rex tests/rex_fs_spec.lua
 --   luajit tests/rex_fs_spec.lua
@@ -96,7 +98,7 @@ T.test("Windows never asks rex.fs", function()
     return nil, path .. ": not found"
   end
   local windows, backend = Platform.windows, Process._backend
-  Platform.windows, Fs._rex_fs = true, { exists = ask, stat = ask, list = ask }
+  Platform.windows, Fs._rex_fs = true, { exists = ask, stat = ask, list = ask, mkdir = ask }
   Process._backend = {
     exec = function()
       return nil, "nothing runs here"
@@ -109,6 +111,7 @@ T.test("Windows never asks rex.fs", function()
     Fs.is_symlink(T.tmp)
     Fs.list_dir(T.tmp)
     Fs.list_files(T.tmp, "*.lua")
+    Fs.mkdir(Util.join(T.tmp, "windows"))
   end)
   Platform.windows, Fs._rex_fs, Process._backend = windows, nil, backend
   assert_true(ok, err)
@@ -547,6 +550,10 @@ if rex_fs then
         "    Fs[op](path)",
         "  end",
         "end",
+        -- The second `new` is taken, as what is in `root` before.
+        'for _, name in ipairs({ "root", "root/file", "root/dead", "none/below", "root/new", "root/new" }) do',
+        ("  Fs.mkdir(%q .. name)"):format(dir .. "/"),
+        "end",
         -- `one` has no `plugin` and no `rex/lua`, as most plugins, and the others aren't there.
         "local specs = {",
         '  { url = "file:///nowhere/one", name = "one", opts = {} },',
@@ -566,30 +573,11 @@ if rex_fs then
     run("/bin/chmod", "755", dir .. "/closed", dir .. "/no-search")
     assert_true(ok, given)
     assert_eq(given, "")
+    assert_eq(Fs.is_dir(dir .. "/root/new"), true)
   end)
 else
   io.stderr:write("  SKIP  comparing rex.fs with the system's own tools: there is no rex.fs here\n")
 end
-
-T.test("Fs.mkdir refuses a directory that is there, whatever rex.fs.mkdir says", function()
-  local dir = Util.join(T.tmp, "taken")
-  assert_true(Fs.mkdir_p(dir))
-  local made = {}
-  local stand_in = {
-    mkdir = function(path)
-      made[#made + 1] = path
-      return true
-    end,
-  }
-  for _, api in ipairs({ stand_in, "own" }) do
-    with_api(api ~= "own" and api or nil, function()
-      assert_eq((Fs.mkdir(dir)), false, "a directory has the name")
-      assert_eq((Fs.mkdir(Util.join(dir, "no", "parent"))), false, "no parent, and none is made")
-      return nil
-    end)
-  end
-  assert_eq(#made, 0, "rex.fs.mkdir was called for " .. table.concat(made, ", "))
-end)
 
 --- A tree in which the system's own tools find one file, one directory and one link.
 local real = Util.join(T.tmp, "real")
@@ -1062,5 +1050,384 @@ T.test("a directory that Rex looks at itself has to be one before it is listed a
     assert_eq(listed, case.listed, label .. ": how often Rex listed it")
   end
 end)
+
+T.test("each option is trusted on its own evidence", function()
+  local api = seeing()
+  api.mkdir = function() -- ignores `exclusive`
+    return true
+  end
+  assert_eq(
+    with_api(api, function()
+      return Fs.is_symlink(Util.join(real, "link"))
+    end),
+    true
+  )
+  assert_eq((with_api(api, function()
+    return (Fs.mkdir(real))
+  end)), false, "and mkdir isn't trusted for it")
+
+  -- The other way around: `mkdir` does as it is told, and `stat` follows links.
+  local other = stand_in() --[[@as table]]
+  local follow = other.stat
+  other.stat = function(path)
+    return path == "/dev/stdin" and { kind = "other" } or follow(path)
+  end
+  local created = {}
+  other.mkdir = function(path)
+    if path == "/" then
+      return nil, "/: already exists"
+    end
+    created[#created + 1] = path
+    return true
+  end
+  local answers, processes = with_api(other, function()
+    return { Fs.is_symlink(Util.join(real, "link")), (Fs.mkdir(Util.join(real, "by-rex"))) }
+  end)
+  assert_eq(Util.inspect(answers), Util.inspect({ true, true }))
+  assert_eq(processes, 0)
+  assert_eq(table.concat(created, " "), Util.join(real, "by-rex"))
+end)
+
+--- A `rex.fs.mkdir` that says what `answer` does, and `check` when it is asked for `/`. Also gives
+--- what it was asked for.
+---@param answer fun(path: string): any, string?
+---@param check? fun(path: string): any, string?
+---@return table api
+---@return string[] asked
+local function mkdir_says(answer, check)
+  local asked = {}
+  return {
+    stat = function(path)
+      local kind = Platform.kind(path) -- which starts no process
+      if kind then
+        return { kind = kind }
+      end
+      return nil, path .. ": not found"
+    end,
+    mkdir = function(path, opts)
+      asked[#asked + 1] = path
+      assert(opts and opts.exclusive == true, "not told to be exclusive")
+      if path == "/" then
+        return (check or function()
+          return nil, "/: already exists"
+        end)(path)
+      end
+      return answer(path)
+    end,
+  },
+    asked
+end
+
+--- `Fs.mkdir` for a new name and for one that is taken, both in `dir`.
+---@param api table|false|nil
+---@param dir string
+---@return string
+---@return integer processes
+local function make_two(api, dir)
+  assert_true(Fs.mkdir_p(dir .. "/taken"))
+  return with_api(api, function()
+    local new = Fs.mkdir(dir .. "/new")
+    return tostring(new) .. " " .. tostring((Fs.mkdir(dir .. "/taken")))
+  end)
+end
+
+T.test("a Rex that ignores `exclusive` never creates a directory for Fs.mkdir", function()
+  -- What the older builds do: true for every directory that is there by the end.
+  local always = function()
+    return true
+  end
+  local api, asked = mkdir_says(always, always)
+  local dir = Util.join(T.tmp, "ignored")
+  assert_eq((make_two(api, dir)), "true false")
+  assert_eq(Fs.is_dir(dir .. "/new"), true, "the system's own mkdir created it")
+  assert_eq(table.concat(asked, " "), "/", "asked once, about a directory that is there")
+  if rex_fs then
+    dir = Util.join(T.tmp, "ignored by the real one")
+    assert_eq((make_two(older(rex_fs), dir)), "true false")
+    assert_eq(Fs.is_dir(dir .. "/new"), true)
+  end
+end)
+
+T.test("a Rex that gives no clear answer about `exclusive` isn't used either, and is asked again", function()
+  local answers = no_answers()
+  answers["true"] = nil -- the test above
+  answers["nothing"] = function()
+    return nil
+  end
+  answers["exists, in other words"] = function(path)
+    return nil, path .. ": file exists"
+  end
+  answers["exists, of another path"] = function()
+    return nil, "/tmp: already exists"
+  end
+  for label, check in pairs(answers) do
+    local api, asked = mkdir_says(function()
+      return true
+    end, check)
+    assert_eq((make_two(api, Util.join(T.tmp, "unclear " .. label))), "true false", label)
+    assert_eq(table.concat(asked, " "), "/ /", label)
+  end
+end)
+
+T.test("Fs.mkdir takes a yes and `already exists` from Rex, and tries the next way after another no", function()
+  local dir = Util.join(T.tmp, "said")
+  assert_true(Fs.mkdir_p(dir))
+  local function try(answer)
+    local api, asked = mkdir_says(answer)
+    local path = Util.join(dir, "x")
+    local res, processes = with_api(api, function()
+      return { Fs.mkdir(path) }
+    end)
+    local made = Fs.is_dir(path)
+    if made then
+      assert_true(Fs.rmdir(path))
+    end
+    assert_eq(table.concat(asked, " "), "/ " .. path)
+    return res[1], res[2], made, processes
+  end
+
+  local ok, err, made, processes = try(function()
+    return true
+  end)
+  assert_eq(ok, true)
+  assert_eq(err, nil)
+  assert_eq(made, false, "nothing else created it: this Rex only says so")
+  assert_eq(processes, 0)
+
+  ok, err, made, processes = try(function(path)
+    return nil, path .. ": already exists"
+  end)
+  assert_eq(ok, false)
+  assert_eq(err, "Failed to create directory: " .. Util.join(dir, "x") .. ": already exists")
+  assert_eq(made, false, "and no other way is tried")
+  assert_eq(processes, 0)
+
+  for _, reason in ipairs({ "permission denied", "not found", "read-only file system", "not a directory" }) do
+    ok, err, made = try(function(path)
+      return nil, path .. ": " .. reason
+    end)
+    assert_eq(ok, true, reason .. ": " .. tostring(err))
+    assert_eq(made, true, reason .. ": the system's own mkdir could")
+  end
+end)
+
+T.test(
+  "after an answer that may mean a directory was created, nothing else tries, and Rex isn't asked again",
+  function()
+    local answers = {
+      ["an error of its own"] = function()
+        error("the disk is on fire")
+      end,
+      ["yes, and an error"] = function(path)
+        return true, path .. ": permission denied"
+      end,
+      ["nothing"] = function()
+        return nil
+      end,
+      ["false"] = function()
+        return false
+      end,
+      ["the path"] = function(path)
+        return path
+      end,
+      ["exists, of another path"] = function()
+        return nil, "/somewhere/else: already exists"
+      end,
+    }
+    for label, answer in pairs(answers) do
+      local dir = Util.join(T.tmp, "lost " .. label)
+      assert_true(Fs.mkdir_p(dir))
+      local api, asked = mkdir_says(answer)
+      local res = with_api(api, function()
+        return { Fs.mkdir(dir .. "/one") }
+      end)
+      assert_eq(res[1], false, label)
+      assert_true(tostring(res[2]):find("no clear answer from Rex", 1, true), label .. ": " .. tostring(res[2]))
+      assert_eq(Fs.exists(dir .. "/one"), false, label .. ": the system's own mkdir wasn't tried")
+      assert_eq(#asked, 2, label)
+      assert_eq((with_api(api, function()
+        return (Fs.mkdir(dir .. "/two"))
+      end)), true, label .. ": the next one is the system's")
+      assert_eq(#asked, 2, label .. ": " .. table.concat(asked, " "))
+    end
+  end
+)
+
+T.test("Rex isn't asked for a directory that Fs.mkdir wouldn't create, or that it might misread", function()
+  local dir = Util.join(T.tmp, "never asked")
+  assert_true(Fs.write_file(dir .. "/file", "x"))
+  assert_true(Fs.mkdir_p(dir .. "/there"))
+  link("nowhere", dir .. "/dead")
+  local api, asked = mkdir_says(function()
+    return true
+  end)
+  for _, rel in ipairs({
+    "none/below", -- Rex would create `none` too
+    "none/below/that",
+    "file/below",
+    "dead/below",
+    "none/../below/x",
+    "new/.", -- Rex would create `new` and say that it was there
+    "new/..",
+    ("n/"):rep(500) .. "x",
+  }) do
+    assert_eq((with_api(api, function()
+      return (Fs.mkdir(dir .. "/" .. rel))
+    end)), false, rel)
+  end
+  with_api(api, function()
+    return { Fs.mkdir(""), Fs.mkdir("/"), Fs.mkdir("no/parent/here"), Fs.mkdir("~/x/y") }
+  end)
+  for _, path in ipairs(asked) do
+    assert_eq(path, "/", "only the check")
+  end
+  assert_eq(Fs.exists(dir .. "/new"), false)
+  assert_eq(Fs.exists(dir .. "/nowhere"), false)
+  assert_eq(Fs.exists(dir .. "/none"), false)
+end)
+
+T.test("Rex isn't asked where a parent that is removed must stay removed", function()
+  local dir = Util.join(T.tmp, "strict")
+  assert_true(Fs.mkdir_p(dir))
+  local api, asked = mkdir_says(function()
+    return true
+  end)
+  local answers = with_api(api, function()
+    local first = Fs.mkdir(dir .. "/x", { parents = false })
+    return { first, (Fs.mkdir(dir .. "/x", { parents = false })), (Fs.mkdir(dir .. "/no/x", { parents = false })) }
+  end)
+  assert_eq(Util.inspect(answers), Util.inspect({ true, false, false }))
+  assert_eq(Fs.is_dir(dir .. "/x"), true)
+  assert_eq(#asked, 0, table.concat(asked, " "))
+end)
+
+T.test("a directory is Rex's to create before the native helper, and the helper's before a process", function()
+  local call, order = Native.call, {}
+  Native.call = function(op)
+    order[#order + 1] = op
+    return {}
+  end
+  local answer
+  local api = {
+    stat = function()
+      return { kind = "directory" }
+    end,
+    mkdir = function(path)
+      if path == "/" then
+        return nil, "/: already exists"
+      end
+      order[#order + 1] = "rex"
+      return answer(path)
+    end,
+  }
+  local ok, res, processes = pcall(with_api, api, function()
+    answer = function()
+      return true
+    end
+    local first = Fs.mkdir("/somewhere/x")
+    answer = function(path)
+      return nil, path .. ": already exists"
+    end
+    local second = Fs.mkdir("/somewhere/x")
+    answer = function(path)
+      return nil, path .. ": permission denied"
+    end
+    return { first, second, (Fs.mkdir("/somewhere/x")) }
+  end)
+  Native.call = call
+  assert_true(ok, res)
+  assert_eq(Util.inspect(res), Util.inspect({ true, false, true }))
+  assert_eq(table.concat(order, " "), "rex rex rex fs.mkdir")
+  assert_eq(processes, 0)
+end)
+
+if rex_fs then
+  T.test("Fs.mkdir does the same with rex.fs and without it", function()
+    local modes = with_api(false, function()
+      return Process.which("stat") and assert(Process.exec({ Process.which("stat"), "--version" }, { timeout = 5 })).ok
+    end) and { "-c", "%A %n" } or { "-f", "%Sp %N" }
+    --- A directory with everything that can be in the way of a new one.
+    local function build(dir)
+      assert_true(Fs.write_file(dir .. "/file", "x"))
+      for _, rel in ipairs({ "there", "Case", "closed", "no-search", "shared", "away/sub", ("deep/"):rep(150) }) do
+        assert_true(Fs.mkdir_p(dir .. "/" .. rel))
+      end
+      link("there", dir .. "/link")
+      link("nowhere", dir .. "/dead")
+      link("loop", dir .. "/loop")
+      link("away/sub", dir .. "/far")
+      run("/bin/chmod", "500", dir .. "/closed")
+      run("/bin/chmod", "600", dir .. "/no-search")
+      run("/bin/chmod", "2775", dir .. "/shared")
+    end
+    --- Everything in `dir` with its permissions, as the system's own tools see it.
+    local function tree_of(dir)
+      run("/bin/chmod", "700", dir .. "/closed", dir .. "/no-search")
+      local script = 'cd "$1" && shift && find . -exec "$@" {} + | LC_ALL=C sort'
+      local argv = { "/bin/sh", "-c", script, "sh", dir, "stat", unpack(modes) }
+      return assert(Process.exec(argv, { timeout = 10 })).stdout
+    end
+    local exclusive = rex_fs.mkdir(T.tmp, { exclusive = true }) == nil
+    local left = {}
+    -- As long as the first, so that the limits on a path's length are the same for both.
+    for _, way in ipairs({ { "rex", nil }, { "sys", false } }) do
+      local dir = Util.join(T.tmp, "twin-" .. way[1])
+      build(dir)
+      local said_ = {}
+      for _, item in ipairs({
+        { "new", free = true },
+        { "new", free = true },
+        { "there", free = true },
+        { "file", free = true },
+        { "link", free = true },
+        { "dead", free = true },
+        { "loop", free = true },
+        { "link/in", free = true },
+        { "far/../beside-sub", free = true },
+        { "there//double", free = true },
+        { "there/./dot", free = true },
+        { "sp ace", free = true },
+        { "new\nline", free = true },
+        { "back\\slash", free = true },
+        { "-p", free = true },
+        { "ü", free = true },
+        { "u\204\136", free = true }, -- the same name on macOS
+        { "case", free = true }, -- taken where letter case doesn't matter
+        { "shared/inherits", free = true },
+        { ("n"):rep(255), free = true },
+        { ("n"):rep(256) },
+        { "slash/" },
+        { "slash/" },
+        { "there/" },
+        { "dead/" },
+        { "link/" },
+        { "dot/." },
+        { "there/." },
+        { "there/.." },
+        { "none/below" },
+        { "none/../below" },
+        { "file/below" },
+        { "dead/below" },
+        { "loop/below" },
+        { "closed/below" },
+        { "no-search/below" },
+        { ("deep/"):rep(150) .. ("n"):rep(200) },
+      }) do
+        local path = dir .. "/" .. item[1]
+        local res, processes = with_api(way[2], function()
+          return { Fs.mkdir(path) }
+        end)
+        said_[#said_ + 1] = ("%q %s"):format(item[1], tostring(res[1]))
+        assert_true(res[1] or type(res[2]) == "string" and res[2] ~= "", item[1] .. ": no reason")
+        if exclusive and way[2] == nil and item.free then
+          assert_eq(processes, 0, item[1] .. " started a process")
+        end
+      end
+      left[#left + 1] = table.concat(said_, "\n") .. "\n" .. tree_of(dir)
+    end
+    assert_eq(left[1], left[2], "with rex.fs, and without it")
+    assert_true(left[1]:find('"new" true\n"new" false\n"there" false', 1, true), left[1])
+  end)
+end
 
 T.finish()

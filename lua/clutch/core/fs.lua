@@ -11,7 +11,8 @@ local Win = require("clutch.core.win")
 -- is one; what takes none stays in Lua.
 --
 -- Rex 1.1 can answer a question itself (`rex.fs`), so on macOS and Linux the checks and listings
--- ask it before the helper. It makes no changes for us (docs/decisions.md 50).
+-- ask it before the helper. The one change it makes for us is `M.mkdir`'s directory, and only on
+-- a Rex that was seen to do it exclusively (docs/decisions.md 50).
 
 ---@class ClutchCoreFs
 local M = {}
@@ -26,7 +27,7 @@ local REX_PATH_BYTES = 1000
 
 --- The function of `rex.fs` that does `op`, when it can be used for `path`. Never on Windows, for a
 --- relative path, which Rex refuses in `init.lua`, or for a long one (`REX_PATH_BYTES`).
----@param op "exists"|"stat"|"list"
+---@param op "exists"|"stat"|"list"|"mkdir"
 ---@param path string
 ---@return function?
 local function rex_function(op, path)
@@ -138,10 +139,11 @@ local function rex_entries(dir)
   return found
 end
 
---- Whether `rex.fs.stat` does what `follow = false` asks for. The builds before 1.1.0-preview.3
---- ignore that without a word, so it is tried where the answer is known. True or false once an
---- answer said so, and kept: the function stays the same as long as this Lua state does. Nil while
---- none did, so it's tried again.
+--- Whether a function of `rex.fs` does what the option we need asks for: `follow = false` for
+--- `stat`, `exclusive = true` for `mkdir`. The builds before 1.1.0-preview.3 have both functions and
+--- ignore both options without a word, so each function is tried where the answer is known, for its
+--- own option only (docs/decisions.md 50). True or false once an answer said so, and kept: the
+--- function stays the same as long as this Lua state does. Nil while none did, so it's tried again.
 ---@type table<function, boolean?>
 local honored = {}
 
@@ -215,6 +217,55 @@ local function rex_itself(path)
     return nil
   end
   return false
+end
+
+--- Whether `mkdir`, Rex's own, fails for a name that is taken when it is told to. It is told to
+--- create `/`: that is always there, so no Rex creates anything, and one that ignores the option
+--- returns true. Neither answer adds a warning to a config load. Any other than those two says
+--- nothing, and `mkdir` isn't used.
+---@param mkdir function
+---@return boolean
+local function rex_is_exclusive(mkdir)
+  if honored[mkdir] == nil then
+    local ran, made, err = pcall(mkdir, "/", { exclusive = true })
+    if ran and made == nil and err == "/: already exists" then
+      honored[mkdir] = true
+    elseif ran and made == true then
+      honored[mkdir] = false
+    end
+  end
+  return honored[mkdir] == true
+end
+
+--- Create one directory with Rex, for one caller only. Nil when Rex can't be used for it, and when
+--- it says that it failed for any reason but a name that is taken: the next way then tries, and
+--- gives its own reason.
+---
+--- Rex creates missing parents, which `M.mkdir` doesn't. So it is asked only where the parent is
+--- there, and that look is the last thing before the call: a parent removed in between comes back.
+---@param path string
+---@return boolean? made
+---@return string? err
+local function rex_mkdir(path)
+  local mkdir = rex_function("mkdir", path)
+  local parent = path:match("^(.*)/[^/]+$")
+  if not mkdir or not parent or not rex_is_exclusive(mkdir) then
+    return nil, nil
+  end
+  if rex_type(parent == "" and "/" or parent) ~= "directory" then
+    return nil, nil
+  end
+  local ran, made, err = pcall(mkdir, path, { exclusive = true })
+  if ran and made == true and err == nil then
+    return true, nil
+  elseif ran and made == nil and err == path .. ": already exists" then
+    return false, "Failed to create directory: " .. err
+  elseif ran and made == nil and type(err) == "string" and err:sub(1, #path + 2) == path .. ": " then
+    return nil, nil
+  end
+  -- It may have created the directory. Then that is nobody's: another try would only find it taken.
+  honored[mkdir] = false
+  return false, ("Failed to create directory: %s: no clear answer from Rex (%s)"):format(path, tostring(err or made))
 end
 
 --- What the native helper says is at `path`: its type, or false when the helper can't say or
@@ -799,14 +850,24 @@ end
 --- already at `path`, so at most one caller can create it. Never run `mkdir` for that anywhere
 --- else: not every system's `mkdir` keeps the promise (`M.mkdir_command`).
 ---
---- `rex.fs.mkdir` doesn't keep it either, so it must never be used here. It works like `mkdir -p`:
---- it returns true for a directory that is already there, and takes `{ exclusive = true }` without
---- a word and ignores it (Rex 1.1.0-preview.2, docs/decisions.md 50).
+--- Nor does every `rex.fs.mkdir`: before 1.1.0-preview.3 it returns true for a directory that is
+--- already there, whatever it is told. So `rex_mkdir` finds out first (docs/decisions.md 50).
+---
+--- It fails without a parent too. With Rex that is a look beforehand, and a parent that another
+--- process removes in the few microseconds after it is made again. With `opts.parents` false Rex
+--- isn't asked, so nothing is: for a directory under a checkout's `.git` (see `M.write_file`).
 ---@param path string
+---@param opts? {parents?: boolean}
 ---@return boolean
 ---@return string?
-function M.mkdir(path)
-  local made, nerr = native_change("fs.mkdir", path, "Failed to create directory")
+function M.mkdir(path, opts)
+  local made, nerr
+  if not (opts and opts.parents == false) then
+    made, nerr = rex_mkdir(path)
+  end
+  if made == nil then
+    made, nerr = native_change("fs.mkdir", path, "Failed to create directory")
+  end
   if made ~= nil then
     return made, nerr
   end

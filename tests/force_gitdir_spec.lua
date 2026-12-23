@@ -43,6 +43,29 @@ T.test("an update moves a checkout whose .git is a gitdir file", function()
   T.assert_true(not Fs.exists(Util.join(sep, Git.SUBMODULE_MARK)), "no mark left in the git dir")
 end)
 
+T.test("a forced update creates nothing under .git in a way that would bring back a removed .git", function()
+  local repo, dir, file = F.installed("gp")
+  -- A name that Git's files may spell in two ways, so that the update tries it in a directory.
+  TestGit.run(repo.work, { "tag", "τέλος" })
+  local target = repo.commit("x.txt", "x\n")
+  assert(Fs.write_file(file, "local edit\n"))
+  local made = 0
+  F.patched(Fs, "mkdir", function(mkdir)
+    return function(path, opts)
+      if path:find("/.git/", 1, true) then
+        made = made + 1
+        T.assert_eq(opts and opts.parents, false, path)
+      end
+      return mkdir(path, opts)
+    end
+  end, function()
+    local res = clutch.update({ force = true })
+    T.assert_eq(#res.failed, 0, Util.inspect(res.failed))
+  end)
+  T.assert_eq(Git.head_commit(dir), target)
+  T.assert_true(made >= 2, made .. " directories") -- a third where refs are files
+end)
+
 T.test("a checkout whose .git can be searched but not listed loads and updates", function()
   local repo, dir = F.installed("gs")
   local spec, opts = { { url = repo.url, name = "gs", opts = {} } }, Config.options
