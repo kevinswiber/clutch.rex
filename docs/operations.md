@@ -1037,8 +1037,11 @@ format notes. A lone carriage return still appears as `\x0d` with a warning.
 
 ## Security
 
-A plugin's Lua code runs with access to Rex. Only install plugins you trust.
-The sandbox below applies specifically to plugin metadata.
+A plugin's Lua code runs with access to Rex, your files, and your programs.
+Only install plugins you trust. The sandbox below applies specifically to
+plugin metadata. Clutch can't limit what a plugin does once it runs.
+[Per-plugin permissions](plugin-permissions.md) says why, and what Rex would
+need to do it.
 
 ### Plugin metadata and names
 

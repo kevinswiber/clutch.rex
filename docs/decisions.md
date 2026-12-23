@@ -4707,3 +4707,54 @@ More trade-offs:
 
 **Revisit if** `rex.fs` behaves otherwise in a later Rex (the specs fail), if its `mkdir` can be
 told not to create parents, if it gets error codes, or if somebody measures it on Windows.
+
+## 51. Plugins stay trusted until Rex can limit one
+
+**Status:** Active (2026-12-22). Issue #50, part of #45.
+
+**Goal:** Say what a user can rely on when a plugin is buggy or hostile, before anyone offers a
+sandbox setting. The example is a session picker that can list sessions and do nothing else.
+
+**What we measured** (macOS, scratch configs and a scratch server):
+
+- Plugins that Clutch loads share one Lua state. One replaced `rex.json.encode`, and the plugin
+  loaded after it got the replacement. Rex 1.0.1 and 1.1.0-preview.3 do the same.
+- Rex 1.1.0-preview.3 runs each Lua block plugin (`rex.plugin` with `module`) in a process of its
+  own, with its own globals and modules. It stopped a timer that never returned after 1 second.
+- That process still runs as the user. It read and wrote files outside the plugin, ran programs,
+  listed every session, typed into a terminal it didn't open, and reloaded the config.
+
+[The design note](plugin-permissions.md) has the details and the smallest set of permissions for
+the picker and for the Scratchpad example.
+
+**Options considered:**
+
+- A list of permissions in the manifest or the spec. Rejected: Clutch can't enforce it, and people
+  would rely on it.
+- Load plugins in an empty environment, as `clutch.lua` metadata is, and hand them a checked copy of
+  `rex`. Rejected: plugins need `require` and most of `rex`, and Clutch would have to get every
+  function it hands over right. It has no limit on memory, and none of its own on time. Builds,
+  shell hooks, and block programs run outside it anyway.
+- Run a plugin as a Lua block to contain it. Rejected for now: that separates its state and nothing
+  else, and a Lua block has no palette action, key, or picker. Rex hasn't documented it either.
+- Ask Rex for a picker that takes plain data and runs no plugin code. Not chosen as the answer: it
+  helps one kind of plugin. It's in the note as the smaller way.
+- **Keep the trusted model, and write down what a real limit needs from Rex.** Chosen.
+
+**Decision:** A plugin that Clutch loads has all of the user's rights. Clutch has no sandbox or
+permission setting, and the docs say so where they say to install only plugins you trust. What
+Clutch does control stays as it is: which revision runs (decisions 24 and 43), which helpers are
+installed, and separate consent for builds, shell hooks, and block programs (decision 46).
+
+**Trade-offs:**
+
+- Someone who wants only the picker has to trust its author with everything, or read the code.
+- Revision approval says that somebody accepted a revision. It says nothing about what the code
+  does, and revoking it undoes nothing.
+
+**Revisit if:**
+
+- Rex can start a plugin's Lua without file, process, and general API access, and checks its calls
+  in the server.
+- Rex documents Lua block plugins, or gives them permissions of their own.
+- Rex gets a picker that takes only data.
