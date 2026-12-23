@@ -580,7 +580,8 @@ sync the shell loaders again to resume automatic hook loading.
 2. Check the host, source, full commits, submodules, build type, build
    hash and selected file changes. Check the command in your Rex config.
    If your spec has a [`block`](../README.md#block-plugins-experimental),
-   check which program Rex runs, and what the review says about it.
+   check which program Rex runs, its arguments in your config, and what the
+   review says about it.
    **Review alone grants no permission.**
 3. Press `a` to **Approve**. Wait for the confirmation, check the exact
    revision and press `y`. On Windows or with line input, press Enter after
@@ -610,10 +611,22 @@ the build has to make it. When a commit has the path in another letter case,
 the review says that it can't tell which file runs. Write the path in your
 spec the way the repository does. The program can use other files, and the
 review doesn't follow a symbolic link. Arguments, environment, and settings
-stay in your config. If the field isn't valid, the review says which part to
-check, and **Plugins: Status** says why. An approval doesn't cover the `block` field itself. If you change
-it later, the program it names then runs from the approved revision without
-another review.
+stay in your config. The review says when there are arguments, so check them
+there. If the field isn't valid, the review says which part to check, and
+**Plugins: Status** says why.
+
+Approving the revision also approves the program and its arguments. If you add
+a `block` later, or change its program or arguments, the plugin keeps working
+and only the block stops at the next reload. **Plugins: Status** then says
+**Block approval required**, and **Plugins: Review Plugin Revisions…** lists
+**Review installed**. Until you approve, Install, Update, and Restore don't put
+another commit in place for that plugin, since Rex restarts a block by itself
+when its program changes. The same goes for a revision you approved before
+Clutch asked about blocks, and for going back to one. `block = false` turns the
+block off and needs no approval. A change to `env` or `settings` needs none
+either, though it can change what the program does. A program and arguments of
+more than 16 KiB can't be approved. Clutch checks the block in the config it reads.
+Reload after you change it, and before you run an update.
 
 Press `q` to close. To resume later, or if a pane cannot open, return to
 **Plugins: Review Plugin Revisions…** on the same host. If you switched
@@ -625,13 +638,14 @@ review and keeps earlier approvals. You can review it again later. Pressing
 `q` before deciding leaves the review pending. Closing a pane while a job
 runs leaves it running. **Plugins: Last Background Run** is read-only.
 
-For an approved, unpinned plugin, choose **Check for changes** to see
-what Update would select. If the installed revision, source and approval
-match, Clutch shows **Up to date · Already approved** and keeps any pending
-review intact. It still names the program of a `block`, which you may have
-added or changed since the approval. **Build succeeded** means the build ran successfully for
-that exact revision and approval. For **Build required**, run **Plugins: Build**.
-**Command with arguments** describes a program and its argument list.
+For an approved, unpinned plugin, choose **Check for changes** to see what
+Update would select. If the installed revision, source and approval match,
+Clutch shows **Up to date · Already approved** and keeps any pending review
+intact. It still names the program of a `block`. If that block needs an
+approval, you get a full review instead. **Build succeeded** means the build
+ran successfully for that exact revision and approval. For **Build required**,
+run **Plugins: Build**. **Command with arguments** describes a program and its
+argument list.
 
 **Approved and waiting to apply.** After approving a proposed Install,
 Update or Restore, choose **Recheck Install**, **Recheck Update** or

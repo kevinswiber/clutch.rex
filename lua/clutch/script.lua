@@ -476,8 +476,8 @@ local PROGRAMS = {
 }
 local SYMLINK = ". It's a symbolic link, and Clutch doesn't check what it leads to"
 
--- The block that the spec asks for, also when the revision changes nothing: the spec can have
--- changed since the approval, which doesn't cover it.
+-- The block that the spec asks for, also when the revision changes nothing. An approval covers its
+-- program and its arguments.
 local function show_block(lines, block)
   if not block then
     return
@@ -494,6 +494,9 @@ local function show_block(lines, block)
       block.name
     )
   )
+  if block.arguments then
+    add(lines, "arguments", "Hidden. Check them in your Rex config")
+  end
   local change = PROGRAMS[block.change] or "Could not compare it. Check it in the source repository"
   add(lines, "program", change .. (block.link and SYMLINK or ""))
 end
@@ -675,6 +678,9 @@ function formatters.status(lines, res)
     end
     if p.revision then
       state = state .. ", " .. (p.revision_hold or "revision approved")
+      if p.block_approval then
+        state = state .. ", block not approved: " .. p.block_approval
+      end
     end
     if p.approved_proposal then
       local a = p.approved_proposal

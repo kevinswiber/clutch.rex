@@ -276,11 +276,25 @@ end
 ---@field change? string what the revision does to the program (`Preview.review` adds it)
 ---@field link? boolean the program is a symbolic link in the revision (`Preview.review` adds it)
 
+--- The command of a block, with the program as the spec gives its path.
+---@param spec ClutchBlockCheck
+---@return string[]
+local function command_of(spec)
+  return { spec.program, unpack(spec.args) }
+end
+
 --- The block that `plugin`'s spec asks for, or nil without one. Reads nothing on disk, and says
 --- nothing about whether the block starts now. A review is saved in a job record, so nothing from
 --- the arguments, the environment, the settings, or a program path that isn't valid goes in it.
+---
+--- The second result is the command that revision approval asks about, with the arguments, from the
+--- same reading of the field. It never goes in a review. Nil when no block of `plugin` could start:
+--- without one, when it isn't valid, and on Windows. A Rex without `rex.plugin` still gives it,
+--- since the `rex` that runs an operation and the server can be different versions, and the server
+--- can get Rex 1.1 after the approval.
 ---@param plugin table
 ---@return ClutchNamedBlock?
+---@return string[]? command
 function M.named(plugin)
   if plugin.block == nil or plugin.block == false then
     return nil
@@ -293,7 +307,8 @@ function M.named(plugin)
   if bad_name then
     return { reason = bad_name }
   end
-  return { name = name, program = spec.program, arguments = #spec.args > 0 or nil }
+  return { name = name, program = spec.program, arguments = #spec.args > 0 or nil },
+    not Platform.windows and command_of(spec) or nil
 end
 
 --- Judge the records on disk at declaration, shared by the blocks in this pass.
@@ -332,7 +347,8 @@ end
 --- block or none. The name comes from the plugin's name in lower case, and plugin names are one
 --- name in any letter case, so that is always the same plugin.
 --- Otherwise the checks go in this order: the spec, the system, Rex, the plugin's state
---- (installed, `cond`, held back, the lockfile), its build, the program on disk, and the name.
+--- (installed, `cond`, held back, the lockfile), its approval, its build, the program on disk, and
+--- the name.
 --- Only `strict_lockfile` and revision approval start processes here, to check a plugin the load
 --- hasn't loaded.
 ---@param plugin table
@@ -396,6 +412,16 @@ function M.plan(plugin, loader, builds)
     local ok, err = Strict.check(plugin)
     if not ok then
       return refuse(err)
+    end
+  end
+  -- The user decides about the block along with the revision, and it has a grant of its own. The
+  -- strict check set the commit, also for a plugin that this load loaded. No approval covers a
+  -- block whose name Rex would refuse, and the end of this function says what is wrong with it.
+  if not bad_name then
+    local allowed, unapproved =
+      Config.time_checkout(Approval.check_block, plugin, plugin._.revision_verified, nil, command_of(spec))
+    if not allowed then
+      return refuse(unapproved, true)
     end
   end
   local rec

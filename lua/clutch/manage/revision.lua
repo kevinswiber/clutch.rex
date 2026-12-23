@@ -1,6 +1,7 @@
 -- Review Git objects and make a separate decision. All actions run
 -- under the same operation lock as Install, Update, Restore and Build.
 local Approval = require("clutch.manage.approval")
+local Block = require("clutch.core.block")
 local Builds = require("clutch.manage.builds")
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
@@ -99,6 +100,7 @@ end
 
 -- Resolve on every approval, under the operation lock. Identity and source
 -- checks on the applying operation are independent of this resolution.
+-- `compare` is the block that a review names and its command, or nil to only resolve.
 local function candidate(plugin, kind, compare, stage, check_job)
   if not Git.validate_url(plugin.url) then
     return nil, "Invalid plugin source"
@@ -119,7 +121,8 @@ local function candidate(plugin, kind, compare, stage, check_job)
         or (current == commit and (kind ~= "update" or Git.incomplete_reason(plugin) ~= nil))
         or not Git.origin_matches(plugin)
         or not Approval.check(plugin, current)
-      return Preview.review(repo, current, commit, full)
+        or not Approval.check_block(plugin, current, nil, compare.command)
+      return Preview.review(repo, current, commit, full, compare.block)
     end
     return { current = current, target = commit }
   end
@@ -238,11 +241,14 @@ function M.run(opts, stage, check_job, run_build)
     return fail("Choose one managed Git plugin for revision approval")
   end
   if opts.action == "review" then
-    local preview, reason = candidate(plugin, opts.target, true, stage, check_job)
+    -- Read the spec's block once, so that the approval covers the command the review names.
+    local block, command = Block.named(plugin)
+    local compare = { block = block or false, command = command or false }
+    local preview, reason = candidate(plugin, opts.target, compare, stage, check_job)
     if not preview then
       return fail(reason)
     end
-    local token, err, display = Approval.review(plugin, opts.target, preview, opts.job)
+    local token, err, display = Approval.review(plugin, opts.target, preview, opts.job, compare.command)
     if err or (not token and not preview.up_to_date and not preview.approved_for) then
       return fail(err or "Could not record the review")
     end
@@ -286,7 +292,7 @@ function M.run(opts, stage, check_job, run_build)
       ok, err = Approval.skip(plugin, record)
     else
       Progress.emit("rechecking", plugin.name)
-      local result, reason = candidate(plugin, summary.target, false, stage, check_job)
+      local result, reason = candidate(plugin, summary.target, nil, stage, check_job)
       if not result then
         return fail(reason)
       end

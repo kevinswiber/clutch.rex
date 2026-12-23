@@ -411,7 +411,7 @@ local function status_table(res)
   end)
 
   local items, counts, order = {}, {}, {}
-  local dependency_notes = false
+  local dependency_notes, block_approvals = false, false
   for _, e in ipairs(plugins) do
     local p = e.p
     if not counts[e.label] then
@@ -439,6 +439,11 @@ local function status_table(res)
     for _, message in ipairs(list(p.dependency_notes)) do
       dependency_notes = true
       items[#items + 1] = { text = string.rep(" ", 13) .. one_line(message), indent = 13 }
+    end
+    -- The plugin itself can be fine, or wait for something else.
+    if p.block_approval then
+      block_approvals = true
+      items[#items + 1] = { text = string.rep(" ", 13) .. one_line(p.block_approval), indent = 13 }
     end
   end
   if #plugins > 0 and (#disabled > 0 or #unused > 0) then
@@ -480,7 +485,7 @@ local function status_table(res)
     view.headline = view.headline .. " · " .. #unused .. " unused"
   end
   local worst = plugins[1].rank
-  view.mark = (worst <= 2 and "fail") or ((worst <= 5 or dependency_notes) and "warn") or "ok"
+  view.mark = (worst <= 2 and "fail") or ((worst <= 5 or dependency_notes or block_approvals) and "warn") or "ok"
   return view
 end
 
@@ -612,6 +617,13 @@ local function status_plugin(res, name)
       "build",
       "last ran at " .. one_line(p.build.commit) .. (p.build.adopted and " (assumed: not run by clutch.rex)" or "")
     )
+  end
+  -- Read from disk. The last config load can have decided the same, which the next line then says.
+  if p.block_approval and not (type(p.block) == "table" and p.block.reason == p.block_approval) then
+    fact("block", one_line(p.block_approval), "yellow")
+  end
+  if p.block_approval and not view.mark then
+    view.mark, view.headline = "warn", p.needs_block_approval and "Its block needs approval" or "Check its block"
   end
   -- What the last config load did with its block program. Health asks Rex whether it runs.
   if type(p.block) == "table" and p.block.declared then

@@ -360,7 +360,8 @@ local function changes(dir, preview, review, program)
   return preview
 end
 
-function M.review(plugin, current, target, from_empty)
+---@param block? ClutchNamedBlock|false what the spec's block is, when the caller read it already
+function M.review(plugin, current, target, from_empty, block)
   local preview = {
     name = plugin.name,
     host = M.host(),
@@ -372,13 +373,15 @@ function M.review(plugin, current, target, from_empty)
     changes = {},
   }
   preview.up_to_date = current == target and not from_empty or nil
-  local block = Block.named(plugin)
+  if block == nil then
+    block = Block.named(plugin)
+  end
   local program = block and block.program
   if block and program then
     block.change, block.link = program_change(plugin.dir, preview, program)
     block.program = reveal(program)
   end
-  preview.block = block
+  preview.block = block or nil
   if preview.up_to_date then
     return preview
   end

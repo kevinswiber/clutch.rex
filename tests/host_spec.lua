@@ -617,6 +617,57 @@ T.test("review queue prioritizes pending decisions and only offers a bound Build
   end)
 end)
 
+T.test("the picker lists the review of a block beside its plugin's build", function()
+  fixture(function(f)
+    f.no_pane = true
+    local plugin = {
+      name = "both",
+      installed = true,
+      revision = true,
+      revision_grant = ("a"):rep(64),
+      has_build = true,
+      needs_build = "pending",
+      block_approval = "Block approval required",
+      needs_block_approval = true,
+    }
+    f.replace(Manage, "status", function()
+      f.on_host()
+      return { root = "/plugins", to_clean = {}, review_site = "site", plugins = { plugin } }
+    end)
+    local menu
+    f.run("clutch_revision", {
+      "remote",
+      function(shown)
+        menu = shown
+        return shown.items[1].id
+      end,
+    })
+    eq(#menu.items, 2)
+    eq(menu.items[1].title, "Review installed · both")
+    eq(menu.items[1].subtitle, "Block approval required")
+    eq(menu.items[1].detail, "block needs approval")
+    eq(menu.items[2].title, "Build approved revision · both")
+    eq(menu.items[2].subtitle, "pending")
+    eq(menu.items[2].detail, "needs build")
+    eq(f.jobs[1].args.action, "review")
+    eq(f.jobs[1].args.target, "current")
+
+    -- No review can settle a command that is too long, so none is due. One can still be started.
+    plugin.needs_build, plugin.needs_block_approval, plugin.block_approval = nil, nil, "too long"
+    f.run("clutch_revision", {
+      "remote",
+      function(shown)
+        menu = shown
+        return nil
+      end,
+    })
+    eq(#menu.items, 1)
+    eq(menu.items[1].title, "Check for changes · both")
+    eq(menu.items[1].subtitle, "too long")
+    eq(menu.items[1].detail, "check block")
+  end)
+end)
+
 T.test("the picker keeps a deferred build and an approved update on the same plugin distinct", function()
   fixture(function(f)
     f.no_pane = true

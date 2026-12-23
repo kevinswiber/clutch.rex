@@ -38,9 +38,11 @@ function M.tasks(plugins, include_optional)
       local hint, operation = M.proposal_label(p)
       if not p.installed and not hint then
         add(p, "reviews", "install", "Review install", 1)
-      elseif p.installed and p.needs_approval then
+      elseif p.installed and (p.needs_approval or p.needs_block_approval) then
         add(p, "reviews", "current", "Review installed", 1)
-      elseif
+      end
+      -- A block's own review doesn't hold the plugin, so its build can be due as well.
+      if
         p.installed
         and p.needs_build
         and p.revision_grant
@@ -184,6 +186,9 @@ local function decide(view, data, keys, manual_job)
     }
     if p.block and p.block.program then
       confirm[#confirm + 1] = { text = "Block program: " .. p.block.program, literal = true }
+      if p.block.arguments then
+        confirm[#confirm + 1] = "Block arguments: hidden. Check them in your Rex config."
+      end
     end
     confirm[#confirm + 1] = ""
     confirm[#confirm + 1] = "Reload can activate installed code. Builds and checkout changes require another action."
@@ -227,6 +232,9 @@ function M.outcome(data, action, plugin, changed, unavailable)
   end
   if p.has_build and p.needs_build then
     return prefix .. "Build required.", true
+  end
+  if p.block_approval then
+    return prefix .. p.block_approval
   end
   if p.error or p.dependency_hold or p.held_back then
     return prefix .. tostring(p.error or p.dependency_hold or p.held_back_reason or "Held back. Check Plugins: Status.")

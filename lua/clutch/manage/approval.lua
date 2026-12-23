@@ -59,6 +59,28 @@ function M.build_id(build)
   return digest(table.concat(parts))
 end
 
+--- A digest of the command that the spec's `block` has Rex run: the program and its arguments. The
+--- environment and the settings aren't in it. They are the program's own configuration, as the
+--- docs say, and nothing in a build corresponds to them.
+---@param plugin table
+---@param command? string[]|false from an earlier reading of the spec (`Block.named`), false when it
+--- gave none; nil reads the spec now
+---@return string? id nil when no block needs an approval, and with a reason when it can't get one
+---@return string? reason
+local function block_id(plugin, command)
+  if command == nil then
+    command = select(2, require("clutch.core.block").named(plugin))
+  end
+  if not command then
+    return nil, nil
+  end
+  local id = digest(fields("block-v1", unpack(command)))
+  if not id then
+    return nil, "The block's command is too long to approve (over 16 KiB). Shorten `block.args`, or set `block = false`"
+  end
+  return id, nil
+end
+
 local function scope(plugin)
   return fields("revision-v1", Config.options.root, Config.options.state_dir, plugin.name)
 end
@@ -110,6 +132,20 @@ local NO_APPROVAL = "Revision approval required. Review this plugin on this host
 
 function M.missing(reason)
   return reason == NO_APPROVAL
+end
+
+-- What to review for a block, by the operation that wants its commit.
+local REVIEWS = { install = "the install", update = "the update", restore = "the restore" }
+
+local function no_block_approval(operation)
+  return "Block approval required. Review "
+    .. (REVIEWS[operation] or "the installed revision")
+    .. " on this host, or set `block = false`"
+end
+
+--- Whether `reason`, from `M.check_block` without an operation, is one that a review can settle.
+function M.missing_block(reason)
+  return reason == no_block_approval()
 end
 
 local function read(plugin)
@@ -167,6 +203,16 @@ local function key(plugin, record, commit)
   return id, why, build
 end
 
+--- The grant that lets the block start, next to the grant `id` of its revision, which binds the
+--- installation, the source, the commit, and the build. A grant of its own, so that a block
+--- without one stops alone, and `block = false` never needs a decision.
+---@param id string the revision's grant
+---@param block string from `block_id`
+---@return string
+local function block_grant(id, block)
+  return Sha.hex(fields("block-grant-v1", id, block))
+end
+
 function M.check(plugin, commit)
   if not M.required(plugin) then
     return true
@@ -182,6 +228,40 @@ function M.check(plugin, commit)
   return true, nil, id
 end
 
+--- Whether the spec's block may run from `commit`, for a plugin whose revision `M.check` allows.
+--- The declaration asks it for the commit that is checked out. An operation asks it before it puts
+--- another commit in place, since Rex restarts a running block by itself when its program changed
+--- (docs/decisions.md 46). True without a block.
+---@param plugin table
+---@param commit string?
+---@param operation? "install"|"update"|"restore" what the reason tells the user to review
+---@param command? string[]|false see `block_id`
+---@return boolean ok
+---@return string? reason
+---@return string? grant the block's
+function M.check_block(plugin, commit, operation, command)
+  if not M.required(plugin) then
+    return true
+  end
+  local block, too_long = block_id(plugin, command)
+  if not block then
+    return too_long == nil, too_long
+  end
+  local record, err = read(plugin)
+  if not record then
+    return false, err
+  end
+  local id, reason = key(plugin, record, commit)
+  if not id or not record.grants[id] then
+    return false, reason or NO_APPROVAL
+  end
+  local grant = block_grant(id, block)
+  if not record.grants[grant] then
+    return false, no_block_approval(operation)
+  end
+  return true, nil, grant
+end
+
 -- A display hint must still have a real grant for the exact build, source,
 -- installation and commit. Also bind it to the starting checkout and the
 -- local selectors that picked the proposal. Never use it for authorization.
@@ -195,7 +275,8 @@ function M.proposal_id(plugin, target, current, commit, pin)
     end
   end
   local _, _, grant = M.check(plugin, commit)
-  if grant then
+  local block_ok, _, block = M.check_block(plugin, commit)
+  if grant and block_ok then
     return digest(
       fields(
         "proposal-v1",
@@ -208,7 +289,7 @@ function M.proposal_id(plugin, target, current, commit, pin)
         plugin.commit or "",
         type(plugin.version),
         tostring(plugin.version or "")
-      )
+      ) .. (block and fields(block) or "")
     )
   end
 end
@@ -271,8 +352,8 @@ function M.needs_build(rec, id, head)
   end
 end
 
-local function expected(id, target, current)
-  return Sha.hex(fields(id, target, current or "missing"))
+local function expected(id, target, current, block)
+  return Sha.hex(fields(id, target, current or "missing") .. (block and fields(block) or ""))
 end
 
 -- Bind the exact bytes displayed by a pane to this job and the normal
@@ -284,8 +365,9 @@ function M.pane_token(job, nonce, body)
   return Sha.hex(fields("pane-v1", job, nonce, body))
 end
 
---- Reports for unchanged or already approved proposals need no decision token.
-function M.review(plugin, target, preview, job)
+--- Reports for unchanged or already approved proposals need no decision token. `command` is from the
+--- reading of the spec's block that `preview` names (see `block_id`), so the token covers that one.
+function M.review(plugin, target, preview, job, command)
   local record, reason, missing = read(plugin)
   if missing then
     record = fresh(plugin, preview.host)
@@ -296,12 +378,18 @@ function M.review(plugin, target, preview, job)
   if not id then
     return nil, why
   end
+  local block, no_block = block_id(plugin, command)
+  if no_block then
+    return nil, no_block
+  end
+  block = block and block_grant(id, block)
+  local approved = record.grants[id] and (not block or record.grants[block])
   preview.build_id = build
   preview.submodules = plugin.submodules ~= false
   if preview.up_to_date then
     -- Recheck the grant and checkout after fetching and removing private refs.
     if
-      not record.grants[id]
+      not approved
       or Git.current_commit(plugin.dir) ~= preview.target
       or Git.incomplete_reason(plugin)
       or not Git.origin_matches(plugin)
@@ -321,10 +409,10 @@ function M.review(plugin, target, preview, job)
   end
   -- An explicit review of the installed tree (including same-commit
   -- repair and source changes) keeps its existing full review path.
-  if preview.target ~= preview.current and record.grants[id] then
+  if preview.target ~= preview.current and approved then
     preview.approved_for = target
   end
-  local bound = expected(id, target, preview.current)
+  local bound = expected(id, target, preview.current, block)
   local token = Sha.hex(fields(bound, Git.check_ns(), tostring(os.clock())))
   local display
   if job then
@@ -375,10 +463,18 @@ function M.approve(plugin, record, current, commit)
   if not id then
     return false, err
   end
-  if record.review.expected ~= expected(id, record.review.target, current) then
-    return false, "The checkout, target, source or build changed. Review again"
+  local block, no_block = block_id(plugin)
+  if no_block then
+    return false, no_block
+  end
+  block = block and block_grant(id, block)
+  if record.review.expected ~= expected(id, record.review.target, current, block) then
+    return false, "The checkout, target, source, build or block changed. Review again"
   end
   record.grants[id] = true
+  if block then
+    record.grants[block] = true
+  end
   record.review = nil
   return write(plugin, record)
 end

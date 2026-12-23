@@ -1,5 +1,6 @@
 -- A revision review names the program that the spec has Rex run from the revision (`block`), and
 -- says whether the revision changes it (docs/decisions.md 43 and 46). Nothing here starts one.
+-- tests/revision_block_grant_spec.lua has what an approval of the block allows.
 -- tests/preview_block_spec.lua has the kinds of change.
 local script_path = debug.getinfo(1, "S").source:gsub("^@", "")
 local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."
@@ -12,6 +13,7 @@ package.path = root_dir
   .. package.path
 
 local Fs = require("clutch.core.fs")
+local Platform = require("clutch.core.platform")
 local Script = require("clutch.script")
 local Util = require("clutch.core.util")
 local T = require("helpers.revision").new("rev_block")
@@ -56,6 +58,7 @@ T.test("the first review names the program and shows its text, but not what the 
     "Your Rex config names bin/weather for Rex to run with arguments, as the block clutch.first"
   )
   eq(report(review, "program"), "Part of this revision")
+  eq(report(review, "arguments"), "Hidden. Check them in your Rex config")
   local file = change(review, "bin/weather")
   check(file.diff and table.concat(file.diff.lines, "\n"):find("+ echo sunny", 1, true), Util.inspect(file))
   check(not Util.inspect(review):find(SECRET, 1, true))
@@ -125,7 +128,7 @@ T.test("a block that isn't valid says that no program runs, and the job record d
   eq(report(review, "program"), "")
 end)
 
-T.test("a review without changes still names the program, also one the spec named since the approval", function()
+T.test("a review without changes still names the program, and one that isn't approved gets a full review", function()
   local repo, _, reload, _, spec = T.fixture("same")
   repo.commit("bin/weather", "#!/bin/sh\necho one\n")
   local p = reload()
@@ -133,18 +136,27 @@ T.test("a review without changes still names the program, also one the spec name
   local function review(block)
     spec[1].block = block
     p = reload()
-    local result = T.decide(p, "review", nil, "update")
+    return T.decide(p, "review", nil, "update")
+  end
+  local function up_to_date(result)
     check(result.preview.up_to_date)
     eq(result.token, nil)
     eq(#result.preview.changes, 0)
     return result
   end
-  eq(report(review(nil), "block"), "")
-  local named = review("bin/weather")
+  eq(report(up_to_date(review(nil)), "block"), "")
+  -- On Windows no block starts, so there is nothing to approve.
+  if not Platform.windows then
+    local result = review("bin/weather")
+    check(result.token and result.preview.from_empty, Util.inspect(result))
+    check(change(result, "bin/weather").diff)
+    T.decide(p, "approve", result.token)
+  end
+  local named = up_to_date(review("bin/weather"))
   eq(report(named, "block"), "Your Rex config names bin/weather for Rex to run, as the block clutch.same")
   eq(report(named, "program"), "Part of this revision")
   check(report(review("bin/built"), "program"):find("^This commit has no file of that name"))
-  check(report(review({ program = 1 }), "block"):find("^No program runs"))
+  check(report(up_to_date(review({ program = 1 })), "block"):find("^No program runs"))
 end)
 
 T.finish()

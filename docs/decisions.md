@@ -4179,11 +4179,31 @@ the program new, removed, or absent could be wrong. A path that isn't ASCII
 and isn't in the commit counts as unknown for a similar reason: macOS takes
 two spellings of an accented letter for one name. Show the program's text with the
 build files, within the same limits. A check that finds the checkout already
-approved and up to date names the program too, since the spec can have changed
-since the approval. Never show its arguments, environment, or settings. When
-the field isn't valid, name only the part that is wrong, since the full reason
-quotes the spec and a review is saved. The grant stays as it was. It covers the
-commit that holds the program and the build steps, and not the `block` field.
+approved and up to date names the program too. Never show its arguments,
+environment, or settings. Say that there are arguments, so that the user checks
+them in the config. When the field isn't valid, name only the part that is wrong,
+since the full reason quotes the spec and a review is saved.
+
+Approving such a revision also approves the block, with a second grant in the
+same record. It hashes the revision's grant with a digest of the program and
+its arguments. An argument can pick another file of the commit, so it decides
+what starts as much as the path does. Leave out the environment and the
+settings. They are the program's own configuration, and `build` has nothing
+like them. A review reads the field once and binds the command that it names,
+and the declaration asks about the exact command that Rex gets. Without the block's grant,
+withhold the block and leave the plugin alone. Its Lua, its build, and the
+grant they use don't depend on it, and turning a block off never needs a
+decision. The review, the declaration, the operations, Status, and the display
+hint all ask one function which command needs a grant. A block that isn't valid
+has none, and neither has one on Windows, where none starts. A Rex without
+`rex.plugin` makes no difference, since the `rex` that runs an operation and
+the server can be different versions. A command over the 16 KiB limit can't be
+approved, like a build that is too long. Shorten it or turn the block off.
+
+Install, Update, and Restore need both grants before they put another commit in
+place. Rex restarts a running block by itself when its program changes, before
+the reload or without one (decision 46). At the commit that is already checked
+out, only the revision's grant counts, so a run with nothing to do doesn't fail.
 
 After approval, read the selected server's status following reload even
 if focus moved. Keep the completed job's result if status is unavailable
@@ -4218,15 +4238,23 @@ Require a separate digest for managed shell hooks even under `shell = true`.
 code that may never have been reviewed. Applying a moving selector with
 the user's last approved commit would hide newer changes. Instead, refuse
 the new commit and let the user review it or explicitly choose an earlier
-approved one.
+approved one. Adding the block to the revision's own hash would hold the
+plugin's Lua when only the block changed, and ask for a rebuild that changes
+nothing, since the build record is bound to that hash.
 
-**Trade-offs.** Enabling the policy on an existing installation can hold
-every managed plugin at once. Checking the working tree at startup costs
-local Git calls. Review and approval can each need a temporary clone.
-A `block` added or changed after an approval starts a program from the approved
-commit that no review named. The policy assumes that the user's config, state,
-local tools and machine are trusted. Approved code retains its usual privileges. A reload cannot
-recall code already running. See [the migration steps](operations.md#approving-plugin-revisions).
+**Trade-offs.** Enabling the policy on an existing installation can hold every
+managed plugin at once. Checking the working tree at startup costs local Git
+calls. Review and approval can each need a temporary clone. Going back to a
+commit that was approved before its block existed needs a review, or
+`block = false`. The block's grant is about the command in the spec that Clutch
+reads. A server can still run another one: from a config that was edited and not
+reloaded, from a first `setup()` with another block, or from an entry of the
+config's own. Rex doesn't say which command it runs. Nor does the grant cover
+a program that a build or a person rewrites at the same commit. The policy
+assumes that the user's config, state, local tools and machine are trusted.
+Approved code retains its usual privileges. A reload cannot recall code
+already running. See [the migration
+steps](operations.md#approving-plugin-revisions).
 
 **Revisit if** Rex provides a way to run approved plugins with fewer
 privileges, or installations need portable grants across hosts.
@@ -4469,6 +4497,8 @@ with Git 2.55 and without clutch.rex):
   (`Builds.exempt`: a local checkout, `dev`, a symbolic link) needs no record. `strict_lockfile`
   and revision approval check a block plugin that the config load hasn't loaded, such as a lazy
   one, at the declaration. They do so even when a metadata read verified it earlier in the load.
+  Revision approval also asks for the block's own grant (decision 43). Without it only the block
+  is refused, and Health warns.
 - The pass reads `builds.json` once, when a plugin first needs it, and judges each build by that
   copy, not by the records the load read at its start. A run may have started or failed a build
   since. The record must match the build step and the checked-out commit. When the file can't be
@@ -4515,7 +4545,9 @@ with Git 2.55 and without clutch.rex):
   It does so for a block that Rex calls starting, too.
 - A session host already asks `server.status` to check the connection. Health uses that answer
   there and doesn't ask again.
-- A revision review names the program and says whether the revision changes it (decision 43).
+- A revision review names the program and says whether the revision changes it. Its approval covers
+  the program and the arguments, and an operation needs it before it moves the checkout, because of
+  Rex's poll (decision 43).
 - The config-load record gets a line for each declared block, after `rex.plugin` returned. The
   line holds the plugin, the block's name and the program, not the arguments. Sixty-four
   arguments of 4 KiB each would make the record too large to hash within the load's five seconds.
