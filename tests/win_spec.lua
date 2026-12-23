@@ -301,8 +301,8 @@ T.test("removing takes one name: never what a link points to or what a directory
   T.assert_eq(Fs.read_file(Util.join(link, "keep.txt")), "keep", "the link works")
 
   --- Remove `path` as on Windows, with `listings` as what each listing in turn shows (the last
-  --- one again).
-  local function remove(path, listings)
+  --- one again) and `rmdir` as what `rmdir` does before it reports success.
+  local function remove(path, listings, rmdir)
     local ran, asked = {}, 0
     local ok, err
     on(true, {}, function()
@@ -313,6 +313,9 @@ T.test("removing takes one name: never what a link points to or what a directory
           return ok_result(utf16(listings and (listings[asked] or listings[#listings]) or LISTING))
         end
         ran[#ran + 1] = line
+        if rmdir then
+          rmdir()
+        end
         return ok_result("")
       end, function()
         ok, err = Win.remove(path)
@@ -331,7 +334,15 @@ T.test("removing takes one name: never what a link points to or what a directory
     ok, err, ran = remove(Util.join(dir, "b [x].txt"))
     T.assert_true(ok, err)
     T.assert_eq(ran, "", "a file")
-    ok, err, ran = remove(Util.join(dir, "plain"))
+    -- `rmdir` and `if exist` both find nothing at a path that is too long for them.
+    ok, err = remove(Util.join(dir, "plain"))
+    T.assert_eq(ok, false, "a directory that is still there wasn't removed, whatever cmd says")
+    T.assert_true(err and err:find("it is still there", 1, true), tostring(err))
+    T.assert_eq(Fs.read_file(Util.join(dir, "plain", "inner.txt")), "inner")
+    ok, err, ran = remove(Util.join(dir, "plain"), nil, function()
+      assert(os.remove(Util.join(dir, "plain", "inner.txt")))
+      assert(os.remove(Util.join(dir, "plain")))
+    end)
     T.assert_true(ok, err)
     T.assert_eq(ran, "rmdir /s /q !CLUTCH_A!& if exist !CLUTCH_A! (exit 1) else (exit 0)", "a directory")
     ok, err, ran = remove(Util.join(dir, "missing"))
@@ -360,7 +371,6 @@ T.test("removing takes one name: never what a link points to or what a directory
   T.assert_eq(Fs.read_file(Util.join(target, "keep.txt")), "keep", "what it pointed to is whole")
   T.assert_eq(Fs.exists(Util.join(dir, "b [x].txt")), false)
   T.assert_eq(Fs.read_file(Util.join(dir, "note", "theirs.txt")), "theirs", "nothing inside a directory was removed")
-  T.assert_eq(Fs.read_file(Util.join(dir, "plain", "inner.txt")), "inner", "the stand-in ran no rmdir")
 end)
 
 T.test("rm_rf refuses a drive, a share, and the home directory in any letter case", function()
@@ -995,6 +1005,49 @@ T.test("Windows starts both pane viewers directly, even with spaces in the CLI p
   Git.log, Process.find_git, Process.has_console = log, find, console
   T.assert_true(ran, code)
   T.assert_true(table.concat(output):find("local commit", 1, true))
+end)
+
+T.test("cmd finding no directory counts only when Rex finds none either", function()
+  -- What `cmd` answers for a path that is too long for it, or on a share it can't reach.
+  local none = ok_result(utf16("*l\r\n*d\r\n*f\r\n*e none\r\n"))
+  local dir = Util.join(T.tmp, "beyond cmd")
+  Fs.mkdir_p(Util.join(dir, "empty"))
+  Fs.write_file(Util.join(dir, "file"), "x")
+  local ran = {}
+  local open = io.open
+  local ok, err = pcall(on, true, {}, function()
+    with_commands(function(argv)
+      ran[#ran + 1] = line_of(argv)
+      return none
+    end, function()
+      local entries, lerr = Win.list(dir)
+      T.assert_eq(entries, nil, "the directory is there")
+      T.assert_true(lerr and lerr:find("may be too long", 1, true), tostring(lerr))
+      T.assert_eq((Win.remove(Util.join(dir, "file"))), false, "what it holds is unknown, so not gone")
+      local gone, rerr = Win.rmdir(Util.join(dir, "empty"))
+      T.assert_eq(gone, false)
+      T.assert_true(rerr and rerr:find("may be too long", 1, true), tostring(rerr))
+      T.assert_eq(#assert(Win.list(Util.join(dir, "gone"))), 0, "nothing for either: no entries")
+
+      local share = "//server/share/plugins"
+      rawset(io, "open", function(name, mode)
+        if name:sub(1, #share) == share then
+          return nil, name .. ": The network path was not found.", 53
+        end
+        return open(name, mode)
+      end)
+      entries, lerr = Win.list(share)
+      T.assert_eq(entries, nil, "a share that is out of reach isn't empty")
+      T.assert_true(lerr and lerr:find("network path was not found", 1, true), tostring(lerr))
+      T.assert_eq((Win.remove(share .. "/a.rex")), false)
+    end)
+  end)
+  rawset(io, "open", open)
+  T.assert_true(ok, err)
+  for _, line in ipairs(ran) do
+    T.assert_true(is_listing(line), "nothing but listings ran: " .. line)
+  end
+  T.assert_eq(Fs.read_file(Util.join(dir, "file")), "x")
 end)
 
 T.test("the operation lock's helper on Windows is cmd", function()
