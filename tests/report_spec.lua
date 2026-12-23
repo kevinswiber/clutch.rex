@@ -980,7 +980,7 @@ T.test("report: status of one plugin says what the config load did with its bloc
     text,
     table.concat({
       "  state      loaded in 1.23ms (at startup)",
-      "  block      clutch.alpha declared (bin/alpha); rex server status shows whether it runs",
+      "  block      clutch.alpha declared (bin/alpha). Plugins: Health Check says whether it runs",
       "  commit     abc1234 on main",
       "  source     https://example.test/alpha",
       "  directory  /p/alpha",
@@ -1044,7 +1044,7 @@ T.test("report: health warns about a block that is wrong and notes one this Rex 
   local health = Manage.health()
   local found = {}
   for _, c in ipairs(health.checks) do
-    if c.detail:find("^block ") then
+    if c.detail:find("^block ") or c.detail:find("^can't tell whether Rex runs the block") then
       found[#found + 1] = c.level .. " " .. c.label .. ": " .. c.detail
     end
   end
@@ -1052,6 +1052,8 @@ T.test("report: health warns about a block that is wrong and notes one this Rex 
   assert_eq(
     table.concat(found, "\n"),
     table.concat({
+      "info fine: can't tell whether Rex runs the block: only the server that loaded the config knows. "
+        .. "Run `rex do clutch_health --json` on it",
       "info old: block not declared: needs Rex 1.1 or later, which has `rex.plugin`",
       "warn wrong: block not declared: program `bin/p` is a directory",
     }, "\n")

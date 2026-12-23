@@ -152,15 +152,18 @@ end
 --- `block` in one shape, or nil and why it can't be declared. Reads nothing on disk.
 ---@param block any `plugin.block`, neither nil nor false
 ---@return ClutchBlockCheck?
----@return string? reason
+---@return string? reason for the user's own screen: it can quote the spec
+---@return string? at which part is wrong, in words that quote nothing from the spec
 local function check(block)
   if block == true then
-    return nil, "`block = true` is reserved for a later version. Give the program's path"
+    return nil,
+      "`block = true` is reserved for a later version. Give the program's path",
+      "It should be a path or a table"
   end
   if type(block) == "string" then
     block = { program = block }
   elseif type(block) ~= "table" then
-    return nil, "`block` should be a string or a table, not a " .. type(block)
+    return nil, "`block` should be a string or a table, not a " .. type(block), "It should be a path or a table"
   end
   local unknown = {}
   for k in pairs(block) do
@@ -170,15 +173,17 @@ local function check(block)
   end
   if #unknown > 0 then
     table.sort(unknown)
-    return nil, "unknown block field `" .. unknown[1] .. "`"
+    return nil, "unknown block field `" .. unknown[1] .. "`", "It has a field clutch.rex doesn't know"
   end
 
   local program = block.program
   if type(program) ~= "string" or program == "" then
-    return nil, "`block.program` should be the program's path inside the plugin, such as `bin/name`"
+    return nil,
+      "`block.program` should be the program's path inside the plugin, such as `bin/name`",
+      "Check `block.program`"
   end
   if #program > MAX_PROGRAM then
-    return nil, ("the program's path is longer than %d bytes"):format(MAX_PROGRAM)
+    return nil, ("the program's path is longer than %d bytes"):format(MAX_PROGRAM), "Check `block.program`"
   end
   -- `Util.norm` catches `//` and a closing `/`. Nothing else here refuses `.`.
   local plain = Spec.is_safe_rel_path(program) and Util.norm(program) == program
@@ -191,13 +196,14 @@ local function check(block)
     return nil,
       ("`%s` isn't a plain relative path inside the plugin. Leave out a leading `/`, `~`, `.`, `..`, `.git` and backslashes"):format(
         shown(program)
-      )
+      ),
+      "Check `block.program`"
   end
 
   local args = {}
   if block.args ~= nil then
     if not Util.is_list(block.args) then
-      return nil, "`block.args` should be a list of strings"
+      return nil, "`block.args` should be a list of strings", "Check `block.args`"
     end
     -- `Util.is_list` compares the number of keys with `#`, which a table with holes can pass. Count
     -- the keys and look up every index up to that count.
@@ -206,16 +212,17 @@ local function check(block)
       count = count + 1
     end
     if count > MAX_ARGS then
-      return nil, ("`block.args` has more than %d arguments"):format(MAX_ARGS)
+      return nil, ("`block.args` has more than %d arguments"):format(MAX_ARGS), "Check `block.args`"
     end
     for i = 1, count do
       local value = block.args[i]
       if value == nil then
-        return nil, "`block.args` should be a list of strings"
+        return nil, "`block.args` should be a list of strings", "Check `block.args`"
       end
       if type(value) ~= "string" or #value > MAX_ARG or value:find("\0", 1, true) then
         return nil,
-          ("argument %d of `block.args` should be a string of at most %d bytes with no NUL"):format(i, MAX_ARG)
+          ("argument %d of `block.args` should be a string of at most %d bytes with no NUL"):format(i, MAX_ARG),
+          "Check `block.args`"
       end
       args[i] = value
     end
@@ -224,7 +231,7 @@ local function check(block)
   local env = {}
   if block.env ~= nil then
     if type(block.env) ~= "table" then
-      return nil, "`block.env` should be a table of names and strings"
+      return nil, "`block.env` should be a table of names and strings", "Check `block.env`"
     end
     local names = {}
     for k in pairs(block.env) do
@@ -236,10 +243,10 @@ local function check(block)
     for _, k in ipairs(names) do
       local value = block.env[k]
       if type(k) ~= "string" or not k:match("^[A-Za-z_][A-Za-z0-9_]*$") then
-        return nil, ("`block.env` has a name Rex can't pass on: `%s`"):format(shown(k))
+        return nil, ("`block.env` has a name Rex can't pass on: `%s`"):format(shown(k)), "Check `block.env`"
       end
       if type(value) ~= "string" or value:find("\0", 1, true) then
-        return nil, ("`block.env.%s` should be a string with no NUL"):format(k)
+        return nil, ("`block.env.%s` should be a string with no NUL"):format(k), "Check `block.env`"
       end
       env[k] = value
     end
@@ -249,13 +256,44 @@ local function check(block)
   if block.settings ~= nil then
     local clean = type(block.settings) == "table" and Spec.sanitize_plain_data(block.settings) or nil
     if not clean or not finite(clean) then
-      return nil, "`block.settings` should be a table of plain data: tables, strings, finite numbers and booleans"
+      return nil,
+        "`block.settings` should be a table of plain data: tables, strings, finite numbers and booleans",
+        "Check `block.settings`"
     end
     if next(clean) ~= nil then
       settings = clean
     end
   end
   return { program = program, args = args, env = env, settings = settings }, nil
+end
+
+--- The block a spec asks for, for someone who decides about a revision of its plugin.
+---@class ClutchNamedBlock
+---@field name? string the name Rex would know it by
+---@field program? string its path inside the plugin
+---@field arguments? boolean it gets arguments
+---@field reason? string what is wrong with it, when it can't be declared; then the rest is missing
+---@field change? string what the revision does to the program (`Preview.review` adds it)
+---@field link? boolean the program is a symbolic link in the revision (`Preview.review` adds it)
+
+--- The block that `plugin`'s spec asks for, or nil without one. Reads nothing on disk, and says
+--- nothing about whether the block starts now. A review is saved in a job record, so nothing from
+--- the arguments, the environment, the settings, or a program path that isn't valid goes in it.
+---@param plugin table
+---@return ClutchNamedBlock?
+function M.named(plugin)
+  if plugin.block == nil or plugin.block == false then
+    return nil
+  end
+  local spec, _, at = check(plugin.block)
+  if not spec then
+    return { reason = at }
+  end
+  local name, bad_name = M.name(plugin)
+  if bad_name then
+    return { reason = bad_name }
+  end
+  return { name = name, program = spec.program, arguments = #spec.args > 0 or nil }
 end
 
 --- Judge the records on disk at declaration, shared by the blocks in this pass.
@@ -480,6 +518,147 @@ function M.declare_all(loader)
       ("Not starting the blocks of %s: %s. Their Lua loads as usual."):format(table.concat(unsupported, ", "), why)
     )
   end
+end
+
+--- What Rex answered about the blocks it runs: `server.status`'s `plugins`, or why it can't be
+--- told and how much that matters.
+---@class ClutchBlockAnswer
+---@field plugins? any[] as Rex gave them, unchecked
+---@field reason? string
+---@field level? "info"|"warn"
+
+--- Ask Rex which blocks it runs. Only an action can (`ctx`, its context): the server that runs it
+--- is the one whose config load declared the blocks. Not when `ctx.server` is set, though. Then
+--- `rex.call` goes to another machine, whose blocks aren't these (decision 46).
+---@param ctx? ClutchContext
+---@param status? table this server's `server.status`, when the caller got it for this same request
+---@return ClutchBlockAnswer
+function M.ask(ctx, status)
+  if type(ctx) ~= "table" then
+    return {
+      reason = "only the server that loaded the config knows. Run `rex do clutch_health --json` on it",
+      level = "info",
+    }
+  elseif ctx.server ~= nil then
+    return {
+      reason = "this session is on another Rex server. Run Health Check from a session on this machine",
+      level = "info",
+    }
+  end
+  if not status then
+    local ok, reply, err = pcall(rex.call, "server.status")
+    if not ok or type(reply) ~= "table" then
+      return {
+        reason = "`server.status` failed: " .. shown(not ok and reply or err or "no answer"),
+        level = "warn",
+      }
+    end
+    status = reply
+  end
+  -- Rex leaves the member out when it has no block plugin. So does a Rex that knows of none.
+  if type(status.plugins) ~= "table" then
+    return {
+      reason = "`server.status` listed no block plugins. Rex may have left this one out. "
+        .. "`rex config check` and the server's log may say why",
+      level = "warn",
+    }
+  end
+  return { plugins = status.plugins }
+end
+
+--- Reasons Rex gives while a program is on its way up. They pass within seconds.
+local PASSING = { plugin_starting = "starting", plugin_restarting = "restarting" }
+
+--- `n` as "once" or "N times", or nil when it isn't a positive number.
+---@param n any
+---@return string?
+local function times(n)
+  if type(n) ~= "number" or n < 1 then
+    return nil
+  end
+  return n == 1 and "once" or ("%d times"):format(n)
+end
+
+--- What Health says about a declared block, from what `M.ask` returned. Rex starts a program again
+--- after a crash, with growing pauses, so every line speaks of the moment Rex was asked. Only a
+--- block that Rex lists with a process and with nothing in its way is "ok".
+---@param name string the name the block was declared under
+---@param answer ClutchBlockAnswer
+---@return "ok"|"info"|"warn" level
+---@return string text
+function M.live(name, answer)
+  if not answer.plugins then
+    return answer.level or "warn", "can't tell whether Rex runs the block: " .. tostring(answer.reason)
+  end
+  local entry
+  for _, item in ipairs(answer.plugins) do
+    if type(item) == "table" and item.name == name then
+      entry = item
+      break
+    end
+  end
+  if not entry then
+    return "warn",
+      ("Rex didn't list the block `%s` when it was asked. The config declared it. `rex config check` and the server's log may say why"):format(
+        name
+      )
+  end
+
+  local last = type(entry.last_error) == "table" and entry.last_error or nil
+  local problem = last and type(last.message) == "string" and shown(last.message) or nil
+  if last and problem and type(last.plugin_message) == "string" and last.plugin_message ~= "" then
+    problem = problem .. " (the program said: " .. shown(last.plugin_message) .. ")"
+  end
+  local again = times(entry.restarts)
+  local state = entry.availability
+  if state == nil then
+    if type(entry.pid) ~= "number" then
+      return "warn", "can't tell whether Rex runs the block: Rex listed it without a process or a reason"
+    end
+    local text = ("block running when Rex was asked (pid %d)"):format(entry.pid)
+    if not problem then
+      return "ok", text
+    end
+    -- Rex keeps the last problem after the program runs again. A program that dies every few
+    -- seconds is up in between, so say when it was.
+    local at = type(last) == "table" and type(last.at) == "string" and shown(last.at):gsub("%.%d+", "") or nil
+    return "info",
+      text
+        .. (again and (". Rex has started it again " .. again) or "")
+        .. ". The last problem was"
+        .. (at and (" at " .. at) or "")
+        .. ": "
+        .. problem
+  end
+
+  local why = type(state) == "table" and state.reason or nil
+  local said = type(state) == "table" and (state.message or why) or nil
+  if PASSING[why] then
+    return "info", "block " .. PASSING[why] .. " when Rex was asked. Check again in a moment"
+  elseif type(state) == "table" and state.state == "starting" then
+    return "info",
+      "block starting when Rex was asked: " .. shown(said or "Rex gives no reason") .. ". Check again in a moment"
+  end
+  if why == "plugin_failed" then
+    return "warn",
+      "block not running when Rex was asked, and Rex gave up on it: "
+        .. (problem or "it failed too many times")
+        .. ". Rex tries again when the config reloads or the program's file changes"
+  end
+  if why == "plugin_crashed" then
+    return "warn",
+      "block not running when Rex was asked: "
+        .. (problem or "the plugin crashed")
+        .. ". Rex tries again by itself"
+        .. (again and (", and has " .. again .. " so far") or "")
+        .. ", so this can change"
+  end
+  local text = "block not running when Rex was asked: " .. shown(said or "Rex gives no reason")
+  if why == "plugin_disabled" then
+    -- clutch.rex never declares one that is off, and Rex keeps the first entry with a name.
+    text = text .. (". Look for another `rex.plugin` entry named `%s` in your config"):format(name)
+  end
+  return "warn", text
 end
 
 return M

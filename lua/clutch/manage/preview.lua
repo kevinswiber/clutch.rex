@@ -1,5 +1,6 @@
 -- Compare the Git objects Check fetched, before releasing its temporary refs.
 -- Candidate data never goes through the spec reader or the filesystem loader.
+local Block = require("clutch.core.block")
 local Builds = require("clutch.manage.builds")
 local Config = require("clutch.core.config")
 local Git = require("clutch.manage.git")
@@ -151,7 +152,9 @@ end
 
 -- Review metadata before scripts even when many scripts sort before clutch.lua.
 -- A build can call arbitrary programs. Don't try to parse a shell command here.
-local function priority(path)
+-- `program` is the block program the spec names, which Rex runs. Its text matters as much as a
+-- build file's.
+local function priority(path, program)
   -- A case-insensitive checkout can open Clutch.lua as clutch.lua even on
   -- macOS. Include possible aliases on every host, preserving the Git path.
   local folded = path:lower()
@@ -165,7 +168,8 @@ local function priority(path)
   end
   local name = (path:match("^.*/(.*)$") or path):lower()
   if
-    name == "makefile"
+    (program and program:lower() == folded)
+    or name == "makefile"
     or name == "cmakelists.txt"
     or name == "package.json"
     or name == ".gitmodules"
@@ -222,7 +226,74 @@ local EMPTY = {
   [64] = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
 }
 
-local function changes(dir, preview, review)
+--- What `commit` has at `path`: the mode and object ID of a file or a symbolic link, or false for
+--- neither (nothing, a directory, or a submodule). Nil and a reason when that can't be told: a
+--- file system that ignores case can open another spelling of the path, and one that ignores how
+--- an accent is written can do so for a path that isn't ASCII.
+---@return {mode: string, oid: string}|false|nil entry
+---@return "unknown"|"case"|nil reason
+local function tree_entry(dir, commit, path)
+  -- `ls-tree` can't ignore case. The flag undoes a GIT_LITERAL_PATHSPECS of the user's, which
+  -- would make Git look for the pathspec's own text and find nothing.
+  local res = Git.read_objects(dir, {
+    "--no-literal-pathspecs",
+    "diff-tree",
+    "-r",
+    "--raw",
+    "-z",
+    "--no-abbrev",
+    "--no-renames",
+    "--ignore-submodules=none",
+    EMPTY[#commit],
+    commit,
+    "--",
+    ":(icase,literal)" .. path,
+  }, false, MAX_LIST)
+  if not res or not res.ok or res.truncated then
+    return nil, "unknown"
+  end
+  -- Git for macOS can compose the accents in the path it is given, so it can find another spelling.
+  local ascii = not path:find("[\128-\255]")
+  ---@type {mode: string, oid: string}|false
+  local entry = false
+  for mode, oid, name in res.stdout:gmatch("[^%z]- (%d+) %x+ (%x+) A%z([^%z]+)%z") do
+    if name:sub(1, #path) ~= path then
+      return nil, ascii and "case" or "unknown"
+    elseif name == path and mode ~= "160000" then
+      entry = { mode = mode, oid = oid }
+    end
+  end
+  if not entry and not ascii then
+    return nil, "unknown"
+  end
+  return entry
+end
+
+--- What the revision does to the block program at `path`, and whether it is a symbolic link
+--- there. The change list can be cut short, and it never says that a file stayed as it was.
+---@return string change
+---@return boolean? link
+local function program_change(dir, preview, path)
+  local new, reason = tree_entry(dir, preview.target, path)
+  if new == nil then
+    return reason or "unknown"
+  end
+  local link = new and new.mode == "120000" or nil
+  if preview.from_empty or preview.up_to_date then
+    return new and "present" or "absent", link
+  end
+  local old, why = tree_entry(dir, preview.current, path)
+  if old == nil then
+    return why or "unknown", link
+  elseif not new then
+    return old and "removed" or "absent"
+  elseif not old then
+    return "added", link
+  end
+  return old.mode == new.mode and old.oid == new.oid and "unchanged" or "changed", link
+end
+
+local function changes(dir, preview, review, program)
   local raw = Git.read_objects(dir, {
     "diff-tree",
     "-r",
@@ -259,7 +330,7 @@ local function changes(dir, preview, review)
     end
     preview.changes[#preview.changes + 1] = {
       path = reveal(path),
-      priority = priority(path),
+      priority = priority(path, program),
       status = status,
       old_mode = old_mode,
       new_mode = new_mode,
@@ -300,11 +371,18 @@ function M.review(plugin, current, target, from_empty)
     from_empty = from_empty or nil,
     changes = {},
   }
-  if current == target and not from_empty then
-    preview.up_to_date = true
+  preview.up_to_date = current == target and not from_empty or nil
+  local block = Block.named(plugin)
+  local program = block and block.program
+  if block and program then
+    block.change, block.link = program_change(plugin.dir, preview, program)
+    block.program = reveal(program)
+  end
+  preview.block = block
+  if preview.up_to_date then
     return preview
   end
-  return changes(plugin.dir, preview, plugin)
+  return changes(plugin.dir, preview, plugin, program)
 end
 
 function M.compare(plugin, ns)

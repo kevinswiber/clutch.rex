@@ -4107,6 +4107,26 @@ verify the server instance and the original app's ownership of the
 focused pane. Recheck the installation in the worker. Closing the pane
 never cancels a job. Skip consumes a pending token and retains grants.
 
+When the spec has a `block` (decision 46), name its program in the review and
+on the confirmation screen, since Rex runs it once the revision is active. Say
+whether the revision adds, changes, or removes it, or leaves it as it was, from
+two lookups of that one path. The change list can't be used for that. It is
+cut at 64 KiB and 64 paths, and it never says that a file stayed as it was.
+Say so when the commit has no file there, since a build then makes the program
+and the review can't show it. A symbolic link is compared as a link, by its own
+text, and the review says that it wasn't followed. The lookups ignore case.
+When a commit has the path in another letter case, say that Clutch can't tell
+which file runs. macOS usually opens that file and Linux doesn't, so calling
+the program new, removed, or absent could be wrong. A path that isn't ASCII
+and isn't in the commit counts as unknown for a similar reason: macOS takes
+two spellings of an accented letter for one name. Show the program's text with the
+build files, within the same limits. A check that finds the checkout already
+approved and up to date names the program too, since the spec can have changed
+since the approval. Never show its arguments, environment, or settings. When
+the field isn't valid, name only the part that is wrong, since the full reason
+quotes the spec and a review is saved. The grant stays as it was. It covers the
+commit that holds the program and the build steps, and not the `block` field.
+
 After approval, read the selected server's status following reload even
 if focus moved. Keep the completed job's result if status is unavailable
 and withhold follow-up actions until the user checks again. Offer
@@ -4145,8 +4165,9 @@ approved one.
 **Trade-offs.** Enabling the policy on an existing installation can hold
 every managed plugin at once. Checking the working tree at startup costs
 local Git calls. Review and approval can each need a temporary clone.
-The policy assumes that the user's config, state, local tools and machine
-are trusted. Approved code retains its usual privileges. A reload cannot
+A `block` added or changed after an approval starts a program from the approved
+commit that no review named. The policy assumes that the user's config, state,
+local tools and machine are trusted. Approved code retains its usual privileges. A reload cannot
 recall code already running. See [the migration steps](operations.md#approving-plugin-revisions).
 
 **Revisit if** Rex provides a way to run approved plugins with fewer
@@ -4324,6 +4345,50 @@ would not.
 - An exit counts as a crash, even with status 0. Rex starts a crashed block again after 2, 2, 4,
   8 and 16 seconds. A reload that sets the same entry again starts that over.
 
+What `server.status` says about blocks (Rex 1.1.0-preview.3 on macOS, 2026-12-22. The test
+in `tests/block_server_spec.lua` also passed on Ubuntu with snapshot 3718):
+
+- `plugins` lists each block with its `name`. A running one has a `pid`, its `version`, and no
+  `availability`. Any other has an `availability` with a `reason`.
+- A program that hasn't answered yet is `plugin_starting`. One that Rex stopped to start again is
+  `plugin_restarting`.
+- A program that exits, isn't executable, or has a `#!` line that names nothing is
+  `plugin_crashed`, with the time of the next try and a `last_error`. It stays `plugin_crashed`
+  while Rex tries, also when the entry has a `pid`. After six crashes it is `plugin_failed`. A
+  reload, or a change to the program's file, starts it again.
+- A program that ran for four seconds and died was listed as running in between, with its
+  `last_error` and a count of `restarts`. Rex keeps both after the program runs well again, and
+  the count includes restarts that nothing went wrong for.
+- An entry with `enabled = false` is `plugin_disabled`.
+- An entry Rex refused isn't in the list. Neither is one whose data socket gets a path longer than
+  103 bytes, which happens on macOS with a long home directory. `rex config check` shows the
+  first, and only the server's log shows the second.
+- With no block in the list Rex leaves `plugins` out. Rex 1.0.1 has no such member either.
+
+What a block does on Windows (Rex 1.1.0-snapshot.3718 on Windows 11 ARM64, 2026-12-22. A small
+Go program that answers the server was started from `rex.plugin` entries on a scratch server,
+with Git 2.55 and without clutch.rex):
+
+- Rex starts an `.exe`, with forward slashes or backslashes in its path. The path needs the
+  extension: without it Rex says the program is missing. A program file whose own name has no
+  extension runs.
+- A `.cmd` file runs too, and a program it starts can answer in its place. A `.ps1`, a `.py`, and a
+  file with a `#!` line don't start. `server.status` says only that the program could not be
+  started, and the server's log has Windows' reason.
+- `server.status` has the same members and reasons as on macOS. For a `.cmd` file the `pid` is that
+  of `cmd.exe`.
+- While an `.exe` runs, Windows refuses to overwrite it, delete it, or rename another file over it.
+  Renaming the file itself, its directory, or the whole checkout works, and so does putting a new
+  file at the old path. Rex started the new one within 52 seconds.
+- `git checkout` of a commit with another version of a running `.exe` prints
+  `unable to unlink old 'p.exe'` and still exits with 0. `HEAD` and the other files move, and the
+  old program stays as a local change. `git reset --hard` fails with 128 there. Once the program had
+  ended, `git reset --hard` replaced it.
+- `go build -o` replaces a running `.exe`. It leaves the old one next to it as `p.exe~`, which Git
+  then lists as untracked.
+- A reload without the entry ended the program and a child it had started within about a second.
+  The file could be replaced and deleted after that.
+
 **Options considered:**
 
 - Plugin metadata declares the program, on by default. Rejected: the user doesn't agree to it,
@@ -4370,9 +4435,29 @@ would not.
   record from before builds were counted has no count, and its stamp stays `<commit>.<time>`. A
   run that changes the stamp ends in a reload, which restarts the block. Nothing calls
   `rex.plugin.restart`.
-- No block on Windows yet. There, and on a Rex without `rex.plugin`, the log notes it once per
-  config load, also across a second `setup()`.
+- No block on Windows yet. Rex runs one there, but a run changes the checkout before it reloads,
+  while the program still runs. For a program that is in the repository, Git would then report a
+  checkout that kept the old program as done, and clutch.rex goes by Git's exit status. There, and
+  on a Rex without `rex.plugin`, the log notes it once per config load, also across a second
+  `setup()`.
 - Rex support is found by looking for `rex.plugin`, never by version (as in decision 41).
+- Health asks `server.status` for the blocks that the config load declared, once per check. Only
+  the action can ask, since the server that runs it is the one that declared them. When its
+  session is on another server (`ctx.server` is set), the answer would be about that machine, so
+  Health doesn't ask. A `rex do` run loads the config on its own, and the server it reaches may
+  have another one. So it doesn't ask either, and it names the action that can.
+- What Rex says can change a second later, so each line speaks of the moment Rex was asked. Only a
+  block with a process, no `availability`, and no earlier problem is `ok`. One that runs again
+  after a problem is `info`, with the time of that problem, because a program that keeps dying is
+  up in between. A crash, a block Rex gave up on, a disabled one, and one that isn't in the list
+  are warnings. When the call fails, or there is no list, Health warns that it can't tell. It
+  never reads silence as a block that runs. A block that is down doesn't fail the whole check, as
+  one that couldn't be declared doesn't.
+- Health shows the words Rex gives for a reason it doesn't know, since Rex says it may add some.
+  It does so for a block that Rex calls starting, too.
+- A session host already asks `server.status` to check the connection. Health uses that answer
+  there and doesn't ask again.
+- A revision review names the program and says whether the revision changes it (decision 43).
 - The config-load record gets a line for each declared block, after `rex.plugin` returned. The
   line holds the plugin, the block's name and the program, not the arguments. Sixty-four
   arguments of 4 KiB each would make the record too large to hash within the load's five seconds.
@@ -4386,11 +4471,11 @@ would not.
   or the size of the settings and the environment. Reading the mode needs a process at every
   config load. Predicting the rest means copying Rex's JSON encoder and the system's rules for
   starting a program, and a trial of such checks (2026-12-18) still let through programs that
-  macOS wouldn't start. Status says declared, and `rex server status` says the program could not
-  be started.
+  macOS wouldn't start. Status says declared, and Health says that the program could not be
+  started.
 - An entry the config itself makes under a block's name before `setup()` wins. Rex ignores
-  clutch.rex's entry and runs the config's command, and Status says declared. Nothing in Rex's Lua
-  lists the entries.
+  clutch.rex's entry and runs the config's command, and Status says declared. `server.status`
+  doesn't say which command runs, so Health describes that entry too.
 - A reload that declares a block's entry again starts Rex's backoff over. So a block that keeps
   crashing gets a fresh burst of starts after every reload, and a run that changed something
   ends in one unless it has `reload=false`. Rex decides that.
@@ -4413,16 +4498,18 @@ would not.
 - A plugin with `build` in a reftable checkout is judged by its record alone. Without
   `strict_lockfile` or revision approval the load has no commit to compare the record with, as
   in the hold-back check at startup (decision 11).
-- Status says what the config load declared, not whether Rex runs the block. Live state comes
-  later.
+- Status says what the config load declared, not whether Rex runs the block. Health says that, for
+  the moment it asked. A block it calls running can be one that crashes a second later.
+- `rex do bin/clutch.lua cmd=health` never says whether a block runs.
 
 **Revisit if:**
 
 - Rex documents or changes `rex.plugin`.
-- `rex.plugin` says whether Rex took an entry, or Rex's Lua can list the entries.
+- `rex.plugin` says whether Rex took an entry, or `server.status` says which command a block runs.
 - `auto_update = false` starts to matter.
 - Rex offers a way to pin a program by its hash.
-- Block plugins are tried on Windows.
+- clutch.rex gets a way to stop a block, or to move its program aside, before a run changes the
+  checkout. Windows needs that first.
 - Authors ask to declare programs in metadata.
 - The config-load record retires.
 
