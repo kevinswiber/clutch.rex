@@ -520,7 +520,7 @@ local function acquire_hold(frame)
   if not helper then
     return nil, NO_HELPER
   end
-  Fs.mkdir_p(Config.options.root)
+  local _, root_err = Fs.mkdir_p(Config.options.root)
   if Fs.is_symlink(M.path()) then
     -- Every helper opens the file for writing and empties it, and would do that to the target.
     return nil, ("%s is a link, and the operation lock has to be a file of its own. Remove the link"):format(M.path())
@@ -550,10 +550,17 @@ local function acquire_hold(frame)
   if h then
     h.close()
   end
-  if line == "busy" then
-    return nil, busy_message(held_for())
-  end
   local why = tostring(err or line):gsub("^error ", "")
+  if line == "busy" then
+    -- `Win.HOLD` says so whenever it can't open the file for writing. One that is held is there
+    -- and can be read, so without that the path is what Windows can't use (too long, or on a
+    -- share that is out of reach).
+    local there, unreadable = Fs.present(M.path())
+    if not Platform.windows or (there and not unreadable) then
+      return nil, busy_message(held_for())
+    end
+    why = unreadable or root_err or "Windows can't create it there, and its path may be too long"
+  end
   return nil, ("Could not take the operation lock %s: %s"):format(M.path(), why)
 end
 

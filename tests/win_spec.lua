@@ -1153,6 +1153,7 @@ T.test("each try for the lock that is told busy closes its helper", function()
   local root = Util.join(T.tmp, "busy root")
   Fs.mkdir_p(root)
   Config.setup({ root = root })
+  T.assert_true(Fs.write_file(Oplock.path(), "9-9-9 0\n"))
   local hold = Process.hold
   local started, closed = 0, 0
   ---@diagnostic disable-next-line: duplicate-set-field -- a stand-in for the helper; put back below
@@ -1179,6 +1180,14 @@ T.test("each try for the lock that is told busy closes its helper", function()
     T.assert_true(why and why:find("Another clutch.rex operation", 1, true), tostring(why))
     T.assert_eq(started, Oplock.WINDOWS_TRIES)
     T.assert_eq(closed, started, "none is left running")
+
+    -- `cmd` says the same when it can't create the file. A holder's file is always there.
+    assert(os.remove(Oplock.path()))
+    got, why = Oplock.acquire()
+    T.assert_eq(got, false)
+    T.assert_true(why and why:find("Could not take the operation lock", 1, true), tostring(why))
+    T.assert_true(why and why:find("may be too long", 1, true), tostring(why))
+    T.assert_eq(closed, started)
   end)
   Process.hold = hold
   Oplock.set_helpers(nil)
