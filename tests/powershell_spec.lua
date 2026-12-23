@@ -105,6 +105,64 @@ T.test("PowerShell pins approvals and refreshes explicit opt-ins on sync", funct
   profile("absent")
 end)
 
+-- A session can put itself in Constrained Language Mode. This checks what that mode lets the
+-- line and the loader do. It doesn't stand for an enforced policy, which also decides which
+-- scripts run in the mode.
+T.test("The profile line loads approved hooks in Constrained Language Mode", function()
+  local cases = {
+    { "ascii", "plain" },
+    { "accents", "Ünï çé" },
+    { "apostrophes", "it's ''here''" },
+    { "apostrophes and accents", "it's ''hére''" },
+    { "curly quotes", "‘a’ ‚b‛ “c”" },
+    { "percent escapes", "100%25 %C3%A9 %27" },
+    { "percent escapes and accents", "é %C3%A9 %27 %" },
+    { "code", "’ + $([int]1) ` é'); throw 'ran' #" },
+  }
+  local dir = T.tmp .. "/constrained"
+  local hook = dir .. "/shell/powershell/a.ps1"
+  local calls = {}
+  for i, case in ipairs(cases) do
+    local content = bom .. ("function Get-ClutchFixture { 'case %d ' + [int][char]'é' }\r\n"):format(i)
+    assert(Fs.write_file(hook, content))
+    local opts = T.options(("%s/constrained-%d"):format(T.tmp, i), { root = T.tmp .. "/" .. i .. " " .. case[2] })
+    T.load({ { name = "constrained", dir = dir } }, opts, {})
+    local digest = assert(Shell.review("constrained").hooks[1].sha256)
+    assert(Shell.approve("constrained", "powershell"))
+    eq(Fs.read_file(Shell.hooks_dir() .. "/" .. digest .. ".ps1"), content, case[1])
+    local line = Shell.snippet("powershell")
+    eq(line:find("[^ -~]"), nil, case[1] .. ": profile line is ASCII")
+    assert(Fs.write_file(("%s/constrained-%d.ps1"):format(T.tmp, i), line .. "\n"))
+    calls[#calls + 1] = (". ($PSScriptRoot + '/constrained-%d.ps1')\nGet-ClutchFixture\n"):format(i)
+      .. "Remove-Item Function:Get-ClutchFixture"
+  end
+  -- The call to a type outside the mode's list shows that the mode is on.
+  local path = T.tmp .. "/constrained.ps1"
+  local script = "param([string]$Mode)\n$ErrorActionPreference = 'Stop'\n"
+    .. "$ExecutionContext.SessionState.LanguageMode = $Mode\n"
+    .. "try { [Math]::Abs(-1) } catch { $_.FullyQualifiedErrorId }\n"
+    .. table.concat(calls, "\n")
+    .. "\n[string]$ExecutionContext.SessionState.LanguageMode\n"
+  assert(Fs.write_file(path, script))
+  for _, bin in ipairs(bins) do
+    for mode, control in pairs({
+      FullLanguage = "1",
+      ConstrainedLanguage = "MethodInvocationNotSupportedInConstrainedLanguage",
+    }) do
+      local want = { control }
+      for i = 1, #cases do
+        want[#want + 1] = ("case %d 233"):format(i)
+      end
+      want[#want + 1] = mode
+      local argv = { bin, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", path, mode }
+      local res = assert(Process.exec(argv, { timeout = 20 }))
+      local got = Util.trim(res.stdout):gsub("\r", "")
+      eq(got, table.concat(want, "\n"), bin .. " " .. mode .. ": " .. res.stderr)
+      eq(res.ok, true, bin .. " " .. mode .. ": " .. res.stderr)
+    end
+  end
+end)
+
 T.test("PowerShell metadata uses safe relative paths and shares discovery with conventional hooks", function()
   local dir = T.tmp .. "/declared"
   local opts = T.options(T.tmp .. "/second")
