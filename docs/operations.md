@@ -1160,10 +1160,11 @@ Installs clone into a hidden `.staging-*` directory under the plugin root,
 check out the selected revision and verify any required signature before
 moving the checkout into place. An existing directory, file or symlink blocks
 the move, even if the directory is empty. On macOS and Linux the move first
-claims a directory with an exclusive `mkdir`. On Ubuntu 25.10 and later,
-clutch.rex uses GNU's `gnumkdir` or Perl for this step. On Windows the move
-fails if the destination already exists. Install and Update sweep staging
-directories left by interrupted runs.
+claims a directory with an exclusive `mkdir`. That is Rex's own from
+1.1.0-preview.3 on, and the system's before. On Ubuntu 25.10 and later,
+clutch.rex uses GNU's `gnumkdir` or Perl instead of the system's. On Windows
+the move fails if the destination already exists. Install and Update sweep
+staging directories left by interrupted runs.
 
 ### One operation at a time
 

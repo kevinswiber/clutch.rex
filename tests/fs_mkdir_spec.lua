@@ -1,6 +1,7 @@
 -- Fs.mkdir creates a directory for exactly one caller, also where the system's own `mkdir`
 -- doesn't promise that (the uutils one, Ubuntu 25.10 and later): which command it picks, what
 -- that command does, and that of several processes racing for one name exactly one wins.
+-- The same race for `rex.fs.mkdir`, on a Rex that has it, through `Fs.mkdir` in scripts of its own.
 --
 --   tests/run.sh rex tests/fs_mkdir_spec.lua
 --   luajit tests/fs_mkdir_spec.lua
@@ -16,6 +17,7 @@ local Job = require("clutch.manage.job")
 local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
 local Util = require("clutch.core.util")
+local Server = require("helpers.server")
 local clutch = require("clutch")
 
 io.stderr:write("Running clutch.rex exclusive mkdir tests in " .. _VERSION .. "...\n")
@@ -26,8 +28,10 @@ if Platform.windows then
 end
 
 local T = require("helpers.build").new("fs_mkdir")
--- What is tested here is how the system's `mkdir` is used, which the native helper replaces.
+-- What is tested first is how the system's `mkdir` is used, which the native helper and Rex's own
+-- `mkdir` replace.
 require("helpers.native").off()
+Fs._rex_fs = false
 
 --- Run a command for real, whatever stands in for commands just now.
 local function real_exec(argv, opts)
@@ -370,6 +374,75 @@ T.test("GNU's mkdir under its other name creates one directory for one caller", 
     assert_semantics("gnu")
     assert_exclusive(command, "gnu", 40)
   end)
+end)
+
+--- Four scripts that call `Fs.mkdir` for the same directories at the same moment. Fails unless
+--- each directory went to exactly one of them.
+---@param label string
+---@param rounds integer
+---@param more? string[] further arguments for the scripts
+---@return integer processes how many they started between them
+local function race_scripts(label, rounds, more)
+  local rex_bin = assert(Server.find_rex({ inside = true }))
+  local dir = Util.join(T.tmp, "scripts-" .. label)
+  T.assert_true(Fs.mkdir_p(dir))
+  local script = Util.join(root_dir, "tests", "helpers", "mkdir_race.lua")
+  local racers = {}
+  for id = 1, 4 do
+    local argv = { rex_bin, "--autostart=false", "do", script, "dir=" .. dir, "id=" .. id, "of=4", "rounds=" .. rounds }
+    for _, arg in ipairs(more or {}) do
+      argv[#argv + 1] = arg
+    end
+    racers[id] = assert(Process.start(argv, { timeout = 120 }))
+  end
+  local won, processes, wins = {}, 0, {}
+  for id, racer in ipairs(racers) do
+    local res = racer:wait()
+    T.assert_true(res and res.ok, label .. ", script " .. id .. ": " .. tostring(res and res.stderr))
+    local count = 0
+    for i in res.stdout:gmatch("won (%d+)\n") do
+      won[tonumber(i)] = (won[tonumber(i)] or 0) + 1
+      count = count + 1
+    end
+    wins[id] = count
+    processes = processes + assert(tonumber(res.stdout:match("processes (%d+)")))
+  end
+  io.stderr:write(("        (%s: they won %s, with %d processes)\n"):format(label, table.concat(wins, ", "), processes))
+  for i = 1, rounds do
+    T.assert_eq(won[i], 1, label .. ": winners of directory " .. i)
+    T.assert_eq(Fs.is_dir(Util.join(dir, "d" .. i)), true)
+  end
+  return processes
+end
+
+---@type table?
+local rex_fs = type(rex) == "table" and rex.fs or nil
+if not rex_fs then
+  io.stderr:write("  SKIP  racing with rex.fs.mkdir: there is no rex.fs here\n")
+  T.finish()
+  return
+end
+
+Fs._rex_fs = nil
+-- Asked here and not through `Fs`, so that a Rex that can do it has to be the one that does.
+local exclusive = rex_fs.mkdir(T.tmp, { exclusive = true }) == nil
+
+T.test("mkdir creates one directory for one caller with rex.fs too", function()
+  Fs.forget_mkdir()
+  assert_semantics("rex")
+end)
+
+T.test("of four scripts creating the same directories at once, one gets each", function()
+  if exclusive then
+    T.assert_eq(race_scripts("rex", 1000), 0, "Rex created them, so nothing was started")
+  else
+    io.stderr:write("        (this Rex's mkdir isn't exclusive, so the system's is used)\n")
+    T.assert_true(race_scripts("system", 40) >= 160, "each script starts a mkdir for each")
+  end
+end)
+
+T.test("and so with a Rex whose mkdir ignores that it should be exclusive", function()
+  T.assert_true(race_scripts("older", 40, { "older=1" }) >= 160, "each script starts a mkdir for each")
 end)
 
 T.finish()
