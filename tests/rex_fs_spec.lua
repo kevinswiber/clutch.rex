@@ -1358,7 +1358,8 @@ if rex_fs then
       link("away/sub", dir .. "/far")
       run("/bin/chmod", "500", dir .. "/closed")
       run("/bin/chmod", "600", dir .. "/no-search")
-      run("/bin/chmod", "2775", dir .. "/shared")
+      -- macOS gives a new directory the group of the one above, and only a member may set this bit.
+      run("/bin/sh", "-c", [[chgrp "$(id -g)" "$1" && chmod 2775 "$1"]], "sh", dir .. "/shared")
     end
     --- Everything in `dir` with its permissions, as the system's own tools see it.
     local function tree_of(dir)
