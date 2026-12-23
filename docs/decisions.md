@@ -4264,6 +4264,30 @@ in `tests/block_server_spec.lua` also passed on Ubuntu with snapshot 3718):
   first, and only the server's log shows the second.
 - With no block in the list Rex leaves `plugins` out. Rex 1.0.1 has no such member either.
 
+What a block does on Windows (Rex 1.1.0-snapshot.3718 on Windows 11 ARM64, 2026-12-22. A small
+Go program that answers the server was started from `rex.plugin` entries on a scratch server,
+with Git 2.55 and without clutch.rex):
+
+- Rex starts an `.exe`, with forward slashes or backslashes in its path. The path needs the
+  extension: without it Rex says the program is missing. A program file whose own name has no
+  extension runs.
+- A `.cmd` file runs too, and a program it starts can answer in its place. A `.ps1`, a `.py`, and a
+  file with a `#!` line don't start. `server.status` says only that the program could not be
+  started, and the server's log has Windows' reason.
+- `server.status` has the same members and reasons as on macOS. For a `.cmd` file the `pid` is that
+  of `cmd.exe`.
+- While an `.exe` runs, Windows refuses to overwrite it, delete it, or rename another file over it.
+  Renaming the file itself, its directory, or the whole checkout works, and so does putting a new
+  file at the old path. Rex started the new one within 52 seconds.
+- `git checkout` of a commit with another version of a running `.exe` prints
+  `unable to unlink old 'p.exe'` and still exits with 0. `HEAD` and the other files move, and the
+  old program stays as a local change. `git reset --hard` fails with 128 there. Once the program had
+  ended, `git reset --hard` replaced it.
+- `go build -o` replaces a running `.exe`. It leaves the old one next to it as `p.exe~`, which Git
+  then lists as untracked.
+- A reload without the entry ended the program and a child it had started within about a second.
+  The file could be replaced and deleted after that.
+
 **Options considered:**
 
 - Plugin metadata declares the program, on by default. Rejected: the user doesn't agree to it,
@@ -4310,8 +4334,11 @@ in `tests/block_server_spec.lua` also passed on Ubuntu with snapshot 3718):
   record from before builds were counted has no count, and its stamp stays `<commit>.<time>`. A
   run that changes the stamp ends in a reload, which restarts the block. Nothing calls
   `rex.plugin.restart`.
-- No block on Windows yet. There, and on a Rex without `rex.plugin`, the log notes it once per
-  config load, also across a second `setup()`.
+- No block on Windows yet. Rex runs one there, but a run changes the checkout before it reloads,
+  while the program still runs. For a program that is in the repository, Git would then report a
+  checkout that kept the old program as done, and clutch.rex goes by Git's exit status. There, and
+  on a Rex without `rex.plugin`, the log notes it once per config load, also across a second
+  `setup()`.
 - Rex support is found by looking for `rex.plugin`, never by version (as in decision 41).
 - Health asks `server.status` for the blocks that the config load declared, once per check. Only
   the action can ask, since the server that runs it is the one that declared them. When its
@@ -4377,7 +4404,8 @@ in `tests/block_server_spec.lua` also passed on Ubuntu with snapshot 3718):
 - `rex.plugin` says whether Rex took an entry, or `server.status` says which command a block runs.
 - `auto_update = false` starts to matter.
 - Rex offers a way to pin a program by its hash.
-- Block plugins are tried on Windows.
+- clutch.rex gets a way to stop a block, or to move its program aside, before a run changes the
+  checkout. Windows needs that first.
 - Authors ask to declare programs in metadata.
 - The config-load record retires.
 
