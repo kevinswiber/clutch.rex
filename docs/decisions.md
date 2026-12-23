@@ -4232,6 +4232,26 @@ would not.
 - An exit counts as a crash, even with status 0. Rex starts a crashed block again after 2, 2, 4,
   8 and 16 seconds. A reload that sets the same entry again starts that over.
 
+What `server.status` says about blocks (Rex 1.1.0-preview.3 on macOS, 2026-12-22. The test
+in `tests/block_server_spec.lua` also passed on Ubuntu with snapshot 3718):
+
+- `plugins` lists each block with its `name`. A running one has a `pid`, its `version`, and no
+  `availability`. Any other has an `availability` with a `reason`.
+- A program that hasn't answered yet is `plugin_starting`. One that Rex stopped to start again is
+  `plugin_restarting`.
+- A program that exits, isn't executable, or has a `#!` line that names nothing is
+  `plugin_crashed`, with the time of the next try and a `last_error`. It stays `plugin_crashed`
+  while Rex tries, also when the entry has a `pid`. After six crashes it is `plugin_failed`. A
+  reload, or a change to the program's file, starts it again.
+- A program that ran for four seconds and died was listed as running in between, with its
+  `last_error` and a count of `restarts`. Rex keeps both after the program runs well again, and
+  the count includes restarts that nothing went wrong for.
+- An entry with `enabled = false` is `plugin_disabled`.
+- An entry Rex refused isn't in the list. Neither is one whose data socket gets a path longer than
+  103 bytes, which happens on macOS with a long home directory. `rex config check` shows the
+  first, and only the server's log shows the second.
+- With no block in the list Rex leaves `plugins` out. Rex 1.0.1 has no such member either.
+
 **Options considered:**
 
 - Plugin metadata declares the program, on by default. Rejected: the user doesn't agree to it,
@@ -4281,6 +4301,19 @@ would not.
 - No block on Windows yet. There, and on a Rex without `rex.plugin`, the log notes it once per
   config load, also across a second `setup()`.
 - Rex support is found by looking for `rex.plugin`, never by version (as in decision 41).
+- Health asks `server.status` for the blocks that the config load declared, once per check. Only
+  the action can ask, since the server that runs it is the one that declared them. When its
+  session is on another server (`ctx.server` is set), the answer would be about that machine, so
+  Health doesn't ask. A `rex do` run loads the config on its own, and the server it reaches may
+  have another one. So it doesn't ask either, and it names the action that can.
+- What Rex says can change a second later, so each line speaks of the moment Rex was asked. Only a
+  block with a process, no `availability`, and no earlier problem is `ok`. One that runs again
+  after a problem is `info`, with the time of that problem, because a program that keeps dying is
+  up in between. A crash, a block Rex gave up on, a disabled one, and one that isn't in the list
+  are warnings. When the call fails, or there is no list, Health warns that it can't tell. It
+  never reads silence as a block that runs. A block that is down doesn't fail the whole check, as
+  one that couldn't be declared doesn't.
+- Health shows the words Rex gives for a reason it doesn't know, since Rex says it may add some.
 - The config-load record gets a line for each declared block, after `rex.plugin` returned. The
   line holds the plugin, the block's name and the program, not the arguments. Sixty-four
   arguments of 4 KiB each would make the record too large to hash within the load's five seconds.
@@ -4294,11 +4327,11 @@ would not.
   or the size of the settings and the environment. Reading the mode needs a process at every
   config load. Predicting the rest means copying Rex's JSON encoder and the system's rules for
   starting a program, and a trial of such checks (2026-12-18) still let through programs that
-  macOS wouldn't start. Status says declared, and `rex server status` says the program could not
-  be started.
+  macOS wouldn't start. Status says declared, and Health says that the program could not be
+  started.
 - An entry the config itself makes under a block's name before `setup()` wins. Rex ignores
-  clutch.rex's entry and runs the config's command, and Status says declared. Nothing in Rex's Lua
-  lists the entries.
+  clutch.rex's entry and runs the config's command, and Status says declared. `server.status`
+  doesn't say which command runs, so Health describes that entry too.
 - A reload that declares a block's entry again starts Rex's backoff over. So a block that keeps
   crashing gets a fresh burst of starts after every reload, and a run that changed something
   ends in one unless it has `reload=false`. Rex decides that.
@@ -4321,13 +4354,14 @@ would not.
 - A plugin with `build` in a reftable checkout is judged by its record alone. Without
   `strict_lockfile` or revision approval the load has no commit to compare the record with, as
   in the hold-back check at startup (decision 11).
-- Status says what the config load declared, not whether Rex runs the block. Live state comes
-  later.
+- Status says what the config load declared, not whether Rex runs the block. Health says that, for
+  the moment it asked. A block it calls running can be one that crashes a second later.
+- `rex do bin/clutch.lua cmd=health` never says whether a block runs.
 
 **Revisit if:**
 
 - Rex documents or changes `rex.plugin`.
-- `rex.plugin` says whether Rex took an entry, or Rex's Lua can list the entries.
+- `rex.plugin` says whether Rex took an entry, or `server.status` says which command a block runs.
 - `auto_update = false` starts to matter.
 - Rex offers a way to pin a program by its hash.
 - Block plugins are tried on Windows.

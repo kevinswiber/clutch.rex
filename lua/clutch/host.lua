@@ -126,7 +126,7 @@ local function perform(ctx, op, a)
   if op == "status" then
     return Manage.status()
   elseif op == "health" then
-    return Manage.health()
+    return Manage.health({ ctx = ctx })
   elseif op == "profile" then
     return Manage.profile()
   elseif op == "verify" then

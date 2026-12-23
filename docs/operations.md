@@ -30,7 +30,7 @@
 | **Plugins: Build** ¹ | `rex do clutch_build --json` | Run pending builds. Add `force=true` to rebuild all |
 | **Plugins: Last Background Run** | `rex do clutch_job --json` | Read the latest run and log. Add `id=ID` for [one structured result](#tracking-one-background-run) |
 | **Plugins: Log** ² | `rex do clutch_log plugin=panes.rex --json` | Show recent commits for one plugin or omit `plugin` for all. Set `limit=N` for the number of commits per plugin |
-| **Plugins: Health Check** ² | `rex do clutch_health --json` | Diagnose git, specs, dirty repos and lockfile drift. See how long checkout checks took at startup |
+| **Plugins: Health Check** ² | `rex do clutch_health --json` | Diagnose git, specs, dirty repos and lockfile drift. See how long checkout checks took at startup, and whether [block programs](../README.md#block-plugins-experimental) run |
 | **Plugins: Verify Integrity** ² | `rex do clutch_verify --json` | Verify lockfile SHAs, allowed URLs, dirty trees, and signatures |
 | **Plugins: Shell Hooks** | `rex do clutch_shell --json` | [Read, approve or revoke hooks](#shell-hooks). Add `action=review plugin=NAME` to inspect one plugin's scripts |
 | **Plugins: Startup Profile** ² | `rex do clutch_profile --json` | Inspect setup time, checkout checks and per-plugin load times |

@@ -482,4 +482,139 @@ function M.declare_all(loader)
   end
 end
 
+--- What Rex answered about the blocks it runs: `server.status`'s `plugins`, or why it can't be
+--- told and how much that matters.
+---@class ClutchBlockAnswer
+---@field plugins? any[] as Rex gave them, unchecked
+---@field reason? string
+---@field level? "info"|"warn"
+
+--- Ask Rex which blocks it runs. Only an action can (`ctx`, its context): the server that runs it
+--- is the one whose config load declared the blocks. Not when `ctx.server` is set, though. Then
+--- `rex.call` goes to another machine, whose blocks aren't these (decision 46).
+---@param ctx? ClutchContext
+---@return ClutchBlockAnswer
+function M.ask(ctx)
+  if type(ctx) ~= "table" then
+    return {
+      reason = "only the server that loaded the config knows. Run `rex do clutch_health --json` on it",
+      level = "info",
+    }
+  elseif ctx.server ~= nil then
+    return {
+      reason = "this session is on another Rex server. Run Health Check from a session on this machine",
+      level = "info",
+    }
+  end
+  local ok, status, err = pcall(rex.call, "server.status")
+  if not ok or type(status) ~= "table" then
+    return {
+      reason = "`server.status` failed: " .. shown(not ok and status or err or "no answer"),
+      level = "warn",
+    }
+  end
+  -- Rex leaves the member out when it has no block plugin. So does a Rex that knows of none.
+  if type(status.plugins) ~= "table" then
+    return {
+      reason = "`server.status` lists no block plugins. Rex may have left this one out. "
+        .. "`rex config check` and the server's log may say why",
+      level = "warn",
+    }
+  end
+  return { plugins = status.plugins }
+end
+
+--- Reasons Rex gives while a program is on its way up. They pass within seconds.
+local PASSING = { plugin_starting = "starting", plugin_restarting = "restarting" }
+
+--- `n` as "once" or "N times", or nil when it isn't a positive number.
+---@param n any
+---@return string?
+local function times(n)
+  if type(n) ~= "number" or n < 1 then
+    return nil
+  end
+  return n == 1 and "once" or ("%d times"):format(n)
+end
+
+--- What Health says about a declared block, from what `M.ask` returned. Rex starts a program again
+--- after a crash, with growing pauses, so every line speaks of the moment Rex was asked. Only a
+--- block that Rex lists with a process and with nothing in its way is "ok".
+---@param name string the name the block was declared under
+---@param answer ClutchBlockAnswer
+---@return "ok"|"info"|"warn" level
+---@return string text
+function M.live(name, answer)
+  if not answer.plugins then
+    return answer.level or "warn", "can't tell whether Rex runs the block: " .. tostring(answer.reason)
+  end
+  local entry
+  for _, item in ipairs(answer.plugins) do
+    if type(item) == "table" and item.name == name then
+      entry = item
+      break
+    end
+  end
+  if not entry then
+    return "warn",
+      ("Rex doesn't list the block `%s`, which the config declared. `rex config check` and the server's log may say why"):format(
+        name
+      )
+  end
+
+  local last = type(entry.last_error) == "table" and entry.last_error or nil
+  local problem = last and type(last.message) == "string" and shown(last.message) or nil
+  if last and problem and type(last.plugin_message) == "string" and last.plugin_message ~= "" then
+    problem = problem .. " (the program said: " .. shown(last.plugin_message) .. ")"
+  end
+  local again = times(entry.restarts)
+  local state = entry.availability
+  if state == nil then
+    if type(entry.pid) ~= "number" then
+      return "warn", "can't tell whether Rex runs the block: Rex lists it without a process or a reason"
+    end
+    local text = ("block running when Rex was asked (pid %d)"):format(entry.pid)
+    if not problem then
+      return "ok", text
+    end
+    -- Rex keeps the last problem after the program runs again. A program that dies every few
+    -- seconds is up in between, so say when it was.
+    local at = type(last) == "table" and type(last.at) == "string" and shown(last.at):gsub("%.%d+", "") or nil
+    return "info",
+      text
+        .. (again and (". Rex has started it again " .. again) or "")
+        .. ". The last problem was"
+        .. (at and (" at " .. at) or "")
+        .. ": "
+        .. problem
+  end
+
+  local why = type(state) == "table" and state.reason or nil
+  local passing = PASSING[why] or (type(state) == "table" and state.state == "starting" and "starting")
+  if passing then
+    return "info", "block " .. passing .. " when Rex was asked. Check again in a moment"
+  end
+  if why == "plugin_failed" then
+    return "warn",
+      "block not running, and Rex gave up on it: "
+        .. (problem or "it failed too many times")
+        .. ". Rex tries again when the config reloads or the program's file changes"
+  end
+  if why == "plugin_crashed" then
+    return "warn",
+      "block not running when Rex was asked: "
+        .. (problem or "the plugin crashed")
+        .. ". Rex tries again by itself"
+        .. (again and (", and has " .. again .. " so far") or "")
+        .. ", so this can change"
+  end
+  local said = type(state) == "table" and (state.message or why) or nil
+  local text = "block not running when Rex was asked: " .. shown(said or "Rex gives no reason")
+  if why == "plugin_disabled" then
+    -- clutch.rex never declares one that is off, and Rex keeps the first entry with a name.
+    text = text .. (". Look for another `rex.plugin` entry named `%s` in your config"):format(name)
+  end
+  return "warn", text
+end
+
 return M
