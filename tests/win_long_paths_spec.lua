@@ -346,6 +346,25 @@ T.test("without core.longpaths a checkout that needs it fails and costs nothing"
     T.assert_eq(M.load(), "one")
     T.assert_eq(M.sentinel(), "keep")
 
+    -- Git may write another file before it fails. Only a forced Restore replaces what is in it.
+    local three = files("three", true)
+    three["lua/long/a.lua"] = "return 'three'\n"
+    repo = Util.join(T.tmp, "remote changed.git")
+    local before = files("one", false)
+    before["lua/long/a.lua"] = "return 'one'\n"
+    TestGit.import(repo, { { files = before, message = "one" } })
+    M = managed(Util.join(T.tmp, "changed update"), "file:///" .. repo)
+    T.assert_eq(#clutch.install().failed, 0)
+    TestGit.import(repo, { { files = three, message = "three" } })
+    T.assert_eq(#clutch.update().failed, 1)
+    res = clutch.restore()
+    T.assert_eq(#res.failed, 1, Util.inspect(res))
+    T.assert_eq(Fs.read_file(Util.join(M.dir, "lua/long/a.lua")), "return 'three'\n")
+    T.assert_eq(#clutch.restore({ force = true }).failed, 0)
+    T.assert_eq(Fs.read_file(Util.join(M.dir, "lua/long/a.lua")), "return 'one'\n")
+    T.assert_eq(M.load(), "one")
+
+    repo = Util.join(T.tmp, "remote refused.git")
     M = managed(Util.join(T.tmp, "refused install"), "file:///" .. repo)
     res = clutch.install()
     T.assert_eq(#res.failed, 1, Util.inspect(res))

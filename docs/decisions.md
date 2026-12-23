@@ -2725,10 +2725,12 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
 - **Long paths in Git.** Without `core.longpaths` a clone with a file past the limit fails with
   `Filename too long`, and the staging directory is removed. With it, a plugin whose module path
   has 271 characters installs, loads, updates, restores, and is cleaned. An update that adds such a
-  file without the setting stops partway. HEAD and the pin stay at the old commit, the plugin is
-  held back, and Restore repairs it. Git also has a limit on its directory's path that the setting
-  doesn't lift (`'$GIT_DIR' too big` past 220 characters, and the staging name counts). So the root
-  and the plugin's name can have 187 characters together, and 158 without the setting.
+  file without the setting stops partway. HEAD and the pin stay at the old commit, and the plugin
+  is held back. Restore repairs it when Git had only removed files by then. When Git had changed a
+  tracked file, Restore refuses and a forced one puts it back. When Git had added one, both refuse
+  until it is moved away. Git also has a limit on its directory's path that the setting doesn't
+  lift (`'$GIT_DIR' too big` past 220 characters, and the staging name counts). So the root and the
+  plugin's name can have 187 characters together, and 158 without the setting.
 - **Shares** (2026-12-22, `\\localhost\C$`, the machine's own administrative share, on NTFS). With
   `safe.directory` the same steps work on a share, also with a module path of 283 characters.
   Without it Git clones, then refuses the clone (`detected dubious ownership`). Install used to go

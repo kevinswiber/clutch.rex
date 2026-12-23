@@ -288,7 +288,10 @@ git config --global core.longpaths true
 
 Without the setting, Install fails with `Filename too long` and leaves nothing behind. If an
 Update adds such a file, the Update fails, the lockfile keeps the old commit, and the plugin
-doesn't load until you run **Plugins: Restore**. It puts the old files back.
+doesn't load. Run **Plugins: Restore** first. It puts the old files back if Git had changed no
+other tracked file and added none before it failed. Otherwise Restore stops and says why.
+[Interrupted checkouts](operations.md#interrupted-checkouts) covers what to do then: save your
+work and force the Restore, or move the file it names out of the checkout.
 
 **A long plugin root.** The root and the plugin's name can have 158 characters together, or 187
 with `core.longpaths`. Past that, Git can't clone. A root of 252 characters or more can't hold the
