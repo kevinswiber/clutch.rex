@@ -20,12 +20,32 @@ local Util = require("clutch.core.util")
 
 io.stderr:write("Running clutch.rex rex.fs tests in " .. _VERSION .. "...\n")
 
+local Server = require("helpers.server")
 local T = require("helpers.build").new("rex_fs")
 require("helpers.native").off()
 local assert_eq, assert_true = T.assert_eq, T.assert_true
 
+--- `api` with the `exists` that goes with its `stat`, when it has none of its own. It leaves
+--- everything but `not found` to `stat`, so that each answer of that is heard.
+---@param api table|false|nil
+---@return table|false|nil
+local function complete(api)
+  if type(api) ~= "table" or api.exists ~= nil or type(api.stat) ~= "function" then
+    return api
+  end
+  local out = {}
+  for name, fn in pairs(api) do
+    out[name] = fn
+  end
+  function out.exists(path)
+    local ran, found, err = pcall(api.stat, path)
+    return not (ran and found == nil and err == path .. ": not found")
+  end
+  return out
+end
+
 --- Run `fn` with `api` in place of Rex's own `rex.fs` (nil: Rex's own; false: a Rex without it).
---- Also gives how many processes it started.
+--- Also gives how many processes it started. An `api` without `exists` gets one (`complete`).
 ---@param api table|false|nil
 ---@param fn fun(): any
 ---@return any result
@@ -40,7 +60,7 @@ local function with_api(api, fn)
     Process._backend = counter
     return res, err
   end
-  Process._backend, Fs._rex_fs = counter, api
+  Process._backend, Fs._rex_fs = counter, complete(api)
   local ok, res = pcall(fn)
   Process._backend, Fs._rex_fs = saved, saved_api
   if not ok then
@@ -56,7 +76,7 @@ T.test("Windows never asks rex.fs", function()
     return nil, path .. ": not found"
   end
   local windows, backend = Platform.windows, Process._backend
-  Platform.windows, Fs._rex_fs = true, { stat = ask, list = ask }
+  Platform.windows, Fs._rex_fs = true, { exists = ask, stat = ask, list = ask }
   Process._backend = {
     exec = function()
       return nil, "nothing runs here"
@@ -387,6 +407,79 @@ if type(rex) == "table" and type(rex.fs) == "table" then
       return Fs.list_files(dir, "*.lua")
     end), 2)
   end)
+
+  T.test("a config load gets no warning for what isn't there, or for what Rex can't look at", function()
+    local dir = Util.join(T.tmp, "warned")
+    for _, rel in ipairs({ "root/one/lua/one/init.lua", "root/file", "closed/in/x.lua", "no-search/x.lua" }) do
+      assert_true(Fs.write_file(Util.join(dir, rel), "return { setup = function() end }"))
+    end
+    link("nowhere", Util.join(dir, "root/dead"))
+    link("loop", Util.join(dir, "root/loop"))
+    run("/bin/chmod", "000", dir .. "/closed")
+    run("/bin/chmod", "444", dir .. "/no-search")
+    --- The warnings of a config load that runs `lines`.
+    ---@param lines string[]
+    ---@return string
+    local function warnings(lines)
+      local config = Util.join(dir, "init.lua")
+      assert_true(Fs.write_file(config, table.concat(lines, "\n") .. "\n"))
+      local rex_bin = assert(Server.find_rex({ inside = true }))
+      local res = assert(Process.exec({ rex_bin, "--autostart=false", "config", "check", config }, { timeout = 30 }))
+      local text = res.stdout .. "\n" .. res.stderr
+      assert_true(res.ok, text)
+      local found = {}
+      for line in text:gmatch("[^\n]+") do
+        found[#found + 1] = line:match("^warning.*")
+      end
+      return table.concat(found, "\n")
+    end
+    if warnings({ ("rex.fs.stat(%q)"):format(dir .. "/none") }) == "" then
+      io.stderr:write("        (this Rex adds no warning for a rex.fs.stat that fails)\n")
+    end
+    --- A config that asks about all of it, and one of clutch.rex's with plugins that aren't there.
+    ---@param strict boolean
+    ---@return string[]
+    local function config_lines(strict)
+      return {
+        ("package.path = %q .. package.path"):format(root_dir .. "/lua/?.lua;" .. root_dir .. "/lua/?/init.lua;"),
+        'local Fs = require("clutch.core.fs")',
+        ("for _, name in ipairs({ %q, %q, %q, %q, %q, %q, %q, %q, %q, %q }) do"):format(
+          "none",
+          "none/below",
+          "root/dead",
+          "root/loop",
+          "root/file",
+          "root/file/below",
+          "root",
+          "closed",
+          "closed/in",
+          "no-search"
+        ),
+        ("  local path = %q .. name"):format(dir .. "/"),
+        '  for _, op in ipairs({ "is_dir", "is_file", "exists", "is_symlink", "list_dir", "list_files" }) do',
+        "    Fs[op](path)",
+        "  end",
+        "end",
+        -- `one` has no `plugin` and no `rex/lua`, as most plugins, and the others aren't there.
+        "local specs = {",
+        '  { url = "file:///nowhere/one", name = "one", opts = {} },',
+        '  { url = "file:///nowhere/two", name = "two" },',
+        ("  { dir = %q, name = 'three' },"):format(dir .. "/none"),
+        "}",
+        'require("clutch").setup(specs, {',
+        ("  root = %q, config_dir = %q, state_dir = %q,"):format(dir .. "/root", dir .. "/config", dir .. "/state"),
+        ("  lockfile = %q, install = { missing = false }, git = { filter = false },"):format(dir .. "/lock.json"),
+        ("  security = { strict_lockfile = %s },"):format(tostring(strict)),
+        "})",
+      }
+    end
+    local ok, given = pcall(function()
+      return warnings(config_lines(false)) .. warnings(config_lines(true))
+    end)
+    run("/bin/chmod", "755", dir .. "/closed", dir .. "/no-search")
+    assert_true(ok, given)
+    assert_eq(given, "")
+  end)
 else
   io.stderr:write("  SKIP  comparing rex.fs with the system's own tools: there is no rex.fs here\n")
 end
@@ -678,6 +771,34 @@ T.test("a directory that may be a link isn't listed by what is behind it", funct
   end
 end)
 
+T.test("where `exists` says that nothing is there, or can't say, nothing else is asked", function()
+  local asked = 0
+  local function count(path)
+    asked = asked + 1
+    return nil, path .. ": permission denied"
+  end
+  local cases, answers = {}, no_answers()
+  answers["true"] = nil
+  answers["false"] = nil
+  for label, answer in pairs(answers) do
+    cases[label] = { exists = answer, stat = count, list = count }
+  end
+  cases["no function"] = { exists = "exists", stat = count, list = count }
+  all_say(cases, TRUTH) -- the system's own tools say it all
+  assert_eq(asked, 0)
+  local never = {
+    exists = function()
+      return false
+    end,
+    stat = count,
+    list = count,
+  }
+  with_api(never, function()
+    return { Fs.is_dir(real), Fs.is_file(real), Fs.exists(real), Fs.is_symlink(real), Fs.list_dir(real) }
+  end)
+  assert_eq(asked, 0)
+end)
+
 T.test("only `not found` means that nothing is there", function()
   local missing = function(path)
     return nil, path .. ": not found"
@@ -694,7 +815,7 @@ T.test("a relative path isn't given to Rex, which refuses it in init.lua, and a 
     asked = asked + 1
     return nil
   end
-  with_api({ stat = count, list = count }, function()
+  with_api({ exists = count, stat = count, list = count }, function()
     local long = "/" .. ("x/"):rep(501)
     for _, path in ipairs({ ".", "tests", "~", "~x/y", "", long }) do
       Fs.is_dir(path)

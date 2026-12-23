@@ -24,16 +24,12 @@ M._rex_fs = nil
 --- limits a directory can be listed while the paths of what is in it are too long for `test`.
 local REX_PATH_BYTES = 1000
 
---- Ask Rex about an absolute `path`. Nil when Rex can't be asked, or when what it says isn't an
---- answer: the caller then asks the helper or the system's tools. False when nothing is there, and
---- only then, so that "no permission" is never taken for it.
----
---- Rex isn't asked about a relative path, which it refuses in `init.lua`, or about a long one
---- (`REX_PATH_BYTES`).
----@param op "stat"|"list"
+--- The function of `rex.fs` that does `op`, when it can be used for `path`. Never on Windows, for a
+--- relative path, which Rex refuses in `init.lua`, or for a long one (`REX_PATH_BYTES`).
+---@param op "exists"|"stat"|"list"
 ---@param path string
----@return table|false|nil
-local function ask_rex(op, path)
+---@return function?
+local function rex_function(op, path)
   if Platform.windows or not Platform.is_abs(path) or #path > REX_PATH_BYTES then
     return nil
   end
@@ -41,9 +37,41 @@ local function ask_rex(op, path)
   if api == nil and type(rex) == "table" then
     api = rex.fs
   end
-  local ask = type(api) == "table" and api[op]
-  if type(ask) ~= "function" then
+  local fn = type(api) == "table" and api[op]
+  return type(fn) == "function" and fn or nil
+end
+
+--- Whether Rex finds anything at `path`, links followed: false when nothing is there (or only a link
+--- whose target is gone), nil when Rex can't say.
+---
+--- While the config loads, Rex adds a warning to it for each call of `rex.fs` that fails, whatever we
+--- do with the answer, and the user sees them all. Only `exists` never adds one. So it is asked before
+--- any other, and nothing else is asked about a path where it finds nothing or can't say.
+---@param path string
+---@return boolean?
+local function rex_finds(path)
+  local exists = rex_function("exists", path)
+  if not exists then
     return nil
+  end
+  local ran, found, err = pcall(exists, path)
+  if ran and err == nil and type(found) == "boolean" then
+    return found
+  end
+  return nil
+end
+
+--- Ask Rex about `path`. Nil when Rex can't be asked (`rex_function`), or when what it says isn't
+--- an answer: the caller then asks the helper or the system's tools. False when nothing is there,
+--- and only then, so that "no permission" is never taken for it.
+---@param op "stat"|"list"
+---@param path string
+---@return table|false|nil
+local function ask_rex(op, path)
+  local ask = rex_function(op, path)
+  local there = ask and rex_finds(path)
+  if not ask or not there then
+    return there
   end
   local ran, found, err = pcall(ask, path)
   if not ran then
@@ -75,11 +103,12 @@ local REX_KINDS = { file = true, directory = true, other = true, link = true }
 --- when what Rex says can't be a listing: that has entries from 1 on without a gap, each name once,
 --- and a kind of `link` only on what is marked as a link. Also nil for a directory that can be read
 --- but not searched. Rex lists the names there, while `test` can't look at any of them, and `find`
---- fails, or fails only when there is a directory in it: that depends on whose `find` it is.
+--- fails, or fails only when there is a directory in it: that depends on whose `find` it is. That is
+--- looked at first, since a listing that fails adds a warning to a config load (`rex_finds`).
 ---@param dir string
 ---@return RexFsEntry[]?
 local function rex_entries(dir)
-  local found = ask_rex("list", dir)
+  local found = rex_type(dir .. "/.") == "directory" and ask_rex("list", dir)
   if not found then
     return nil
   end
@@ -105,7 +134,7 @@ local function rex_entries(dir)
     end
     seen[name] = true
   end
-  return rex_type(dir .. "/.") == "directory" and found or nil
+  return found
 end
 
 --- Whether `path` itself is a link, as Rex's listing of its directory says (`rex.fs.stat` follows

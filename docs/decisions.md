@@ -4510,6 +4510,17 @@ so itself, without any answer changing.
   Everything else goes on to the next way: no permission, a loop, an error Rex raises, a kind of
   file we don't know, a listing with a gap or with a name twice. So "couldn't tell" ends up as
   whatever it was before.
+- **`exists` is asked before `stat` and `list`** (added 2026-12-22). While the config loads, Rex adds
+  a warning to it for each call of `rex.fs` that fails, also when the caller handles the failure.
+  `rex config check`, `rex config reload` and our own report after an update show them. At first we
+  asked `stat` about everything, and two warnings came with every plugin that has no `plugin` and no
+  `rex/lua` directory. With ten such plugins that was 20, and now it's none.
+  - `exists` never adds one, on 1.1.0-preview.2, 1.1.0-snapshot.3642, 1.1.0-preview.3 and
+    1.1.0-snapshot.3718. It says false for a dead link and for a path under a file, as `test -e`
+    does, and gives a reason for a loop or no permission. That reason counts as no answer.
+  - It takes 0.002 ms more for each path that is there.
+  - A directory that can be searched but not read still gives one, since only listing it shows that.
+  - A server doesn't log these warnings when it starts. Actions, `rex.after` and `rex do` get none.
 - **The answers are the ones `test` and `find` give.** Where Rex says more or something else, it
   isn't used:
   - A link given as the directory. `find` lists nothing in it, so a caller that deletes what it
