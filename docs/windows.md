@@ -260,6 +260,8 @@ even with an extension. Plugin names cannot end in a dot.
 
 If Git checks out symlinks as plain files (`core.symlinks=false`), a forced update interrupted after adding a symlink can leave a plain file where recovery expects a link. Move the named file out of the checkout and retry the forced update.
 
+A plugin root with a very long path or on a network share has [limits of its own](#long-paths-and-network-shares).
+
 On Rex builds without [the fix](#console-windows), console programs may briefly open a window
 when Rex launches them. The floating pane controls only the viewer.
 
@@ -276,6 +278,56 @@ replaces both. If the process died before recording its ID, Windows reused the I
 policy blocks the check, the viewer may be unable to confirm that it exited.
 Check the run's `output.log` under
 `%LOCALAPPDATA%\rex\state\clutch\jobs\runs\` for details.
+
+## Long paths and network shares
+
+Rex opens paths of any length. Git for Windows and the Windows commands that Clutch runs stop at
+about 259 characters, so keep the plugin root short. The default one is.
+
+**Files deep inside a plugin.** If a plugin has a file whose full path is longer than that, turn on
+Git's long paths. You don't need to change Windows itself.
+
+```powershell
+git config --global core.longpaths true
+```
+
+Without the setting, Install fails with `Filename too long` and leaves nothing behind. If an
+Update adds such a file, the Update fails, the lockfile keeps the old commit, and the plugin
+doesn't load. Run **Plugins: Restore** first. It puts the old files back if Git had changed no
+other tracked file and added none before it failed. Otherwise Restore stops and says why.
+[Interrupted checkouts](operations.md#interrupted-checkouts) covers what to do then: save your
+work and force the Restore, or move the file it names out of the checkout.
+
+**A long plugin root.** The root and the plugin's name can have 158 characters together, or 187
+with `core.longpaths`. Past that, Git can't clone. A root of 252 characters or more can't hold the
+operation lock either when Windows' own long path setting (`LongPathsEnabled`) is off, so nothing
+that changes plugins runs there.
+
+**A plugin root on a network share.** Set `root` to the share with forward slashes, such as
+`//server/share/clutch`. Git may refuse to read what it clones there, since it doesn't trust a
+repository that isn't on a local drive. Then Install fails and names the setting that allows it.
+
+```powershell
+git config --global --add safe.directory '//server/share/clutch/*'
+```
+
+Copy the path from the error. Git compares it with the directory's real name, so another letter
+case or a short name such as `PROGRA~1` doesn't match. The `/*` at the end needs Git 2.46 or later.
+Only add a share where you trust everyone who can write to it, since Git runs with the
+configuration it finds in a checkout.
+
+If the share can't be reached, Clutch says that it couldn't take the operation lock and why. It
+changes nothing, and your pins stay.
+
+This was checked on one Windows 11 PC on ARM64 with Git 2.55.0.windows.3, under Rex 1.0.1 and
+1.1.0-snapshot.3718, with `LongPathsEnabled` off. GitHub's Windows machines, where Clutch's tests
+also run, turn it on. There, `cmd` listed and removed directories of up to 300 characters, and
+Clutch took the operation lock at a path of 260. Neither works with the setting off. Longer paths
+weren't measured there. Git doesn't look at that setting, only at `core.longpaths`.
+
+The share was the PC's own administrative share, `\\localhost\C$`, on an NTFS drive. A share on
+another computer, a Samba server or NAS, a mapped drive letter, and two computers that use one root
+at the same time weren't checked. Don't run Clutch on two computers against the same root.
 
 ## PowerShell hooks
 

@@ -186,6 +186,29 @@ for _, format in ipairs({ "files", "reftable" }) do
     io.stderr:write("  SKIP  Git does not support reftable\n")
   end
 end
+T.test("only HEAD itself is the commit checked out, never a tag or a branch with that name", function()
+  local repo = T.make_repo("named_head", "named_head")
+  local commit = TestGit.run(repo.work, { "rev-parse", "HEAD" })
+  for _, format in ipairs({ "files", "reftable" }) do
+    local dir = Util.join(T.tmp, "named-head-" .. format)
+    local argv = format == "files" and { "clone", "-q", repo.url, dir }
+      or { "clone", "-q", "--ref-format=reftable", repo.url, dir }
+    local res = Process.exec(TestGit.argv(argv), { env = TestGit.env() })
+    if res and res.ok then
+      TestGit.run(dir, { "update-ref", "refs/tags/HEAD", commit })
+      TestGit.run(dir, { "update-ref", "refs/heads/HEAD", commit })
+      T.assert_eq(Git.current_commit(dir), commit, format .. ": on a branch")
+      TestGit.run(dir, { "symbolic-ref", "HEAD", "refs/heads/gone" })
+      T.assert_eq(Git.current_commit(dir), nil, format .. ": on a branch with no commit")
+      TestGit.run(dir, { "update-ref", "--no-deref", "HEAD", commit })
+      T.assert_eq(Git.current_commit(dir), commit, format .. ": detached")
+    else
+      T.assert_true(format == "reftable", "a plain clone works")
+      io.stderr:write("  SKIP  Git does not support reftable\n")
+    end
+  end
+end)
+
 T.test("worker HEAD fallback is bounded and offline and rejects invalid answers", function()
   F.patched(Git, "head_commit", function()
     return function()

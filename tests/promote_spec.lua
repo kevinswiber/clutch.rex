@@ -385,6 +385,162 @@ test("a move nobody answers for records nothing of what is at the plugin's direc
   end
 end)
 
+--- Run `fn` with a Git that takes every checkout for another user's, as Git for Windows does on
+--- a share: the clone works, and then Git won't read what it made. Git has a switch for that,
+--- for its own tests.
+---@param fn fun(): table
+---@return table
+local function distrusted(fn)
+  local exec = Git.exec
+  ---@diagnostic disable-next-line: duplicate-set-field -- put back below
+  Git.exec = function(args, opts)
+    local same = Util.tbl_deep_extend("force", {}, opts or {})
+    same.env = Util.tbl_deep_extend("force", same.env or {}, {
+      GIT_TEST_ASSUME_DIFFERENT_OWNER = "1",
+      GIT_CONFIG_NOSYSTEM = "1",
+      GIT_CONFIG_GLOBAL = Util.join(tmp_root, "no-gitconfig"),
+      GIT_CONFIG_COUNT = "0",
+    })
+    return exec(args, same)
+  end
+  local ok, res = pcall(fn)
+  Git.exec = exec
+  assert_true(ok, tostring(res))
+  return res
+end
+
+test("a checkout that Git refuses to read is neither installed without a pin nor updated", function()
+  local work = Util.join(tmp_root, "remote_owner")
+  Fs.mkdir_p(Util.join(work, "lua"))
+  Fs.write_file(Util.join(work, "lua", "p.lua"), "return {}\n")
+  TestGit.run(work, { "init", "-b", "main" })
+  TestGit.run(work, { "add", "." })
+  TestGit.run(work, { "commit", "-m", "initial" })
+  local root, cfg_dir = Util.join(tmp_root, "owner plugins"), Util.join(tmp_root, "owner cfg")
+  -- Git compares the setting with the directory's real name (`/private/tmp` for macOS's `/tmp`).
+  local real = Util.dirname(TestGit.run(work, { "rev-parse", "--show-toplevel" }))
+  local advice = "Add " .. Util.join(real, "owner plugins") .. "/* to safe.directory"
+  clutch.setup({ { url = "file://" .. work, name = "p-owner" } }, {
+    root = root,
+    config_dir = cfg_dir,
+    lockfile = Util.join(cfg_dir, "clutch-lock.json"),
+    state_dir = Util.join(cfg_dir, "state"),
+    git = { filter = false },
+    actions = { enabled = false },
+    install = { missing = false },
+  })
+  local summary = distrusted(clutch.install)
+  assert_eq(#summary.installed, 0, Util.inspect(summary))
+  assert_eq(#summary.failed, 1, Util.inspect(summary))
+  local why = summary.failed[1].error
+  assert_true(why:find("Git can't read the new checkout: ", 1, true), why)
+  assert_true(why:find("dubious ownership", 1, true), why)
+  assert_true(why:find(advice, 1, true), why)
+  for _, entry in ipairs(Fs.list_dir(root)) do
+    assert_true(entry.name:sub(1, 1) == "." and entry.name:sub(1, 9) ~= ".staging-", "left behind: " .. entry.name)
+  end
+  assert_true(not (Fs.read_file(Util.join(cfg_dir, "clutch-lock.json")) or ""):find("p-owner", 1, true), "no pin")
+
+  summary = clutch.install()
+  assert_eq(#summary.installed, 1, Util.inspect(summary))
+  local head = Git.head_commit(Config.plugins["p-owner"].dir)
+  summary = distrusted(clutch.update)
+  assert_eq(#summary.failed, 1, Util.inspect(summary))
+  why = summary.failed[1].error
+  assert_true(why:find("dubious ownership", 1, true), "Git's reason: " .. why)
+  assert_true(why:find(advice, 1, true), why)
+  assert_eq(Git.head_commit(Config.plugins["p-owner"].dir), head)
+end)
+
+test("a remote whose default branch is gone still gives a tag, a version, a commit, and a pin", function()
+  local work = Util.join(tmp_root, "remote_headless")
+  Fs.mkdir_p(Util.join(work, "lua"))
+  Fs.write_file(Util.join(work, "lua", "p.lua"), "return {}\n")
+  TestGit.run(work, { "init", "-b", "main" })
+  TestGit.run(work, { "add", "." })
+  TestGit.run(work, { "commit", "-m", "initial" })
+  TestGit.run(work, { "tag", "v1.0.0" })
+  local head = assert(Git.head_commit(work))
+  --- A spec with a remote of its own: two specs with one URL are one plugin.
+  local function spec(name, extra)
+    local to = Util.join(tmp_root, "headless_" .. name .. ".git")
+    if not Fs.exists(to) then
+      TestGit.run(tmp_root, { "clone", "--mirror", "file://" .. work, to })
+    end
+    return Util.tbl_deep_extend("force", { url = "file://" .. to, name = name }, extra or {}), to
+  end
+  local root, cfg_dir = Util.join(tmp_root, "headless plugins"), Util.join(tmp_root, "headless cfg")
+  local function setup(specs)
+    clutch.setup(specs, {
+      root = root,
+      config_dir = cfg_dir,
+      lockfile = Util.join(cfg_dir, "clutch-lock.json"),
+      state_dir = Util.join(cfg_dir, "state"),
+      git = { filter = false },
+      actions = { enabled = false },
+      install = { missing = false },
+    })
+  end
+  local pinned, pinned_remote = spec("p-pinned")
+  setup({ pinned })
+  assert_eq(#clutch.install().installed, 1)
+  Fs.rm_rf(Config.plugins["p-pinned"].dir)
+
+  -- A rename of the default branch leaves the remote's HEAD at the old name.
+  for _, dir in ipairs({ work, pinned_remote }) do
+    TestGit.run(dir, { "branch", "-m", "trunk" })
+    TestGit.run(dir, { "symbolic-ref", "HEAD", "refs/heads/main" })
+  end
+  setup({ pinned })
+  local summary = clutch.restore()
+  assert_eq(#summary.failed, 0, Util.inspect(summary))
+  assert_eq(Git.head_commit(Config.plugins["p-pinned"].dir), head, "restored from its pin")
+
+  setup({
+    pinned,
+    (spec("p-tag", { tag = "v1.0.0" })),
+    (spec("p-version", { version = "^1.0" })),
+    (spec("p-commit", { commit = head })),
+    (spec("p-default")),
+  })
+  summary = clutch.install()
+  assert_eq(#summary.installed, 3, Util.inspect(summary))
+  for _, name in ipairs({ "p-tag", "p-version", "p-commit" }) do
+    assert_eq(Git.head_commit(Config.plugins[name].dir), head, name)
+    assert_eq(Fs.read_file(Util.join(Config.plugins[name].dir, "lua", "p.lua")), "return {}\n", name)
+  end
+
+  -- With nothing selected, there is no commit to check out or pin.
+  assert_eq(#summary.failed, 1, Util.inspect(summary))
+  assert_eq(summary.failed[1].name, "p-default")
+  local why = summary.failed[1].error
+  assert_true(why:find("no commit checked out", 1, true) and why:find("Set `branch`", 1, true), why)
+  assert_true(not Fs.exists(Config.plugins["p-default"].dir), "nothing was installed")
+  local lock = assert(Fs.read_file(Util.join(cfg_dir, "clutch-lock.json")))
+  assert_true(lock:find('"p-tag"', 1, true) and not lock:find('"p-default"', 1, true), lock)
+
+  -- Nor is there one when the remote has a tag named HEAD, which Git reads where HEAD has none.
+  TestGit.run(work, { "symbolic-ref", "HEAD", "refs/heads/trunk" })
+  Fs.write_file(Util.join(work, "lua", "p.lua"), "return { later = true }\n")
+  TestGit.run(work, { "add", "." })
+  TestGit.run(work, { "commit", "-m", "later" })
+  TestGit.run(work, { "update-ref", "refs/tags/HEAD", "HEAD" })
+  TestGit.run(work, { "tag", "-d", "v1.0.0" })
+  local bare = (spec("p-named"))
+  local any = (spec("p-any", { version = "*" }))
+  local chosen = (spec("p-chosen", { commit = head }))
+  for _, name in ipairs({ "p-named", "p-any", "p-chosen" }) do
+    TestGit.run(Util.join(tmp_root, "headless_" .. name .. ".git"), { "symbolic-ref", "HEAD", "refs/heads/main" })
+  end
+  setup({ bare, any, chosen })
+  summary = clutch.install()
+  assert_eq(#summary.failed, 2, Util.inspect(summary))
+  for _, name in ipairs({ "p-named", "p-any" }) do
+    assert_true(not Fs.exists(Config.plugins[name].dir), name .. " isn't installed")
+  end
+  assert_eq(Fs.read_file(Util.join(Config.plugins["p-chosen"].dir, "lua", "p.lua")), "return {}\n")
+end)
+
 Fs.rm_rf(tmp_root)
 
 io.stderr:write(string.format("\nResults: %d passed, %d failed\n", passed, failed))

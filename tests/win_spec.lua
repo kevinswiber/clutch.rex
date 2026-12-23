@@ -15,6 +15,7 @@ package.path = root_dir .. "/tests/?.lua;" .. package.path
 local Config = require("clutch.core.config")
 local Fs = require("clutch.core.fs")
 local Git = require("clutch.manage.git")
+local Me = require("clutch.manage.me")
 local Oplock = require("clutch.manage.oplock")
 local Platform = require("clutch.core.platform")
 local Process = require("clutch.core.process")
@@ -264,7 +265,9 @@ T.test("a listing that failed is never taken for an empty directory", function()
         T.assert_true(rerr and rerr:find("Failed to remove: C:/root/plain", 1, true), label .. ": " .. tostring(rerr))
         T.assert_eq((Fs.rm_rf("C:/root/plain")), false, label)
         T.assert_eq((Win.rmdir("C:/root/plain")), false, label)
-        T.assert_eq(Fs.is_symlink("C:/root/dev"), false, label)
+        local link, lerr = Fs.is_symlink("C:/root/dev")
+        T.assert_eq(link, false, label)
+        T.assert_true(type(lerr) == "string", label .. ": whether it is a link isn't known")
       end)
       for _, line in ipairs(ran) do
         T.assert_true(is_listing(line), label .. ": nothing but listings ran: " .. line)
@@ -301,8 +304,8 @@ T.test("removing takes one name: never what a link points to or what a directory
   T.assert_eq(Fs.read_file(Util.join(link, "keep.txt")), "keep", "the link works")
 
   --- Remove `path` as on Windows, with `listings` as what each listing in turn shows (the last
-  --- one again).
-  local function remove(path, listings)
+  --- one again) and `rmdir` as what `rmdir` does before it reports success.
+  local function remove(path, listings, rmdir)
     local ran, asked = {}, 0
     local ok, err
     on(true, {}, function()
@@ -313,6 +316,9 @@ T.test("removing takes one name: never what a link points to or what a directory
           return ok_result(utf16(listings and (listings[asked] or listings[#listings]) or LISTING))
         end
         ran[#ran + 1] = line
+        if rmdir then
+          rmdir()
+        end
         return ok_result("")
       end, function()
         ok, err = Win.remove(path)
@@ -331,7 +337,15 @@ T.test("removing takes one name: never what a link points to or what a directory
     ok, err, ran = remove(Util.join(dir, "b [x].txt"))
     T.assert_true(ok, err)
     T.assert_eq(ran, "", "a file")
-    ok, err, ran = remove(Util.join(dir, "plain"))
+    -- `rmdir` and `if exist` both find nothing at a path that is too long for them.
+    ok, err = remove(Util.join(dir, "plain"))
+    T.assert_eq(ok, false, "a directory that is still there wasn't removed, whatever cmd says")
+    T.assert_true(err and err:find("it is still there", 1, true), tostring(err))
+    T.assert_eq(Fs.read_file(Util.join(dir, "plain", "inner.txt")), "inner")
+    ok, err, ran = remove(Util.join(dir, "plain"), nil, function()
+      assert(os.remove(Util.join(dir, "plain", "inner.txt")))
+      assert(os.remove(Util.join(dir, "plain")))
+    end)
     T.assert_true(ok, err)
     T.assert_eq(ran, "rmdir /s /q !CLUTCH_A!& if exist !CLUTCH_A! (exit 1) else (exit 0)", "a directory")
     ok, err, ran = remove(Util.join(dir, "missing"))
@@ -360,7 +374,6 @@ T.test("removing takes one name: never what a link points to or what a directory
   T.assert_eq(Fs.read_file(Util.join(target, "keep.txt")), "keep", "what it pointed to is whole")
   T.assert_eq(Fs.exists(Util.join(dir, "b [x].txt")), false)
   T.assert_eq(Fs.read_file(Util.join(dir, "note", "theirs.txt")), "theirs", "nothing inside a directory was removed")
-  T.assert_eq(Fs.read_file(Util.join(dir, "plain", "inner.txt")), "inner", "the stand-in ran no rmdir")
 end)
 
 T.test("rm_rf refuses a drive, a share, and the home directory in any letter case", function()
@@ -997,6 +1010,138 @@ T.test("Windows starts both pane viewers directly, even with spaces in the CLI p
   T.assert_true(table.concat(output):find("local commit", 1, true))
 end)
 
+T.test("cmd finding no directory counts only when Rex finds none either", function()
+  -- What `cmd` answers for a path that is too long for it, or on a share it can't reach.
+  local none = ok_result(utf16("*l\r\n*d\r\n*f\r\n*e none\r\n"))
+  local dir = Util.join(T.tmp, "beyond cmd")
+  Fs.mkdir_p(Util.join(dir, "empty"))
+  Fs.write_file(Util.join(dir, "file"), "x")
+  local ran = {}
+  local open = io.open
+  local ok, err = pcall(on, true, {}, function()
+    with_commands(function(argv)
+      ran[#ran + 1] = line_of(argv)
+      return none
+    end, function()
+      local entries, lerr = Win.list(dir)
+      T.assert_eq(entries, nil, "the directory is there")
+      T.assert_true(lerr and lerr:find("may be too long", 1, true), tostring(lerr))
+      T.assert_eq((Win.remove(Util.join(dir, "file"))), false, "what it holds is unknown, so not gone")
+      local gone, rerr = Win.rmdir(Util.join(dir, "empty"))
+      T.assert_eq(gone, false)
+      T.assert_true(rerr and rerr:find("may be too long", 1, true), tostring(rerr))
+      T.assert_eq(#assert(Win.list(Util.join(dir, "gone"))), 0, "nothing for either: no entries")
+
+      local share = "//server/share/plugins"
+      rawset(io, "open", function(name, mode)
+        if name:sub(1, #share) == share then
+          return nil, name .. ": The network path was not found.", 53
+        end
+        return open(name, mode)
+      end)
+      entries, lerr = Win.list(share)
+      T.assert_eq(entries, nil, "a share that is out of reach isn't empty")
+      T.assert_true(lerr and lerr:find("network path was not found", 1, true), tostring(lerr))
+      T.assert_eq((Win.remove(share .. "/a.rex")), false)
+    end)
+  end)
+  rawset(io, "open", open)
+  T.assert_true(ok, err)
+  for _, line in ipairs(ran) do
+    T.assert_true(is_listing(line), "nothing but listings ran: " .. line)
+  end
+  T.assert_eq(Fs.read_file(Util.join(dir, "file")), "x")
+end)
+
+T.test("a file in the way is never taken for the directory to create", function()
+  local file = Util.join(T.tmp, "in the way")
+  Fs.write_file(file, "x")
+  on(true, {}, function()
+    -- What `cmd` answers on a share, where `if exist` finds `file/` too.
+    with_commands(function()
+      return ok_result("")
+    end, function()
+      local ok, err = Win.mkdir_p(file)
+      T.assert_eq(ok, false)
+      T.assert_true(err and err:find("a file is there", 1, true), tostring(err))
+
+      -- One that another program holds for itself can't be opened to see what it is.
+      local open = io.open
+      rawset(io, "open", function(name, mode)
+        if name == file then
+          return nil, name .. ": The process cannot access the file.", 32
+        end
+        return open(name, mode)
+      end)
+      ok, err = Win.mkdir_p(file)
+      rawset(io, "open", open)
+      T.assert_eq(ok, false, "a file that can't be opened")
+      T.assert_true(err and err:find("Failed to create directory", 1, true), tostring(err))
+    end)
+
+    -- Another program makes a file between the look and the command.
+    local late = Util.join(T.tmp, "late")
+    with_commands(function()
+      assert(Fs.write_file(late, "x"))
+      return ok_result("")
+    end, function()
+      local ok, err = Win.mkdir_p(late)
+      T.assert_eq(ok, false, "a file that came after the look")
+      T.assert_true(err and err:find("a file is there", 1, true), tostring(err))
+    end)
+  end)
+  T.assert_eq(Fs.read_file(file), "x")
+end)
+
+T.test("a listing that failed stops what would open, replace, or remove a link", function()
+  local root = Util.join(T.tmp, "unlisted")
+  Config.setup({ root = root })
+  local lock, new, live = Oplock.path(), Util.join(root, "new"), Util.join(root, Me.NAME)
+  local olds = {}
+  for i = 1, 2 do
+    local name = Me.OLD_PREFIX .. i .. "-1"
+    olds[i] = { name = name, path = Util.join(root, name), type = "directory" }
+    assert(Fs.write_file(Util.join(olds[i].path, "f"), "old " .. i))
+  end
+  assert(Fs.write_file(lock, "9-9-9 0\n"))
+  assert(Fs.write_file(Util.join(new, "f"), "new"))
+  local hold, was_me, started = Process.hold, Config.me, 0
+  ---@diagnostic disable-next-line: duplicate-set-field -- a stand-in for the helper; put back below
+  Process.hold = function()
+    started = started + 1
+    return "busy", nil
+  end
+  Config.me = nil
+  local ok, err = pcall(on, true, nil, function()
+    Oplock.set_helpers(nil)
+    with_commands(function(argv)
+      T.assert_true(is_listing(line_of(argv)), "nothing but listings ran: " .. line_of(argv))
+      return ok_result(utf16("*l\r\n*d\r\n*f\r\n*e failed\r\n"))
+    end, function()
+      local got, why = Oplock.acquire()
+      T.assert_eq(got, false)
+      T.assert_eq(started, 0, "no helper opens a lock file that may be a link")
+      T.assert_true(why and why:find("Could not take the operation lock", 1, true), tostring(why))
+      T.assert_true(why and why:find("can't be read", 1, true), tostring(why))
+
+      -- Nothing opens `live`: it may be a link to nothing, or not there.
+      got, why = Fs.swap_dir(new, live, Util.join(root, "aside"))
+      T.assert_eq(got, false)
+      T.assert_true(why and why:find("can't be read", 1, true), tostring(why))
+      T.assert_eq(Me.recover(olds), nil)
+    end)
+  end)
+  Process.hold, Config.me = hold, was_me
+  Oplock.set_helpers(nil)
+  T.assert_true(ok, err)
+  T.assert_eq(Fs.read_file(lock), "9-9-9 0\n")
+  T.assert_eq(Fs.read_file(Util.join(new, "f")), "new", "the new one wasn't moved")
+  T.assert_eq(Fs.exists(live), false)
+  for i, old in ipairs(olds) do
+    T.assert_eq(Fs.read_file(Util.join(old.path, "f")), "old " .. i, "every old one is kept")
+  end
+end)
+
 T.test("the operation lock's helper on Windows is cmd", function()
   on(true, { ComSpec = "C:\\Windows\\System32\\cmd.exe" }, function()
     Oplock.set_helpers(nil)
@@ -1084,6 +1229,7 @@ T.test("each try for the lock that is told busy closes its helper", function()
   local root = Util.join(T.tmp, "busy root")
   Fs.mkdir_p(root)
   Config.setup({ root = root })
+  T.assert_true(Fs.write_file(Oplock.path(), "9-9-9 0\n"))
   local hold = Process.hold
   local started, closed = 0, 0
   ---@diagnostic disable-next-line: duplicate-set-field -- a stand-in for the helper; put back below
@@ -1103,14 +1249,40 @@ T.test("each try for the lock that is told busy closes its helper", function()
         end,
       }
   end
+  local open, denied = io.open, true
+  rawset(io, "open", function(name, mode)
+    if denied and name == Oplock.path() and mode == "r+" then
+      return nil, name .. ": The process cannot access the file.", 32
+    end
+    return open(name, mode)
+  end)
   local ok, err = pcall(on, true, { ComSpec = "C:\\Windows\\System32\\cmd.exe" }, function()
     Oplock.set_helpers(nil)
-    local got, why = Oplock.acquire()
-    T.assert_eq(got, false)
-    T.assert_true(why and why:find("Another clutch.rex operation", 1, true), tostring(why))
-    T.assert_eq(started, Oplock.WINDOWS_TRIES)
-    T.assert_eq(closed, started, "none is left running")
+    with_commands(function(argv)
+      if is_listing(line_of(argv)) then
+        return ok_result(utf16("*l\r\n*d\r\n*f\r\n.oplock\r\n*e ok\r\n"))
+      end
+      return { ok = false, code = 75, stdout = "", stderr = "", timed_out = false }
+    end, function()
+      local got, why = Oplock.acquire()
+      T.assert_eq(got, false)
+      T.assert_true(why and why:find("Another clutch.rex operation", 1, true), tostring(why))
+      T.assert_eq(started, Oplock.WINDOWS_TRIES)
+      T.assert_eq(closed, started, "none is left running")
+
+      -- `cmd` says the same of a file it can't open or create: a free one that is there, and none.
+      denied = false
+      for _, label in ipairs({ "a free lock file", "no lock file" }) do
+        got, why = Oplock.acquire()
+        T.assert_eq(got, false, label)
+        T.assert_true(why and why:find("Could not take the operation lock", 1, true), label .. ": " .. tostring(why))
+        T.assert_true(why and why:find("may be too long", 1, true), label .. ": " .. tostring(why))
+        T.assert_eq(closed, started, label)
+        os.remove(Oplock.path())
+      end
+    end)
   end)
+  rawset(io, "open", open)
   Process.hold = hold
   Oplock.set_helpers(nil)
   T.assert_true(ok, err)

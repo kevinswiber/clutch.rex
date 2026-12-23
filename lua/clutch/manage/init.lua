@@ -533,8 +533,9 @@ local function install_unlocked(opts, selection)
         error = r and r.error or "Clone failed",
       }
     else
-      local ok_ref = true
-      local ref_err = nil
+      -- Without this and the check for a commit below, a clone could be installed with no pin.
+      local ok_ref, ref_err = Git.readable(staged.dir)
+      ref_err = ref_err and "Git can't read the new checkout: " .. ref_err
       local target_tag = nil
       ---@type ClutchLockEntry?
       local locked_entry = lock[plugin.name]
@@ -557,7 +558,7 @@ local function install_unlocked(opts, selection)
         locked_entry = nil
       end
       -- Every entry here passed `Lock.check_entry` before the clone.
-      if Approval.required(plugin) then
+      if ok_ref and Approval.required(plugin) then
         local target, reason = Revision.install_target(staged, locked_entry, opts.restore)
         if not target then
           ok_ref, ref_err = false, reason
@@ -572,7 +573,7 @@ local function install_unlocked(opts, selection)
             end
           end
         end
-      elseif locked_entry then
+      elseif ok_ref and locked_entry then
         local sha = Git.rev_parse(staged.dir, locked_entry.commit)
         if not sha then
           Git.fetch(staged)
@@ -590,7 +591,7 @@ local function install_unlocked(opts, selection)
             ok_ref, ref_err = false, "HEAD does not match locked commit " .. sha .. " after checkout"
           end
         end
-      elseif plugin.commit or plugin.tag or (plugin.version and plugin.version ~= false) then
+      elseif ok_ref and (plugin.commit or plugin.tag or (plugin.version and plugin.version ~= false)) then
         local target, terr = Git.resolve_target(staged)
         if not target then
           ok_ref, ref_err = false, terr
@@ -598,6 +599,11 @@ local function install_unlocked(opts, selection)
           target_tag = target.tag
           ok_ref, ref_err = Git.checkout(staged, target, { fresh = true })
         end
+      end
+      if ok_ref and not Git.current_commit(staged.dir) then
+        ok_ref = false
+        ref_err = "The clone has no commit checked out. The remote is empty, or its default branch is gone. "
+          .. "Set `branch`, `tag`, `version`, or `commit` for this plugin"
       end
 
       if ok_ref and should_verify_signature(plugin) then

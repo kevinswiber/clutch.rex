@@ -204,6 +204,7 @@ function M.set_helpers(order)
 end
 
 local NO_HELPER = "clutch.rex needs `flock`, `lockf`, or `perl` for its operation lock, and found none of them"
+local NOT_TAKEN = "Could not take the operation lock %s: %s"
 
 --- Whether helper `name` is installed (tests).
 ---@param name string
@@ -520,10 +521,13 @@ local function acquire_hold(frame)
   if not helper then
     return nil, NO_HELPER
   end
-  Fs.mkdir_p(Config.options.root)
-  if Fs.is_symlink(M.path()) then
-    -- Every helper opens the file for writing and empties it, and would do that to the target.
+  local _, root_err = Fs.mkdir_p(Config.options.root)
+  -- Every helper opens the file for writing and empties it, and would do that to a link's target.
+  local link, unknown = Fs.is_symlink(M.path())
+  if link then
     return nil, ("%s is a link, and the operation lock has to be a file of its own. Remove the link"):format(M.path())
+  elseif unknown then
+    return nil, NOT_TAKEN:format(M.path(), root_err or unknown)
   end
   local id = new_id()
   local line, h, err = take(helper, id)
@@ -537,7 +541,8 @@ local function acquire_hold(frame)
     if h then
       h.close()
     end
-    line, h, err = take(fallback, id)
+    helper = fallback
+    line, h, err = take(helper, id)
   end
   if line and h and line:match("^ok %d+$") then
     local pid = line:match("^ok (%d+)$")
@@ -550,11 +555,24 @@ local function acquire_hold(frame)
   if h then
     h.close()
   end
-  if line == "busy" then
-    return nil, busy_message(held_for())
-  end
   local why = tostring(err or line):gsub("^error ", "")
-  return nil, ("Could not take the operation lock %s: %s"):format(M.path(), why)
+  if line == "busy" then
+    ---@type boolean?
+    local held = true
+    if helper.name == "cmd" then
+      -- `Win.HOLD` says so whenever it can't open the file for writing: also when the path is too
+      -- long for `cmd` or can't be reached, whether or not an old lock file is there.
+      held, unknown = locked()
+    end
+    if held then
+      return nil, busy_message(held_for())
+    end
+    -- Its holder may also have let go after the last try.
+    why = unknown
+      or root_err
+      or "nothing holds it now, but Windows couldn't open it. Try again. If that doesn't help, its path may be too long"
+  end
+  return nil, NOT_TAKEN:format(M.path(), why)
 end
 
 --- Acquire the lock, or explain who holds it. A bare `acquire()` isn't tied to a call: until

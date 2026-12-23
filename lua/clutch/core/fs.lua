@@ -268,14 +268,25 @@ local function rex_mkdir(path)
   return false, ("Failed to create directory: %s: no clear answer from Rex (%s)"):format(path, tostring(err or made))
 end
 
+local ENTRY_TYPES = { file = true, directory = true, link = true, other = true }
+
 --- What the native helper says is at `path`: its type, or false when the helper can't say or
---- nothing is there (the same answer `test` gives for both). Nil without a helper.
+--- nothing is there (the same answer `test` gives for both; the code tells them apart). Nil
+--- without a helper, or when what it says isn't a type.
 ---@param path string
 ---@param follow boolean whether a link at `path` is followed
 ---@return string|false|nil
+---@return string? code with false, the protocol's code for why
 local function stat_type(path, follow)
-  local found = Native.call("fs.stat", path, follow and "follow" or "nofollow")
-  return found and found[1]
+  local found, _, code = Native.call("fs.stat", path, follow and "follow" or "nofollow")
+  if not found then
+    return found, code
+  end
+  if not ENTRY_TYPES[found[1]] then
+    Native.reject("what it said is at a path isn't a type")
+    return nil
+  end
+  return found[1]
 end
 
 --- Ask the native helper to change what is at `path`.
@@ -375,17 +386,21 @@ end
 --- directory is linked there without special rights.
 ---@param path string
 ---@return boolean
+---@return string? err on Windows, why that can't be told: then nothing may open, replace, or
+--- remove what is at `path` as if it were no link
 function M.is_symlink(path)
   if type(path) ~= "string" or path == "" then
     return false
   end
   if Platform.windows then
-    local there = stat_type(path, false)
-    if there ~= nil then
-      return there == "link"
+    local there, code = stat_type(path, false)
+    if there then
+      return there == "link", nil
+    elseif code == "not_found" then
+      return false, nil
     end
-    local entry = Win.stat(path)
-    return entry ~= nil and entry.type == "link"
+    local entry, err = Win.stat(path)
+    return entry ~= nil and entry.type == "link", err
   end
   return test_check("-L", path)
 end
@@ -1105,6 +1120,7 @@ end
 --- Replace `to` with the directory `from` by renaming, never deleting `to` before `from` is in
 --- place: an existing `to` is first renamed to `aside` (a sibling path), and renamed back if
 --- moving `from` fails. On success `aside` is removed. On failure `from` is left where it was.
+--- Nothing moves when it can't be told whether something is at `to`.
 --- If the process dies between the two renames, `to` is missing and `aside` holds it.
 ---
 --- `guard`, if given, runs before each rename (and before each further try of one, see
@@ -1121,7 +1137,13 @@ end
 ---@return string? err
 function M.swap_dir(from, to, aside, guard, published)
   guard = guard or function() end
-  local had_old = M.exists(to) or M.is_symlink(to)
+  local had_old, unknown = M.exists(to), nil
+  if not had_old then
+    had_old, unknown = M.is_symlink(to)
+  end
+  if unknown then
+    return false, "Could not move " .. from .. " into place: " .. unknown
+  end
   if had_old then
     guard()
     local ok, err = M.rename(to, aside, guard)
@@ -1153,8 +1175,6 @@ end
 ---@field path string
 ---@field type "directory"|"file"|"link"
 ---@field broken? boolean a link whose target is missing
-
-local ENTRY_TYPES = { file = true, directory = true, link = true, other = true }
 
 --- What a link may lead to.
 local TARGETS = { file = true, directory = true, link = true, other = true, missing = true, unknown = true }

@@ -176,6 +176,34 @@ local function bare(path)
   return stripped
 end
 
+--- What Rex finds at `path` (`Fs.present`), to check a "nothing there" from `cmd`: `if exist` also
+--- says no for a path that `cmd` can't use, one past 259 characters or on a share that can't be
+--- reached. Rex opens a path of any length, and says why it can't open one.
+---@param path string
+---@return boolean present
+---@return string? err set when something is there but can't be read as a file
+local function present(path)
+  -- `Fs` loads this module.
+  return require("clutch.core.fs").present(path)
+end
+
+--- What `rmdir` did to `path`: it is gone only when `cmd` and Rex both find nothing there.
+---@param path string
+---@param res? table
+---@param err? string
+---@param fallback string
+---@return boolean
+---@return string?
+local function removed(path, res, err, fallback)
+  if not res or not res.ok then
+    return false, failure(res, err, fallback)
+  end
+  if present(path) then
+    return false, failure(res, "it is still there", fallback)
+  end
+  return true, nil
+end
+
 --- Keep the process busy for `seconds` (Lua can't sleep, and a process to do it would take as
 --- long to start). Only ever for a fraction of a second, between two tries.
 ---@param seconds number
@@ -232,10 +260,11 @@ end
 ---@field dir boolean whether it is, or links to, a directory
 
 --- The entries in what `M.LIST` wrote (as UTF-8). Nil, and why, unless its last line says the
---- directory was read; no entries when it says no directory is there.
+--- directory was read; no entries when it says no directory is there (`none`).
 ---@param text string
 ---@return ClutchWinEntry[]?
 ---@return string? err
+---@return boolean? none
 function M.entries(text)
   local section, ending = nil, nil
   local links, entries = {}, {}
@@ -251,7 +280,7 @@ function M.entries(text)
     end
   end
   if ending == "none" then
-    return {}, nil
+    return {}, nil, true
   end
   if ending ~= "ok" then
     return nil, ending == "failed" and "the directory can't be read" or "the listing was cut short"
@@ -268,7 +297,8 @@ end
 
 --- The entries of directory `dir`, with one process; none when no directory is there. Nil, and
 --- why, when it can't be listed: that is not the same as empty, and nothing that removes or
---- replaces may take it for that.
+--- replaces may take it for that. `cmd` finds no directory where the path is too long for it or a
+--- share is out of reach, so that answer counts only when Rex finds none either.
 ---@param dir string
 ---@return ClutchWinEntry[]?
 ---@return string? err
@@ -278,7 +308,15 @@ function M.list(dir)
   if not res then
     return nil, "Could not list " .. dir .. ": " .. tostring(err)
   end
-  local entries, why = M.entries(M.utf8(res.stdout))
+  local entries, why, none = M.entries(M.utf8(res.stdout))
+  if none and Platform.kind(dir) == "directory" then
+    entries, why = nil, "Windows' commands don't find it, and its path may be too long for them"
+  elseif none then
+    local there, unreadable = present(dir)
+    if there and unreadable then
+      entries, why = nil, unreadable
+    end
+  end
   if not entries then
     return nil, "Could not list " .. dir .. ": " .. tostring(why)
   end
@@ -320,15 +358,21 @@ end
 ---@return string?
 function M.mkdir_p(path)
   path = bare(path)
-  if Platform.kind(path) == "directory" then
+  local fallback = "Failed to create directory: " .. path
+  local kind = Platform.kind(path)
+  if kind == nil then
+    local res, err =
+      M.exec("if not exist !AD! (mkdir !A!) & if exist !AD! (exit 0) else (exit 1)", { A = path, AD = path .. "/" })
+    if not res or not res.ok then
+      return false, failure(res, err, fallback)
+    end
+    -- On a share `if exist` finds a file by its name with a slash after it too.
+    kind = Platform.kind(path)
+  end
+  if kind == "directory" then
     return true, nil
   end
-  local res, err =
-    M.exec("if not exist !AD! (mkdir !A!) & if exist !AD! (exit 0) else (exit 1)", { A = path, AD = path .. "/" })
-  if not res or not res.ok then
-    return false, failure(res, err, "Failed to create directory: " .. path)
-  end
-  return true, nil
+  return false, fallback .. (kind and ": a file is there" or ": what is there can't be opened as a directory")
 end
 
 --- Create the one directory `path`. Fails when anything is already there or its parent is
@@ -359,10 +403,7 @@ function M.rmdir(path)
     return false, "Failed to remove directory: " .. path .. ": " .. (serr or "not a directory")
   end
   local res, err = M.exec("rmdir !A!& if exist !A! (exit 1) else (exit 0)", { A = path })
-  if not res or not res.ok then
-    return false, failure(res, err, "Failed to remove directory: " .. path)
-  end
-  return true, nil
+  return removed(path, res, err, "Failed to remove directory: " .. path)
 end
 
 --- Remove the file, link, or directory tree at `path`. A link is removed, never what it points
@@ -388,10 +429,7 @@ function M.remove(path)
   end
   if entry.dir and entry.type ~= "link" then
     local res, err = M.exec("rmdir /s /q !A!& if exist !A! (exit 1) else (exit 0)", { A = path }, { timeout = 30 })
-    if not res or not res.ok then
-      return false, failure(res, err, "Failed to remove: " .. path)
-    end
-    return true, nil
+    return removed(path, res, err, "Failed to remove: " .. path)
   end
   local ok, err = os.remove(path)
   if not ok then

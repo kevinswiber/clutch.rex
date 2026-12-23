@@ -523,7 +523,9 @@ function M.current_commit(dir)
   end
   -- Never discover an enclosing repository when this plugin has no usable .git.
   -- An explicit gitdir also accepts the gitdir: file of a linked worktree.
-  local res = M.read_objects(dir, { "--git-dir=.git", "rev-parse", "--verify", "HEAD^{commit}" }, nil, 128)
+  -- `show-ref` reads HEAD and nothing else. `rev-parse` goes on to a tag or a branch named HEAD
+  -- when the branch HEAD names has no commit.
+  local res = M.read_objects(dir, { "--git-dir=.git", "show-ref", "--verify", "--hash", "HEAD" }, nil, 128)
   if res and res.ok and not res.truncated then
     return sha_or_nil(Util.trim(res.stdout))
   end
@@ -742,7 +744,7 @@ function M.resolve_target(plugin, opts)
   if explicit then
     return nil, "Branch `" .. branch .. "` not found on the remote"
   end
-  local local_sha = not ns and (M.rev_parse(dir, "refs/heads/" .. branch) or M.rev_parse(dir, "HEAD")) or nil
+  local local_sha = not ns and (M.rev_parse(dir, "refs/heads/" .. branch) or M.current_commit(dir)) or nil
   if local_sha then
     return { kind = "branch", ref = branch, branch = branch, commit = local_sha }, nil
   end
@@ -991,6 +993,49 @@ function M.ordinary_refspecs(dir, ns)
   return plan
 end
 
+---@param res table?
+---@param err string?
+---@param what string
+---@return string
+local function exec_error(res, err, what)
+  if err then
+    return err
+  end
+  if res then
+    local msg = Util.trim(res.stderr ~= "" and res.stderr or res.stdout)
+    if msg ~= "" then
+      return msg
+    end
+  end
+  return what .. " failed"
+end
+
+--- Whether Git works in the checkout in `dir`, or why not. Git for Windows clones to a share and
+--- then refuses the clone, since it isn't on a local drive. The path that it says to add to
+--- `safe.directory` may be a staging directory's, so name all of the plugin root's. This doesn't
+--- ask for HEAD: a clone has none when the remote's HEAD names a branch that is gone.
+---@param dir string
+---@return boolean ok
+---@return string? err
+function M.readable(dir)
+  local res, err = M.exec({ "rev-parse", "--git-dir" }, { cwd = dir, timeout = 30 })
+  if res and res.ok then
+    return true, nil
+  end
+  local why = exec_error(res, err, "git rev-parse")
+  if why:find("safe.directory", 1, true) then
+    why = why:match("^[^\r\n]+")
+    -- Git compares the setting with the directory's real name, which it gives here. `dir` may be in
+    -- other letter case, or have a short name in it (`PROGRA~1`).
+    local real = why:match("'(.+/[^/']+)'")
+    if not real or Platform.fold(Util.basename(real)) ~= Platform.fold(Util.basename(dir)) then
+      real = dir
+    end
+    why = ("%s. Add %s/* to safe.directory in your global Git config"):format(why, Util.dirname(real))
+  end
+  return false, why
+end
+
 --- A source change must wait for checkout before publishing tracking refs.
 --- Stage mapped sources separately from the heads and tags used for selection.
 --- Apply exclusions only on the local fetch, so even an excluded branch can
@@ -1008,12 +1053,15 @@ function M.source_refspecs(dir, ns)
   -- An existing origin may deliberately have none. Confirm local absence
   -- before broadening the prune if get-url didn't give us an answer.
   if not ("\0" .. mappings):find("\0" .. DEFAULT_MAPPING .. "\0", 1, true) and not M.get_origin(dir) then
-    local config = M.exec({ "config", "--local", "--includes", "--get-regexp", "^remote\\.origin\\." }, {
+    local config, cerr = M.exec({ "config", "--local", "--includes", "--get-regexp", "^remote\\.origin\\." }, {
       cwd = dir,
       timeout = 5,
     })
     if not config or config.code ~= 1 then
-      return nil, "Could not tell whether the checkout has an origin"
+      -- `git config` doesn't say why it finds no repository.
+      local ok, why = M.readable(dir)
+      return nil,
+        "Could not tell whether the checkout has an origin: " .. (ok and exec_error(config, cerr, "git config") or why)
     end
     mappings = mappings .. DEFAULT_MAPPING .. "\0"
   end
@@ -1178,23 +1226,6 @@ local DISCARD_IDENTITY = {
   GIT_COMMITTER_NAME = "clutch.rex",
   GIT_COMMITTER_EMAIL = "clutch.rex@localhost",
 }
-
----@param res table?
----@param err string?
----@param what string
----@return string
-local function exec_error(res, err, what)
-  if err then
-    return err
-  end
-  if res then
-    local msg = Util.trim(res.stderr ~= "" and res.stderr or res.stdout)
-    if msg ~= "" then
-      return msg
-    end
-  end
-  return what .. " failed"
-end
 
 --- A partial clone can have the tip of a moved repository without its
 --- files. Even read-tree --dry-run can ask the old origin for those blobs.
@@ -2841,7 +2872,7 @@ function M.discard_changes(dir, commit, opts)
   if not Fs.fast_file_exists(Util.join(gitdir, "HEAD")) then
     return false, "Can't discard local changes: " .. gitdir .. " is not a git directory"
   end
-  local head = M.head_commit(dir) or M.rev_parse(dir, "HEAD")
+  local head = M.current_commit(dir)
   local target = commit and (M.is_full_sha(commit) and commit or M.rev_parse(dir, commit)) or head
   if not head or not target then
     return false, "Can't discard local changes: could not resolve " .. (head and tostring(commit) or "HEAD")
@@ -3332,7 +3363,7 @@ function M.checkout(plugin, target, opts)
     end
   end
   -- HEAD before anything changes, to tell whether a failed checkout moved it.
-  local info_head = M.head_commit(dir) or M.rev_parse(dir, "HEAD")
+  local info_head = M.current_commit(dir)
   -- `changed`: files may have changed; then a failure keeps the mark, and is reported as a
   -- change. `moved`: HEAD has moved.
   local st = { changed = false, moved = false }
@@ -3388,7 +3419,9 @@ function M.checkout(plugin, target, opts)
     if not discard then
       -- A failed dry run cannot have written files. Once we dispatch checkout,
       -- leave its durable marker on every failure, including timeout or lock loss.
-      local probe, why = M.exec({ "read-tree", "--dry-run", "-u", "-m", "HEAD", sha }, {
+      -- A fresh clone has no HEAD to move from when the remote's names a branch that is gone.
+      local trees = (opts.fresh and not info_head) and { sha } or { "HEAD", sha }
+      local probe, why = M.exec(Util.list_extend({ "read-tree", "--dry-run", "-u", "-m" }, trees), {
         cwd = dir,
         env = target.source and offline_env() or nil,
       })
@@ -3422,7 +3455,7 @@ function M.checkout(plugin, target, opts)
     end
     -- HEAD has moved: from here on a failure is reported with `moved`.
     st.moved = true
-    local now = M.head_commit(dir) or M.rev_parse(dir, "HEAD")
+    local now = M.current_commit(dir)
     if now ~= sha then
       return false,
         ("The checkout left HEAD at %s instead of %s. The plugin is held back until recovery finishes"):format(
@@ -3512,7 +3545,7 @@ function M.update_submodules(plugin, checked_out)
     ---@cast mark -?
     -- An ordinary checkout stopped partway: the mark goes only once the files and the index
     -- are at HEAD again (a later checkout, or a forced discard, puts them there).
-    local head = M.head_commit(dir) or M.rev_parse(dir, "HEAD")
+    local head = M.current_commit(dir)
     if not head or (checked_out ~= head and not M.at_commit(dir, head)) then
       return false, "Held back: " .. M.CHECKOUT_INCOMPLETE
     end

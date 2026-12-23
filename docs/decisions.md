@@ -2714,6 +2714,44 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   argument quoted by the C rules in a variable of its own, hands the program its arguments
   exactly (spaces, `&`, `%`, `^`, `!`, a closing backslash, quotes) and records its exit status.
 - **Cost.** Starting `cmd` for one line takes 15 to 25 ms.
+- **Long paths** (2026-12-22, `LongPathsEnabled` off, also under Rex 1.1.0-snapshot.3718;
+  `tests/win_long_paths_spec.lua` has the repeatable ones). Rex reads, writes, and renames at any
+  length tried (up to 420 characters). `cmd` doesn't. `mkdir` fails from 248 characters on, and
+  `ren`, `certutil`, and opening a file fail from 260 on. A listing of a directory of 258 fails,
+  and of 259 or more says that nothing is there. From 260 on, `rmdir` and the check after it find
+  nothing, so the line reported success with the directory still there. `rmdir /s` of a directory
+  with a short name removes files below it past 260 characters. A root of 251 characters can take
+  the lock and one of 252 can't.
+- **Long paths with `LongPathsEnabled` on** (2026-12-22, GitHub's `windows-2025-vs2026` image
+  20261213.340.1, under Rex stable and preview). The image's build script turns the setting on.
+  There, `cmd` listed and removed directories of 258, 259, 260, and 300 characters, opened a file of
+  260, and a root of 252 took the lock. `mkdir`, `ren`, and `certutil` weren't measured.
+  `tests/win_long_paths_spec.lua` asks the machine's own `cmd` first, prints what it does and
+  whether the setting is on, and expects the library to do the same. Git for Windows doesn't read
+  the setting, only `core.longpaths` (its source, v2.56.1.windows.2).
+- **Long paths in Git.** Without `core.longpaths` a clone with a file past the limit fails with
+  `Filename too long`, and the staging directory is removed. With it, a plugin whose module path
+  has 271 characters installs, loads, updates, restores, and is cleaned. An update that adds such a
+  file without the setting stops partway. HEAD and the pin stay at the old commit, and the plugin
+  is held back. Restore repairs it when Git had only removed files by then. When Git had changed a
+  tracked file, Restore refuses and a forced one puts it back. When Git had added one, both refuse
+  until it is moved away. Git also has a limit on its directory's path that the setting doesn't
+  lift (`'$GIT_DIR' too big` past 220 characters, and the staging name counts). So the root and the
+  plugin's name can have 187 characters together, and 158 without the setting.
+- **Shares** (2026-12-22, `\\localhost\C$`, the machine's own administrative share, on NTFS). With
+  `safe.directory` the same steps work on a share, also with a module path of 283 characters.
+  Without it Git clones, then refuses the clone (`detected dubious ownership`). Install used to go
+  on, reported success, and wrote no pin. `*`, the root with `/*` after it, and the plugin's own
+  path work as the value. Git compares a value that ends in `/*` with the directory's real name, so
+  one in other letter case or with a short name in it (`CLUTCH~1`) doesn't. Git's error has the real
+  name, whichever way the path was given. For a share that isn't there, the listing said that
+  nothing was there. On a share `if exist` finds a file by its name with a backslash after it too,
+  so the line that creates directories reported success over a file. Windows makes no junction on a
+  share.
+- **The lock with two processes** (2026-12-22, Rex 1.0.1 and 1.1.0-snapshot.3718). Two `rex do`
+  processes each took and released the lock ten times, on a local root, on a root on the share,
+  and on one directory under its local name and its share name. They never held it together, and
+  each was refused while the other had it.
 - **The suite.** Before the first hosted run (decision 31), 43 of 72 specs ran and passed
   under Rex on Windows ARM64. Four files require another runtime or skip Windows.
   The other 25 used POSIX tools or assumed that the temp directory lay outside the home
@@ -2760,7 +2798,24 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   isn't there (`*e none`), or is there and a plain `dir` of it failed (`*e failed`). A listing
   that failed, was cut short, or couldn't be started is an error (`Win.list` and `Win.stat`
   return nil and why), never an empty directory: removal fails on it instead of reporting that
-  nothing was there.
+  nothing was there. `Fs.is_symlink` gives the reason too (2026-12-22), and whoever would open,
+  replace, or remove what is there stops: the operation lock starts no helper, since `Win.HOLD`
+  empties what a link leads to (measured), and a swap of clutch.rex's own checkout and its
+  recovery move and remove nothing.
+- `cmd` finding nothing counts only when Rex finds nothing either (2026-12-22). `if exist` says
+  no to a path that is too long for it and to a share that is out of reach. So `Win.list` opens
+  the directory after a `*e none`, and `Win.rmdir` and `Win.remove` open the path after an
+  `rmdir` that reported success. Both use `Fs.present`, which starts no process. When
+  `Win.HOLD` says `busy`, the lock file is probed as `Oplock.held` does it, and only one that is
+  held counts as another operation. `cmd` can't open an old lock file whose path is too long
+  either. `Win.mkdir_p` takes only a directory that Rex can open for one, before and after its line.
+- An install asks whether Git works in its clone before it goes on (`Git.readable`, 2026-12-22).
+  Git clones to a share and then refuses to read the clone. It doesn't ask for HEAD, which a clone
+  doesn't have when the remote's names a branch that is gone. A tag, a version, a commit, or a pin
+  installs from such a clone. With none of them there is no commit to pin, and the install fails.
+  The `safe.directory` value it says to add has the path from Git's error, not the one from `root`.
+  `Git.current_commit` reads HEAD with `git show-ref --verify HEAD`, because `rev-parse HEAD` goes
+  on to a tag or a branch named HEAD when HEAD has no commit.
 - A name that ends in a dot or a space is left out of listings, and `Fs.rm_rf` and `Fs.rmdir`
   refuse a path with one. Windows drops those characters: `rmdir /s /q` of `x.`, when both were
   there, emptied and removed `x` beside it and left `x.` (measured, 2026-12-15), so Clean
@@ -2801,8 +2856,7 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   or behind a link is removed that way.
 - The listing can't tell one failed `dir` among its three from an empty answer (`dir` fails
   when it has nothing to show); only a directory that can't be listed at all is caught. A
-  directory that couldn't be made unreadable on the test machine, so `*e failed` was not seen
-  for real.
+  directory whose path has 258 characters gives a real `*e failed`.
 - The guards in `Fs.rm_rf` and the case rule compare names as written. A short name
   (`PROGRA~1`), a junction, or a `\\?\` path that reaches the same directory is another name
   to them.
@@ -2860,11 +2914,15 @@ are in `tests/win_fs_spec.lua`, which runs under Rex on Windows):
   of `git` and a visible desktop weren't checked on these builds.
 - Decision 34 adds a PowerShell loader alongside zsh, bash and fish.
 - Windows now has a separate bootstrap with an inline reload (decision 33).
+- Long paths and shares work within the limits measured above. clutch.rex doesn't set
+  `core.longpaths` or `safe.directory` itself. The first would leave files in a checkout that the
+  user's own Git can't handle, and the second is the user's word that a share is safe.
 - Not checked: a Windows in another language (the texts for a missing file are learned at
-  startup from two names that can't exist, and a listing's link tag is read by shape), paths
-  longer than 260 characters, a command line past `cmd`'s 8191 characters (a background run's
-  is a few hundred), and network shares through the library (by hand, the `mkdir`, `dir`, and
-  `rmdir` lines worked on `\\localhost\C$\...`).
+  startup from two names that can't exist, and a listing's link tag is read by shape), a command
+  line past `cmd`'s 8191 characters (a background run's is a few hundred), a share on another
+  machine or on a server that isn't Windows, a mapped drive letter, two machines that contend for
+  one root, Windows with `LongPathsEnabled` on past what is measured above, and the native helper
+  with long paths or shares.
 - The library reads directories through Rex's Lua, where opening a directory succeeds. Under a
   standalone Lua on Windows it doesn't, so Windows is tested under Rex only.
 - Starting git costs more on Windows. The config-load test files that build git fixtures inside

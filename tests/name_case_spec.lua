@@ -227,7 +227,7 @@ local SHA = { foo = ("a"):rep(40), other = ("b"):rep(40), gone = ("c"):rep(40) }
 ---@param base string
 local function write_lock(base)
   local entry = '  "%s": { "branch": "main", "commit": "%s" }'
-  Fs.write_file(
+  assert(Fs.write_file(
     Util.join(base, "config", "clutch-lock.json"),
     table.concat({
       "{",
@@ -237,7 +237,7 @@ local function write_lock(base)
       "}",
       "",
     }, "\n")
-  )
+  ))
 end
 
 --- What the lockfile pins, by name.
@@ -267,9 +267,13 @@ T.test("a plugin ignored for its name keeps its directory and its lockfile entry
     end
     return entries
   end
+  -- Only the plugin root is made up. The lockfile is a real one, in a directory that is looked at.
   ---@diagnostic disable-next-line: duplicate-set-field -- a filesystem that tells names apart; put back below
-  Platform.kind = function()
-    return nil
+  Platform.kind = function(path)
+    if path:sub(1, #root) == root then
+      return nil
+    end
+    return saved.kind(path)
   end
   local ok, err = pcall(function()
     write_lock(base)
