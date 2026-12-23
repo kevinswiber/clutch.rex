@@ -63,10 +63,11 @@ end
 --- environment and the settings aren't in it. They are the program's own configuration, as the
 --- docs say, and nothing in a build corresponds to them.
 ---@param plugin table
+---@param command? string[] the one that is about to be declared; otherwise the spec's
 ---@return string? id nil when no block needs an approval, and with a reason when it can't get one
 ---@return string? reason
-local function block_id(plugin)
-  local command = require("clutch.core.block").command(plugin)
+local function block_id(plugin, command)
+  command = command or require("clutch.core.block").command(plugin)
   if not command then
     return nil, nil
   end
@@ -231,14 +232,15 @@ end
 ---@param plugin table
 ---@param commit string?
 ---@param operation? "install"|"update"|"restore" what the reason tells the user to review
+---@param command? string[] the exact command to ask about, instead of the spec's
 ---@return boolean ok
 ---@return string? reason
 ---@return string? grant the block's
-function M.check_block(plugin, commit, operation)
+function M.check_block(plugin, commit, operation, command)
   if not M.required(plugin) then
     return true
   end
-  local block, too_long = block_id(plugin)
+  local block, too_long = block_id(plugin, command)
   if not block then
     return too_long == nil, too_long
   end

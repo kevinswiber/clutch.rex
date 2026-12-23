@@ -2129,7 +2129,7 @@ local function revision_hold(plugin)
   if not plugin._.installed then
     return "Not installed. Review and approve the target if needed, then run Install or Restore"
   end
-  local ok, reason, grant = Approval.current(plugin)
+  local ok, reason, grant, head = Approval.current(plugin)
   if not ok then
     return reason
   end
@@ -2137,7 +2137,7 @@ local function revision_hold(plugin)
     return "The checkout's origin differs from the approved source"
   end
   local _, dirty = Strict.clean(plugin)
-  return dirty, grant
+  return dirty, grant, head
 end
 
 --- Return structured status for all configured, disabled, and cleanable plugins.
@@ -2158,7 +2158,11 @@ function M.status()
       or nil
     local lock_entry = Lock.get(plugin)
     local needs_build, build_rec = Builds.needs_build(plugin, git_info and git_info.commit or nil)
-    local revision_reason, revision_grant = revision_hold(plugin)
+    local revision_reason, revision_grant, revision_head = revision_hold(plugin)
+    if revision_head and git_info and git_info.commit and git_info.commit ~= revision_head then
+      -- A run moved it between the two reads, so the rows below would be about two commits.
+      revision_reason, revision_grant = "The checkout moved while its status was read. Check Status again", nil
+    end
     -- Why the checkout isn't complete (see `Git.incomplete_reason`), or nil.
     local incomplete = plugin._.installed and Git.incomplete_reason(plugin) or nil
     local proposal = not incomplete and Revision.proposal(plugin, git_info and git_info.commit) or nil
@@ -2169,7 +2173,7 @@ function M.status()
     -- so it can differ from what the last config load decided (`block` below).
     local block_reason
     if revision_grant and not revision_reason then
-      block_reason = select(2, Approval.check_block(plugin, git_info and git_info.commit))
+      block_reason = select(2, Approval.check_block(plugin, revision_head))
     end
     plugins[#plugins + 1] = {
       name = plugin.name,

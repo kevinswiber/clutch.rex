@@ -164,6 +164,10 @@ local function check(block)
     block = { program = block }
   elseif type(block) ~= "table" then
     return nil, "`block` should be a string or a table, not a " .. type(block), "It should be a path or a table"
+  elseif getmetatable(block) ~= nil or (type(block.args) == "table" and getmetatable(block.args) ~= nil) then
+    -- A metatable can give another program at every read, and what a review shows, what it approves
+    -- and what Rex gets are separate reads.
+    return nil, "`block` and `block.args` should be plain tables, without a metatable", "It should be a plain table"
   end
   local unknown = {}
   for k in pairs(block) do
@@ -296,6 +300,12 @@ function M.named(plugin)
   return { name = name, program = spec.program, arguments = #spec.args > 0 or nil }
 end
 
+---@param spec ClutchBlockCheck
+---@return string[]
+local function command_of(spec)
+  return { spec.program, unpack(spec.args) }
+end
+
 --- The command that revision approval asks about: the program, as the spec gives its path, and its
 --- arguments. Nil when no block of `plugin` could start: without one, when it isn't valid, and on
 --- Windows. A Rex without `rex.plugin` still gives it, since the `rex` that runs an operation and
@@ -310,7 +320,7 @@ function M.command(plugin)
   if not spec or select(2, M.name(plugin)) then
     return nil
   end
-  return { spec.program, unpack(spec.args) }
+  return command_of(spec)
 end
 
 --- Judge the records on disk at declaration, shared by the blocks in this pass.
@@ -417,10 +427,14 @@ function M.plan(plugin, loader, builds)
     end
   end
   -- The user decides about the block along with the revision, and it has a grant of its own. The
-  -- strict check set the commit, also for a plugin that this load loaded.
-  local allowed, unapproved = Config.time_checkout(Approval.check_block, plugin, plugin._.revision_verified)
-  if not allowed then
-    return refuse(unapproved, true)
+  -- strict check set the commit, also for a plugin that this load loaded. No approval covers a
+  -- block whose name Rex would refuse, and the end of this function says what is wrong with it.
+  if not bad_name then
+    local allowed, unapproved =
+      Config.time_checkout(Approval.check_block, plugin, plugin._.revision_verified, nil, command_of(spec))
+    if not allowed then
+      return refuse(unapproved, true)
+    end
   end
   local rec
   if plugin.build and not Builds.exempt(plugin) then

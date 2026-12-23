@@ -692,6 +692,16 @@ T.test("report: status is one table of every plugin, problems first", function()
   res = { plugins = { plugin("alpha", { loaded = true }), plugin("z", { lazy = true }) }, disabled = {}, to_clean = {} }
   text, view = lines("status", res)
   assert_eq(text, "  loaded     alpha\n  lazy       z")
+  -- A block without its approval says so, whatever state its plugin is in.
+  local waiting = { plugins = {
+    plugin("alpha", { loaded = true, block_approval = "Block approval required" }),
+  } }
+  local block_text, block_view = lines("status", waiting)
+  assert_eq(block_text, "  loaded     alpha\n             Block approval required")
+  assert_eq(block_view.mark, "warn")
+  waiting.plugins[1].needs_build = "never built"
+  block_text = lines("status", waiting)
+  has(block_text, "needs build: never built\n             Block approval required")
   assert_eq(view.mark, "ok")
   assert_eq(view.headline, "2 plugins: 1 loaded, 1 lazy")
   -- An incomplete checkout says what finishes it in git's own words: an update and a restore
@@ -1009,8 +1019,10 @@ T.test("report: status of one plugin says what the config load did with its bloc
   local waits = "Block approval required"
   res.plugins[1].block_approval = waits
   res.plugins[1].block = { name = "clutch.alpha", program = "bin/alpha", declared = true }
-  text = lines("status", res, { plugin = "alpha" })
+  text, view = lines("status", res, { plugin = "alpha" })
   has(text, "\n  block      " .. waits .. "\n  block      clutch.alpha declared")
+  assert_eq(view.mark, "warn")
+  assert_eq(view.headline, "Check its block")
   res.plugins[1].block = { name = "clutch.alpha", program = "bin/alpha", reason = waits, problem = true }
   text = lines("status", res, { plugin = "alpha" })
   has(text, "\n  block      not declared: " .. waits .. "\n")

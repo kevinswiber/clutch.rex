@@ -4506,6 +4506,8 @@ with Git 2.55 and without clutch.rex):
   reftable checkout the commit isn't compared, as below.
 - The program runs in place. Its path is relative to the checkout and checked as text: no `..`,
   `.`, `.git`, leading `/` or `~`, or backslash.
+- `block` and `args` are plain tables. One with a metatable is refused, since it could give another
+  program at every read, and a review, its approval, and the declaration each read the field.
 - `settings` holds plain data with finite numbers only, since Rex ignores an entry with NaN or an
   infinity.
 - clutch.rex refuses, before the call, what Rex would ignore. Rex gives no answer, so Status

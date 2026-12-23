@@ -14,6 +14,7 @@ package.path = root_dir
 local Approval = require("clutch.manage.approval")
 local Block = require("clutch.core.block")
 local Fs = require("clutch.core.fs")
+local Git = require("clutch.manage.git")
 local Platform = require("clutch.core.platform")
 local Review = require("clutch.review")
 local Script = require("clutch.script")
@@ -231,6 +232,53 @@ T.test("Install needs the block's approval as well", function()
   T.install(p)
   p = reload()
   check(plan(p))
+end)
+
+T.test("Status asks about the commit that it checked the approval of", function()
+  local repo, _, reload, _, spec = T.fixture("status")
+  local first = repo.commit("bin/p", "one\n")
+  local tip = repo.commit("bin/p", "two\n")
+  spec[1].block = "bin/p"
+  local p = reload()
+  T.install(p)
+  p = reload()
+  local info = Git.info
+  local function with(commit)
+    Git.info = function(...)
+      local found = info(...)
+      found.commit = commit
+      return found
+    end
+    local ok, status = pcall(T.status_of, p.name)
+    Git.info = info
+    assert(ok, status)
+    return status
+  end
+  eq(with(tip).block_approval, nil)
+  local unread = with(nil)
+  eq(unread.block_approval, nil)
+  check(unread.revision_grant)
+  local moved = with(first)
+  check(moved.revision_hold:find("The checkout moved", 1, true), moved.revision_hold)
+  eq(moved.revision_grant, nil)
+end)
+
+T.test("the declaration asks about the exact command that Rex gets", function()
+  local repo, _, reload, _, spec = T.fixture("exact")
+  repo.commit("bin/p", "one\n")
+  repo.commit("bin/q", "one\n")
+  spec[1].block = "bin/p"
+  local p = reload()
+  T.install(p)
+  p = reload()
+  local command = Block.command
+  Block.command = function()
+    return { "bin/p" }
+  end
+  p.block = "bin/q"
+  local ok, err = pcall(withheld, p, INSTALLED)
+  Block.command = command
+  assert(ok, err)
 end)
 
 T.test("a block that isn't valid needs no approval until it is repaired", function()
