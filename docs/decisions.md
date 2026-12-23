@@ -2016,8 +2016,8 @@ record it and skip the per-file check on the same stack, even after startup.
 Before treating the frame as a config load we now check `coroutine.running()`. On the main
 thread Rex and LuaJIT return nil, and Lua 5.4 returns the thread and true. A thread without
 that true result leaves `Loader._config_chunk` empty. On both servers only the direct
-config call qualified, on initial load and on `rex config reload`. The separate frame
-used for Rex's config hash (decision 32) never authorizes skipping a file or origin check.
+config call qualified, on initial load and on `rex config reload`. What feeds Rex's config
+hash (decision 32) never authorizes skipping a file or origin check.
 
 A coroutine has its own stack, so a read from a coroutine that the config load runs counts as after
 the config load and gets the per-file check: more git inside the five seconds, never less
@@ -3155,7 +3155,7 @@ starting that worker and checks for exit after waiting for it (decision 33).
 
 ## 32. Keep key bindings current on Rex servers that hash files
 
-**Status:** Active for compatibility (2026-12-11, revisited 2026-12-15)
+**Status:** Active for compatibility (2026-12-11, revisited 2026-12-15 and 2026-12-22)
 
 **Goal:** After a config reload, every Rex client has the keys and actions the config now gives,
 whoever asked for the reload: a background run, `rex config reload` in a terminal, or the app.
@@ -3307,15 +3307,33 @@ For the file:
 - When the config runs `setup()` in a coroutine, Rex 1.0.1 still hashes files read there.
   Restricting publication to the main thread left the hash unchanged when a newly installed
   plugin gained its spec's key. Publishing the record alone missed a binding changed inside
-  a checked module. Keep the outer file frame for hashing separately from the main-thread
-  check in decision 24. Publish the record on the stack that called `setup()`.
+  a checked module. So what feeds the hash is decided apart from the main-thread check in
+  decision 24. `setup()` in a file, on any stack, turns it on for checked files, and the
+  record asks Rex (below).
 - A config can call `setup()` on one stack and first `require` a lazy module on another
   ([#94](https://github.com/kevinswiber/clutch.rex/issues/94)). On Rex 1.0.1 the binding
   changed but the hash stayed the same whether the coroutine ran `setup()` or `require`.
-  Once `setup()` records a frame for hashing, give Rex checked files through `Source.note`
-  on either stack. Discard the searcher's chunk and run only the verified bytes.
+  Once `setup()` ran in a file, give Rex checked files through `Source.note` on either
+  stack. Discard the searcher's chunk and run only the verified bytes.
   `tests/config_hash_spec.lua` checks the binding and hash together across both changes
   and an unchanged reload.
+- Publish the record on any stack while Rex loads the config
+  ([#109](https://github.com/kevinswiber/clutch.rex/issues/109)). It used to need the frame
+  that called `setup()` on the stack. On Rex 1.0.1 a lazy plugin with no Lua files, loaded on
+  another stack, added the key from its inline `config` and left the hash as it was. That
+  happened with `setup()` on the config's own stack and the load in a coroutine, and the
+  other way round.
+  - A stack can't tell a coroutine of the config from one of an action, and a chunk compiled
+    from a string has any name it was given. So ask Rex, and nothing else.
+    `pcall(rex.modes)` succeeds while the file loads and fails later. The call only lists the
+    modes, and Rex's Lua reference documents both answers. On 1.0.1 and 1.1.0-preview.3 it
+    succeeded on the config's own stack and in a coroutine. It failed in an action, a
+    coroutine of an action, and a key press on both, and in a config timer on the preview.
+    One call took less than 0.1 ms with 30 modes.
+  - We tried `rex.set`, `rex.action` and `rex.mode` without valid arguments first. They tell
+    the two apart too, but each adds an error to the config.
+  - Only the record asks this. A file check is still skipped on the config's own stack alone
+    (`Loader.in_config_load`, decision 24).
 
 **Trade-offs on servers that hash files:**
 - This leans on things Rex doesn't document: that the second `package.loaders` entry is its
@@ -3328,9 +3346,9 @@ For the file:
   keys. The operations and plugin guides recommend `require` for compatibility.
 - A lazy module first loaded after the config returns has no effect on that load's hash.
   Its spec can declare the keys and actions that trigger the load.
-- After `setup()`, a call to `require("clutch").load` on another stack does not publish
-  the registration record. Rex still sees the files Clutch loads. If a plugin changes
-  a binding without loading a file, the hash can stay the same.
+- A load inside a lazy `require` after `setup()` isn't published by itself. When a module
+  that the config requires loaded a plugin with no Lua files, 1.0.1 added the key and kept the
+  hash. A call to `require("clutch").load` after that `require` publishes it.
 - Any change to a loaded file changes the hash, also one that changes no key (a comment). Every
   client then fetches its keymap once more than it needed to.
 - A file whose path has a `;` or a `?` in it isn't covered: `package.path` can't name it. That
@@ -3339,8 +3357,8 @@ For the file:
   digest and the decoder.
 - A coroutine started by an action can look just like one started by the config.
   Rex's searcher can read and compile a checked file again after config load, when the
-  hash is already settled. Calling `setup()` in an action coroutine can still write a
-  record. Neither case relaxes the per-file checks.
+  hash is already settled. No record is written then, also when that coroutine calls
+  `setup()`. The per-file checks stay as they are.
 - A config load now writes a small file, `rex config check` included, when it did something
   for plugins that no file in the directory stands for. When it can't be written, the load
   warns and the hash covers the files only, as in the first version.

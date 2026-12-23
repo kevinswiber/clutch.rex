@@ -424,6 +424,166 @@ else
     })
   end)
 
+  -- A lazy plugin without a Lua file, whose `config` in the spec binds a key. A marker that the
+  -- config reads as data decides whether the config loads it, so nothing Rex reads changes.
+  local function check_fileless_load(name, before, load)
+    local base = Util.join(T.tmp, name)
+    local dir, marker = Util.join(base, "probe"), Util.join(base, "marker")
+    write(Util.join(dir, "README.md"), "# probe\n")
+    local config = make_config(
+      base,
+      ([[
+      { { dir = %q, name = "probe", lazy = true, config = function()
+        rex.action({ name = "probe_act", title = "Probe", run = function() end })
+        rex.bind("ctrl+cmd+9", "probe_act")
+      end } }
+    ]]):format(dir),
+      { before = before, after = load:format(("local f = io.open(%q) if f then f:close()"):format(marker)) }
+    )
+    Server.with({ rex = rex_bin, base = base, config = config }, function(server)
+      local without = config_of(server).hash
+      T.assert_true(not has_action(server, "probe_act"), "the plugin isn't loaded yet")
+      T.assert_eq(reload(server).hash, without, "a reload that changes nothing keeps the hash")
+      write(marker, "")
+      local with = reload(server).hash
+      T.assert_eq(binding_for(server, "probe_act", with).keys[1], "ctrl+cmd+9")
+      T.assert_true(with ~= without, "the hash changed with the key: " .. with)
+      T.assert_eq(reload(server).hash, with, "and it stays while nothing changes")
+    end)
+  end
+
+  T.test("a coroutine loading a plugin without Lua files after setup changes the hash with its key", function()
+    check_fileless_load("bare_thread", "", "coroutine.wrap(function() %s require('clutch').load('probe') end end)()")
+  end)
+
+  T.test("the config loading a plugin without Lua files after coroutine setup changes the hash", function()
+    check_fileless_load("bare_main", "coroutine.wrap(function()", "end)()\n%s require('clutch').load('probe') end")
+  end)
+
+  -- The outermost function of that coroutine isn't named after a file, as the config's own is.
+  T.test("a coroutine of a chunk from a string running setup changes the hash like any other", function()
+    check_fileless_load(
+      "bare_chunk",
+      "coroutine.wrap(assert(loadstring('local setup = ... setup()', 'bootstrap')))(function()",
+      "end)\n%s require('clutch').load('probe') end"
+    )
+  end)
+
+  -- The hash is settled once the config has loaded. A load after that must not leave a record,
+  -- whatever started it and whatever stack it runs on.
+  T.test("a load after the config load writes no record", function()
+    local base = Util.join(T.tmp, "later")
+    local ran = Util.join(base, "ran")
+    local specs = {}
+    for _, name in ipairs({ "act", "key", "timer", "event" }) do
+      for _, plugin in ipairs({ name, name .. "_co" }) do
+        local dir = Util.join(base, plugin)
+        write(Util.join(dir, "README.md"), "# " .. plugin .. "\n")
+        specs[#specs + 1] = ("{ dir = %q, name = %q, lazy = true, config = function() Ran(%q) end },"):format(
+          dir,
+          plugin,
+          plugin
+        )
+      end
+    end
+    write(Util.join(base, "declared", "README.md"), "# declared\n")
+    specs[#specs + 1] = ([[
+      { dir = %q, name = "declared", lazy = true, config = function() Ran("declared") end,
+        actions = { { name = "declared_act", title = "D", run = function() return "ok" end } } }
+    ]]):format(Util.join(base, "declared"))
+    local config = make_config(base, "{ " .. table.concat(specs, "\n") .. " }", {
+      before = ([[
+        function Ran(name) local f = assert(io.open(%q, "a")) f:write(name, " ") f:close() end
+        function Both(name)
+          require("clutch").load(name)
+          coroutine.wrap(function() require("clutch").load(name .. "_co") end)()
+          return "ok"
+        end
+      ]]):format(ran),
+      after = ([[
+        rex.action({ name = "load_act", title = "Load", run = function() return Both("act") end })
+        rex.bind("ctrl+cmd+9", function() Both("key") end)
+        -- Rex 1.1 runs a config's timers. 1.0.1 gives it none.
+        if rex.after then Ran("has_timers") rex.after(0, function() Both("timer") end) end
+        -- A coroutine of an action has the stack of one the config started, also for `setup()`.
+        rex.action({ name = "setup_act", title = "Setup", run = function()
+          coroutine.wrap(function()
+            require("clutch").setup({ { name = "v", virtual = true, init = function() Ran("setup") end } }, {
+              config_dir = %q, root = %q, state_dir = %q,
+              actions = { enabled = false }, install = { missing = false },
+            })
+          end)()
+          return "ok"
+        end })
+      ]]):format(Util.join(base, "config"), Util.join(base, "data"), Util.join(base, "state")),
+    })
+    local function records()
+      local names = {}
+      for _, file in ipairs(Fs.list_files(Util.join(base, "state", "config-load"), "*.lua")) do
+        names[#names + 1] = Util.basename(file)
+      end
+      table.sort(names)
+      return table.concat(names, " ")
+    end
+    Server.with({ rex = rex_bin, base = base, config = config }, function(server)
+      local loaded = records()
+      T.assert_true(loaded:match("^%x+%.lua$") ~= nil, "the config load left one record: " .. loaded)
+
+      --- Wait until each of `names` ran, then look for a new record.
+      local function check(what, names)
+        local text, missing
+        for _ = 1, 100 do
+          text, missing = " " .. (Fs.read_file(ran) or ""), false
+          for _, name in ipairs(names) do
+            missing = missing or not text:find(" " .. name .. " ", 1, true)
+          end
+          if not missing then
+            break
+          end
+          Server.pause(0.05)
+        end
+        T.assert_true(not missing, what .. " ran only:" .. text)
+        T.assert_eq(records(), loaded, what)
+      end
+      local function call(args)
+        local res = assert(server.exec(args, 20))
+        T.assert_true(res.ok, res.stdout .. res.stderr)
+        return Util.trim(res.stdout)
+      end
+
+      T.assert_eq((server.action("load_act")), "ok")
+      check("a load in an action", { "act", "act_co" })
+      T.assert_eq((server.action("declared_act")), "ok")
+      check("a lazy action's first use", { "declared" })
+
+      local session = call({ "new", "--shell", "none", "--", "/bin/cat" })
+      local key = '{"key":"digit_9","mods":"ctrl+super","consumed_mods":"","text":"",'
+        .. '"unshifted_codepoint":57,"composing":false,"action":"press"}'
+      call({ "api", "call", "client.key", ('{"session_id":%q,"key":%s}'):format(session, key) })
+      check("a load in a key press", { "key", "key_co" })
+
+      if (Fs.read_file(ran) or ""):find("has_timers", 1, true) then
+        check("a load in a timer", { "timer", "timer_co" })
+      end
+
+      -- Rex sends a config file no events. A script hears them once its chunk has returned.
+      local script = Util.join(base, "event.lua")
+      write(
+        script,
+        ([[
+          dofile(%q)
+          rex.on("session_created", function() Both("event") rex.stop(0) end)
+          rex.after(0.1, function() assert(rex.call("session.create", {})) end)
+        ]]):format(config)
+      )
+      call({ "do", script, "--all", "--for", "10s" })
+      check("a load in a script's event handler", { "event", "event_co" })
+
+      T.assert_eq((server.action("setup_act")), "ok")
+      check("setup() in a coroutine of an action", { "setup" })
+    end)
+  end)
+
   -- Whatever decides that a plugin gets its actions and keys: none of these changes a file
   -- that Rex or clutch.rex compiles.
   T.test("the hash follows what clutch.rex registers and runs for a plugin", function()
