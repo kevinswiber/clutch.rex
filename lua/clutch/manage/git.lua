@@ -987,6 +987,41 @@ function M.ordinary_refspecs(dir, ns)
   return plan
 end
 
+---@param res table?
+---@param err string?
+---@param what string
+---@return string
+local function exec_error(res, err, what)
+  if err then
+    return err
+  end
+  if res then
+    local msg = Util.trim(res.stderr ~= "" and res.stderr or res.stdout)
+    if msg ~= "" then
+      return msg
+    end
+  end
+  return what .. " failed"
+end
+
+--- Whether Git reads the current commit of the checkout in `dir`, or why not. Git for Windows
+--- clones to a share and then refuses the clone, since it isn't on a local drive. The path that it
+--- says to add to `safe.directory` may be a staging directory's, so name all of the plugin root's.
+---@param dir string
+---@return boolean ok
+---@return string? err
+function M.readable(dir)
+  local res, err = M.exec({ "rev-parse", "--verify", "HEAD^{commit}" }, { cwd = dir, timeout = 30 })
+  if res and res.ok then
+    return true, nil
+  end
+  local why = exec_error(res, err, "git rev-parse")
+  if why:find("safe.directory", 1, true) then
+    why = ("%s. Add %s/* to safe.directory in your global Git config"):format(why:match("^[^\r\n]+"), Util.dirname(dir))
+  end
+  return false, why
+end
+
 --- A source change must wait for checkout before publishing tracking refs.
 --- Stage mapped sources separately from the heads and tags used for selection.
 --- Apply exclusions only on the local fetch, so even an excluded branch can
@@ -1004,12 +1039,15 @@ function M.source_refspecs(dir, ns)
   -- An existing origin may deliberately have none. Confirm local absence
   -- before broadening the prune if get-url didn't give us an answer.
   if not ("\0" .. mappings):find("\0" .. DEFAULT_MAPPING .. "\0", 1, true) and not M.get_origin(dir) then
-    local config = M.exec({ "config", "--local", "--includes", "--get-regexp", "^remote\\.origin\\." }, {
+    local config, cerr = M.exec({ "config", "--local", "--includes", "--get-regexp", "^remote\\.origin\\." }, {
       cwd = dir,
       timeout = 5,
     })
     if not config or config.code ~= 1 then
-      return nil, "Could not tell whether the checkout has an origin"
+      -- `git config` doesn't say why it finds no repository.
+      local ok, why = M.readable(dir)
+      return nil,
+        "Could not tell whether the checkout has an origin: " .. (ok and exec_error(config, cerr, "git config") or why)
     end
     mappings = mappings .. DEFAULT_MAPPING .. "\0"
   end
@@ -1174,23 +1212,6 @@ local DISCARD_IDENTITY = {
   GIT_COMMITTER_NAME = "clutch.rex",
   GIT_COMMITTER_EMAIL = "clutch.rex@localhost",
 }
-
----@param res table?
----@param err string?
----@param what string
----@return string
-local function exec_error(res, err, what)
-  if err then
-    return err
-  end
-  if res then
-    local msg = Util.trim(res.stderr ~= "" and res.stderr or res.stdout)
-    if msg ~= "" then
-      return msg
-    end
-  end
-  return what .. " failed"
-end
 
 --- A partial clone can have the tip of a moved repository without its
 --- files. Even read-tree --dry-run can ask the old origin for those blobs.
