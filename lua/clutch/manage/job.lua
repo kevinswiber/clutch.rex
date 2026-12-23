@@ -172,6 +172,9 @@ function M.pid_path(id)
   return Util.join(M.run_dir(id), "pid")
 end
 
+--- `M.alive` takes a larger pid for no pid at all, and so never finds its process gone.
+local MAX_PID = 2147483647
+
 --- The pid of this `rex do` process as its Rex server sees it, on Windows. `server.whoami`
 --- describes the connection that asks, and Windows itself says which process opened a named pipe.
 --- Only right when the server is on this machine (`local_server`): over `ssh` or a network the
@@ -184,7 +187,7 @@ local function client_pid()
     return nil
   end
   local pid = who.pid
-  if type(pid) ~= "number" or pid <= 1 or pid ~= math.floor(pid) then
+  if type(pid) ~= "number" or pid <= 1 or pid > MAX_PID or pid ~= math.floor(pid) then
     return nil
   end
   return pid
@@ -264,7 +267,7 @@ function M.alive(pid)
   -- Anything that isn't a whole number in range is caught just below.
   ---@diagnostic disable-next-line: cast-local-type
   pid = tonumber(pid)
-  if not pid or pid < 1 or pid > 2147483647 or pid ~= math.floor(pid) then
+  if not pid or pid < 1 or pid > MAX_PID or pid ~= math.floor(pid) then
     -- Not a pid any system hands out: nothing proves it gone.
     return true
   end

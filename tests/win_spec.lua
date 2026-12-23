@@ -1284,6 +1284,7 @@ T.test("a Windows worker takes its PID from the server only when it was told the
       ["a pid in words"] = whoami({ pid = "4242" }),
       ["pid 0"] = whoami({ pid = 0 }),
       ["half a pid"] = whoami({ pid = 42.5 }),
+      ["a pid too large to look up"] = whoami({ pid = 2147483648 }),
     }) do
       pid, asked, probed = recorded(answer, true)
       T.assert_eq(pid, 77, why)
@@ -1323,8 +1324,9 @@ T.test("a Windows run is told that its server is on this machine only when its a
       local res = Job.start("sync", args, { at_load = true })
       T.assert_true(res.started, Util.inspect(res))
     end)
+    -- Only a plugin makes the arguments travel as JSON. Look for either form.
     local line = table.concat(started, " ")
-    return line:find(args and 'local_server\\":true' or " local_server=true", 1, true) ~= nil, line
+    return (line:find('local_server\\":true', 1, true) or line:find(" local_server=true", 1, true)) ~= nil, line
   end
   local ok, err = pcall(function()
     for _, case in ipairs({ {}, { args = { plugin = "one" } } }) do
@@ -1347,7 +1349,10 @@ T.test("a Windows run is told that its server is on this machine only when its a
       end
     end
     -- Nobody else decides it.
-    T.assert_true(not told("studio", { local_server = true }))
+    for _, args in ipairs({ { local_server = true }, { local_server = true, plugin = "one" } }) do
+      local yes, line = told("studio", args)
+      T.assert_true(not yes, line)
+    end
   end)
   Process.find_rex_cli, Job.reserve, Process._backend = find, reserve, backend
   T.assert_true(ok, err)
