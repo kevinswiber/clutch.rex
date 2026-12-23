@@ -14,6 +14,7 @@ local clutch = require("clutch")
 local Config = require("clutch.core.config")
 local Desktop = require("clutch.desktop")
 local Fs = require("clutch.core.fs")
+local Host = require("clutch.host")
 local Job = require("clutch.manage.job")
 local Manage = require("clutch.manage")
 local Platform = require("clutch.core.platform")
@@ -246,6 +247,46 @@ T.test("current skips only the host choice for palette commands and keys", funct
     check(not f.jobs[2].remote and not f.jobs[3].remote)
     eq(#f.panes, 4)
   end, { host = "current", pane = { cross_host = "picker" } })
+end)
+
+T.test("Health in the picker says which blocks the session host runs, from the status it already has", function()
+  fixture(function(f)
+    local dir = Util.join(T.tmp, "local", "weather")
+    assert(Fs.write_file(Util.join(dir, "bin", "p"), "#!/bin/sh\n"))
+    clutch.setup({ { name = "weather", dir = dir, block = "bin/p" } }, T.options(T.tmp))
+    Config.plugins.weather._.block = { name = "clutch.weather", program = "bin/p", declared = true }
+    local asked, during = 0, {}
+    f.replace(rex, "call", function(method)
+      f.on_host()
+      eq(method, "server.status")
+      asked = asked + 1
+      return {
+        instance_id = f.instance,
+        listeners = { { primary = true, endpoint = listener } },
+        plugins = { { name = "clutch.weather", pid = 7 } },
+      }
+    end)
+    local serve = Host.serve
+    f.replace(Host, "serve", function(ctx, args)
+      local before = asked
+      local ok, reply = pcall(serve, ctx, args)
+      during[args.host_op] = asked - before
+      return ok and reply or error(reply, 0)
+    end)
+    -- No pane opens on the session host, so the desktop shows the answer.
+    f.no_pane = true
+    f.run("clutch_health", { "remote" })
+    local shown = Util.inspect(f.menus[#f.menus])
+    check(shown:find("block running when Rex was asked (pid 7)", 1, true), shown)
+    eq(during.health, 1)
+
+    -- The connection is still checked first.
+    local host = { name = "ubuntu", host = rex.server("ubuntu"), instance = "server-0", client = f.client }
+    local ctx = { origin = "palette", server = "ubuntu", session_id = desktop.session_id, block_id = desktop.block_id }
+    ctx.target = host
+    local ok, err = pcall(Host.call, ctx, "health")
+    check(not ok and tostring(err):find("connection changed"), err)
+  end)
 end)
 
 T.test("current never falls back to the desktop when the remote is unavailable or changes", function()

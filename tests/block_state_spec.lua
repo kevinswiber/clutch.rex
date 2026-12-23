@@ -94,10 +94,14 @@ T.test("a block on its way up is reported as passing", function()
     local entry = { pid = 1, availability = { state = "unavailable", reason = reason, message = "m" } }
     eq(live(entry), "info block " .. word .. " when Rex was asked. Check again in a moment")
   end
-  -- Rex may add reasons. Its `state` says that calls wait for the program.
+  -- Rex may add reasons. Its `state` says that calls wait for the program, and its words say why.
   eq(
     live({ availability = { state = "starting", reason = "plugin_new" } }),
-    "info block starting when Rex was asked. Check again in a moment"
+    "info block starting when Rex was asked: plugin_new. Check again in a moment"
+  )
+  eq(
+    live({ availability = { state = "starting", reason = "plugin_new", message = "waiting for\na key" } }),
+    "info block starting when Rex was asked: waiting for?a key. Check again in a moment"
   )
 end)
 
@@ -122,7 +126,7 @@ T.test("a block Rex gave up on says so, and what makes Rex try again", function(
   })
   eq(
     live(entry),
-    "warn block not running, and Rex gave up on it: the plugin crashed (exit status 1), and the server stopped "
+    "warn block not running when Rex was asked, and Rex gave up on it: the plugin crashed (exit status 1), and the server stopped "
       .. "trying after too many failures. Rex tries again when the config reloads or the program's file changes"
   )
 end)
@@ -153,8 +157,11 @@ end)
 T.test("an entry Rex doesn't list, or lists without a process or a reason, is never called fine", function()
   local level, text = Block.live("clutch.p", { plugins = { { name = "clutch.other", pid = 1 }, "odd" } })
   eq(level, "warn")
-  check(text:find("Rex doesn't list the block `clutch.p`", 1, true), text)
-  eq(live({ version = "v1" }), "warn can't tell whether Rex runs the block: Rex lists it without a process or a reason")
+  check(text:find("Rex didn't list the block `clutch.p` when it was asked", 1, true), text)
+  eq(
+    live({ version = "v1" }),
+    "warn can't tell whether Rex runs the block: Rex listed it without a process or a reason"
+  )
 end)
 
 T.test("Rex isn't asked without an action's context, or when its session is on another server", function()
@@ -198,7 +205,7 @@ T.test("a call that fails, raises or has no block plugins to list is a warning t
   -- What Rex 1.0.1 answers, and Rex 1.1 when it left out the only block.
   check(ask(function()
     return { api_revision = 31, listeners = {} }
-  end):find("lists no block plugins", 1, true))
+  end):find("listed no block plugins", 1, true))
 end)
 
 --- The rows of `health` about blocks, sorted.

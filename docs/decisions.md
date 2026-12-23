@@ -4353,6 +4353,9 @@ with Git 2.55 and without clutch.rex):
   never reads silence as a block that runs. A block that is down doesn't fail the whole check, as
   one that couldn't be declared doesn't.
 - Health shows the words Rex gives for a reason it doesn't know, since Rex says it may add some.
+  It does so for a block that Rex calls starting, too.
+- A session host already asks `server.status` to check the connection. Health uses that answer
+  there and doesn't ask again.
 - A revision review names the program and says whether the revision changes it (decision 43).
 - The config-load record gets a line for each declared block, after `rex.plugin` returned. The
   line holds the plugin, the block's name and the program, not the arguments. Sixty-four

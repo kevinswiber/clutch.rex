@@ -2371,8 +2371,9 @@ function M.verify(opts)
 end
 
 --- Run a diagnostic health check. An action passes its context as `ctx`, so that Health can ask
---- its server which blocks run. Without it Health says that it can't tell.
----@param opts? {ctx?: ClutchContext}
+--- its server which blocks run. Without it Health says that it can't tell. `status` is that
+--- server's `server.status`, when the caller has it already.
+---@param opts? {ctx?: ClutchContext, status?: table}
 ---@return {ok: boolean, git?: string, root: string, lockfile: string, checks: table[], checkout_checks_ms?: number}
 function M.health(opts)
   local checks = {}
@@ -2497,7 +2498,7 @@ function M.health(opts)
     if block and block.problem then
       record(block.unsupported and "info" or "warn", plugin.name, "block not declared: " .. tostring(block.reason))
     elseif block and block.declared then
-      answer = answer or Block.ask(opts and opts.ctx)
+      answer = answer or Block.ask(opts and opts.ctx, opts and opts.status)
       local level, text = Block.live(block.name, answer)
       record(level, plugin.name, text)
     elseif not block and plugin.block then

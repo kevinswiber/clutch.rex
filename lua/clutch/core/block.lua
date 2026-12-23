@@ -520,8 +520,9 @@ end
 --- is the one whose config load declared the blocks. Not when `ctx.server` is set, though. Then
 --- `rex.call` goes to another machine, whose blocks aren't these (decision 46).
 ---@param ctx? ClutchContext
+---@param status? table this server's `server.status`, when the caller got it for this same request
 ---@return ClutchBlockAnswer
-function M.ask(ctx)
+function M.ask(ctx, status)
   if type(ctx) ~= "table" then
     return {
       reason = "only the server that loaded the config knows. Run `rex do clutch_health --json` on it",
@@ -533,17 +534,20 @@ function M.ask(ctx)
       level = "info",
     }
   end
-  local ok, status, err = pcall(rex.call, "server.status")
-  if not ok or type(status) ~= "table" then
-    return {
-      reason = "`server.status` failed: " .. shown(not ok and status or err or "no answer"),
-      level = "warn",
-    }
+  if not status then
+    local ok, reply, err = pcall(rex.call, "server.status")
+    if not ok or type(reply) ~= "table" then
+      return {
+        reason = "`server.status` failed: " .. shown(not ok and reply or err or "no answer"),
+        level = "warn",
+      }
+    end
+    status = reply
   end
   -- Rex leaves the member out when it has no block plugin. So does a Rex that knows of none.
   if type(status.plugins) ~= "table" then
     return {
-      reason = "`server.status` lists no block plugins. Rex may have left this one out. "
+      reason = "`server.status` listed no block plugins. Rex may have left this one out. "
         .. "`rex config check` and the server's log may say why",
       level = "warn",
     }
@@ -584,7 +588,7 @@ function M.live(name, answer)
   end
   if not entry then
     return "warn",
-      ("Rex doesn't list the block `%s`, which the config declared. `rex config check` and the server's log may say why"):format(
+      ("Rex didn't list the block `%s` when it was asked. The config declared it. `rex config check` and the server's log may say why"):format(
         name
       )
   end
@@ -598,7 +602,7 @@ function M.live(name, answer)
   local state = entry.availability
   if state == nil then
     if type(entry.pid) ~= "number" then
-      return "warn", "can't tell whether Rex runs the block: Rex lists it without a process or a reason"
+      return "warn", "can't tell whether Rex runs the block: Rex listed it without a process or a reason"
     end
     local text = ("block running when Rex was asked (pid %d)"):format(entry.pid)
     if not problem then
@@ -617,13 +621,16 @@ function M.live(name, answer)
   end
 
   local why = type(state) == "table" and state.reason or nil
-  local passing = PASSING[why] or (type(state) == "table" and state.state == "starting" and "starting")
-  if passing then
-    return "info", "block " .. passing .. " when Rex was asked. Check again in a moment"
+  local said = type(state) == "table" and (state.message or why) or nil
+  if PASSING[why] then
+    return "info", "block " .. PASSING[why] .. " when Rex was asked. Check again in a moment"
+  elseif type(state) == "table" and state.state == "starting" then
+    return "info",
+      "block starting when Rex was asked: " .. shown(said or "Rex gives no reason") .. ". Check again in a moment"
   end
   if why == "plugin_failed" then
     return "warn",
-      "block not running, and Rex gave up on it: "
+      "block not running when Rex was asked, and Rex gave up on it: "
         .. (problem or "it failed too many times")
         .. ". Rex tries again when the config reloads or the program's file changes"
   end
@@ -635,7 +642,6 @@ function M.live(name, answer)
         .. (again and (", and has " .. again .. " so far") or "")
         .. ", so this can change"
   end
-  local said = type(state) == "table" and (state.message or why) or nil
   local text = "block not running when Rex was asked: " .. shown(said or "Rex gives no reason")
   if why == "plugin_disabled" then
     -- clutch.rex never declares one that is off, and Rex keeps the first entry with a name.
