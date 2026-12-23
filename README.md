@@ -452,8 +452,9 @@ went to verifying your plugins, open **Plugins: Startup Profile** or
 **Plugins: Health Check**. If a reload times out, both reports still
 describe the last successful load.
 
-Only install plugins you trust. Their Lua runs in Rex. Shell integration is
-separate and requires approval by default.
+Only install plugins you trust. Their Lua runs in Rex, and
+[Clutch can't limit what it does](docs/plugin-permissions.md). Shell integration
+is separate and requires approval by default.
 
 ## Writing a plugin
 
