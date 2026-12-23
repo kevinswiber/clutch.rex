@@ -2967,7 +2967,12 @@ there), or Rex's Lua gains a call that creates a directory and fails when it is 
 
 **Revisited 2026-12-21.** Rex 1.1.0-preview.2 has `rex.fs.mkdir`, which returns true for a
 directory that is already there. So `Fs.mkdir` never uses it, and everything above stands
-([decision 50](#50-ask-rexfs-what-is-there-and-nothing-else)).
+([decision 50](#50-ask-rexfs-what-is-there-and-create-one-directory-with-it)).
+
+**Revisited 2026-12-22.** In Rex 1.1.0-preview.3 it can be told to be exclusive, and exactly one of
+four scripts racing for each of 1000 directories got it. `Fs.mkdir` now asks Rex first, once Rex has
+shown that it does as it is told (decision 50). Then it takes no `gnumkdir` and no perl. Everything
+above still holds on any other Rex, and for a directory under a checkout's `.git`.
 
 ## 30. A plugin's name is one name in any letter case
 
@@ -3752,7 +3757,7 @@ abstraction would remove the process per check altogether, which this does not
 `mkdir` outside `/bin` and `/usr/bin`.
 
 **Revisited 2026-12-21.** Rex 1.1.0-preview.2 has one, and
-[decision 50](#50-ask-rexfs-what-is-there-and-nothing-else) uses it before `test`
+[decision 50](#50-ask-rexfs-what-is-there-and-create-one-directory-with-it) uses it before `test`
 for what is at a path. `Process.which` still asks `test -x`, and Rex 1.0.1 needs
 `test` for everything, so this stays.
 
@@ -3766,9 +3771,14 @@ Lua ([requested](https://discord.com/channels/1546797889009881158/15822829904346
 
 **Revisited 2026-12-21.** Rex 1.1.0-preview.2 has one, `rex.fs`. On macOS and Linux it now answers
 what is at a path and what is in a directory before the helper does, and the scan of the plugin
-root starts no process ([decision 50](#50-ask-rexfs-what-is-there-and-nothing-else)). It can't take
-the helper's place: it has no exclusive `mkdir`, move, hard link, removal, hash or lock between
+root starts no process
+([decision 50](#50-ask-rexfs-what-is-there-and-create-one-directory-with-it)). It can't take the
+helper's place: it has no exclusive `mkdir`, move, hard link, removal, hash or lock between
 processes. Rex 1.0.1 has none of it, and on Windows clutch.rex doesn't use it.
+
+**Revisited 2026-12-22.** Rex 1.1.0-preview.3 has an exclusive `mkdir`, and clutch.rex asks for that
+before the helper too. The move, the hard link, the removal of a tree, the hash and the lock still
+need one.
 
 **What we measured** (Rex 1.0.2-snapshot.3313 on an M-series Mac):
 
@@ -4482,9 +4492,9 @@ on changes between a check and a read still apply.
 **Revisit if** Rex can open a file relative to a verified directory and report
 the path it actually opened.
 
-## 50. Ask `rex.fs` what is there, and nothing else
+## 50. Ask `rex.fs` what is there, and create one directory with it
 
-**Status:** Active (2026-12-21)
+**Status:** Revisited (2026-12-22)
 
 **Goal:** Stop starting a process to find out whether a directory exists, on a Rex that can say
 so itself, without any answer changing.
@@ -4510,6 +4520,17 @@ so itself, without any answer changing.
   Everything else goes on to the next way: no permission, a loop, an error Rex raises, a kind of
   file we don't know, a listing with a gap or with a name twice. So "couldn't tell" ends up as
   whatever it was before.
+- **`exists` is asked before `stat` and `list`** (added 2026-12-22). While the config loads, Rex adds
+  a warning to it for each call of `rex.fs` that fails, also when the caller handles the failure.
+  `rex config check`, `rex config reload` and our own report after an update show them. At first we
+  asked `stat` about everything, and two warnings came with every plugin that has no `plugin` and no
+  `rex/lua` directory. With ten such plugins that was 20, and now it's none.
+  - `exists` never adds one, on 1.1.0-preview.2, 1.1.0-snapshot.3642, 1.1.0-preview.3 and
+    1.1.0-snapshot.3718. It says false for a dead link and for a path under a file, as `test -e`
+    does, and gives a reason for a loop or no permission. That reason counts as no answer.
+  - It takes 0.002 ms more for each path that is there.
+  - A directory that can be searched but not read still gives one, since only listing it shows that.
+  - A server doesn't log these warnings when it starts. Actions, `rex.after` and `rex do` get none.
 - **The answers are the ones `test` and `find` give.** Where Rex says more or something else, it
   isn't used:
   - A link given as the directory. `find` lists nothing in it, so a caller that deletes what it
@@ -4525,13 +4546,14 @@ so itself, without any answer changing.
   - A glob with `?` or `[a-z]`. `find` matches those by locale. We only use `*`.
   - A path of more than 1000 bytes. macOS takes 1023 and Linux 4095, and close to that a directory
     can be listed while what is in it has a path too long for `test`.
-- **`is_symlink` looks for the name in the listing of the directory above.** When the name isn't
-  there it asks the next way, because a filesystem that ignores letter case may still have it.
+- **`is_symlink` looks for the name in the listing of the directory above**, on a Rex whose `stat`
+  always follows links. When the name isn't there but something may be, it asks the next way, because
+  a filesystem that ignores letter case may still have it.
 
 **Why not more:**
 
-- **Not `mkdir`.** `Fs.mkdir` promises that one caller made the directory (decision 29), and
-  `rex.fs.mkdir` tells every caller so.
+- **Not `mkdir`** before 1.1.0-preview.3 (below). `Fs.mkdir` promises that one caller made the
+  directory (decision 29), and until then `rex.fs.mkdir` tells every caller so.
 - **No writes and no `mkdir_p`.** In a directory that is there, `Fs.write_file` writes and renames
   without a process, with the operation lock's guard before each further try at the rename. What
   takes a process is `mkdir_p`, which it calls first unless it is told not to. That could use
@@ -4564,10 +4586,98 @@ for `git` in three places.
   Ubuntu) have it, and those report a failure without failing the run.
 - "Not found" is recognized by its text. A Rex that words it otherwise costs the processes it saved,
   and the same spec fails, because it also checks that everyday paths start none.
-- `is_symlink` reads a whole directory for one name.
+- `is_symlink` reads a whole directory for one name where nothing is there, and for every name on a
+  Rex whose `stat` always follows links.
 
-**Revisit if** `rex.fs` behaves otherwise in a later Rex (the spec fails), if it gets an exclusive
-`mkdir`, a `stat` that doesn't follow links, or error codes, or if somebody measures it on Windows.
+**Revisited 2026-12-22: an exclusive `mkdir`, and a look at a link itself.** Rex 1.1.0-preview.3 has
+`exclusive` for `rex.fs.mkdir` and `follow` for `rex.fs.stat`. On macOS and Linux `Fs.mkdir` and
+`Fs.is_symlink` now use them.
+
+What we measured, on 1.1.0-preview.3 on macOS and 1.1.0-snapshot.3718 on Ubuntu 26.10 (both ARM64):
+
+- Exclusive `mkdir` returns true for a directory it made. When a directory, a file, a link or a dead
+  link has the name, it returns nil and `PATH: already exists`.
+- Four scripts that waited for each other before each of 1000 directories: one winner for each. In
+  the same race a `mkdir` that looks first and creates afterwards had 1965 winners on macOS and 1412
+  on Ubuntu.
+- The permissions are the ones the system's `mkdir` gives, for a umask of 000, 002, 022 and 077 and
+  in a directory with the setgid bit.
+- It creates missing parents, exclusive or not.
+- `already exists` adds no warning to a config load. Any other failure of `mkdir` does.
+- `stat` with `follow = false` says `link` for a link, a dead one, and one that leads to itself. It
+  still follows a path that ends in a slash, as `test -L` does.
+- 1.1.0-snapshot.3642 on macOS has both functions and ignores both options without a word, like
+  1.1.0-preview.2. We haven't tried the builds between 3642 and 3718.
+
+What we decided:
+
+- **What a function does decides**, never its version and never that it is there. Each one is tried
+  where the answer is known, for its own option only, so a build that has one of them is right too.
+  - `mkdir` is told to create `/`. That is always there, so no build creates anything.
+    `/: already exists` means that it can be trusted, and true that it can't. We don't ask about the
+    directory above the new one: another process may remove it at that moment, and then an older Rex
+    would create it.
+  - `stat` is told not to follow `/dev/stdin`, which is a link on macOS and on Linux. Only `link`
+    counts. A Rex that follows links never says that.
+  - Both answers are kept, since a Lua state never gets another Rex. Any other answer says nothing.
+    Then the function isn't used, and the next call tries again.
+- **The order stays Rex, helper, system**, because only Rex needs no process at all. Starting the
+  helper takes one for each config load, action or run.
+- **True is a yes, and `already exists` is a no that ends it.** After any other `PATH: reason` the
+  next way tries, and gives its own reason. An answer that is none of these may mean that the
+  directory was made. Then `Fs.mkdir` fails, no other way tries, since that would only find the
+  name taken, and this Lua state doesn't use Rex's `mkdir` again. A helper that stopped before it
+  answered is treated the same (decision 41).
+- **A missing parent still fails.** Rex is asked only right after it said that the parent is a
+  directory. A parent that is removed after that look comes back, with only the new directory in
+  it. We called `Fs.mkdir` in a loop while another process took the parent away 3000 times. It came
+  back 173 times on macOS and 277 times on Ubuntu, and never in 1000 times with the system's
+  `mkdir`.
+  - Under a checkout's `.git` that would bring back a checkout that somebody removed. So those three
+    callers pass `{ parents = false }`, and then Rex isn't asked.
+  - The others create the parent just before, or work in the plugin root, which every operation
+    creates when it's missing.
+- **`is_symlink` asks about the path alone where something is there.** Where nothing is, `stat`
+  would add a warning, and `exists` also says false for a dead link. So the listing of the directory
+  above tells the two apart. Only when a dead link of another name is in it do we still ask `test`,
+  because the filesystem may take the two names for one.
+
+What it saves, without a helper (1.1.0-preview.3 on an M-series Mac, snapshot 3718 on Ubuntu 26.10
+in a VM, median of 5 rounds of 50 or 200 calls):
+
+| One call | macOS before | after | Ubuntu before | after |
+| --- | --- | --- | --- | --- |
+| `Fs.mkdir` | 1.18 ms | 0.06 ms | 0.80 ms | 0.02 ms |
+| `Fs.mkdir`, name taken | 1.13 ms | 0.02 ms | 0.82 ms | 0.007 ms |
+| `Fs.is_symlink`, 10 names in the directory | 0.04 ms | 0.01 ms | 0.03 ms | 0.01 ms |
+| the same, nothing there | 1.33 ms | 0.05 ms | 2.34 ms | 0.03 ms |
+| `Fs.is_symlink`, 1000 names | 0.71 ms | 0.01 ms | 0.58 ms | 0.008 ms |
+| the same, nothing there | 2.04 ms | 0.71 ms | 2.58 ms | 0.60 ms |
+
+With ten small plugins, the counts of processes are the same on both systems:
+
+| | Before | After |
+| --- | --- | --- |
+| Config load | 0 | 0 |
+| `cmd=status` | 24 | 24 |
+| `cmd=sync`, nothing to update | 222 | 220 |
+| `cmd=install`, all ten missing | 105 | 92 |
+
+The sync saves the `mkdir` for the run and one `mkdir --version`. The install also saves one `mkdir`
+for each plugin and one `test`. Every `mkdir` that is left is a `mkdir -p`. The time of a whole
+command didn't change by more than it varies from run to run, since most of what it starts is `git`.
+The Mac was busy with other work (a load of 17 to 25), so its times are high.
+
+More trade-offs:
+
+- The check says that Rex knows the option, not that nothing can come in between. Only the race in
+  `tests/fs_mkdir_spec.lua` shows that, and until 1.1 is stable only CI's preview jobs run it with
+  Rex's `mkdir`.
+- `already exists` is recognized by its text, like "not found". A Rex that words it otherwise isn't
+  trusted, and costs the processes again.
+
+**Revisit if** `rex.fs` behaves otherwise in a later Rex (the specs fail), if its `mkdir` can be
+told not to create parents, if it gets error codes, or if somebody measures it on Windows.
 
 ## 51. Plugins stay trusted until Rex can limit one
 

@@ -2,6 +2,10 @@
 -- LuaLS type stubs for Rex's Lua API.
 -- Source: https://www.superlogical.com/rex/docs/reference/lua
 -- tools/update-rex-meta.sh lists what a Rex has that isn't here, and the reverse.
+--
+-- Rex 1.1.0-preview.3 also has `bit`, `utf8`, `buffer`, `string.pack`, `string.unpack`,
+-- `table.move`, `table.pack` and `table.unpack`. They have no stubs on purpose: Rex 1.0.1 doesn't
+-- have them, so LuaLS has to keep rejecting them (tests/fixtures/rex_types.lua.in).
 
 ---@class RexContext
 ---@field session_id? string
@@ -251,6 +255,9 @@ function RexUI.input(opts) end
 function RexUI.pick(opts) end
 
 ---@class RexJSON
+---What `keep_null` puts where the JSON has null. It is true in a condition, and `rex.json.encode`
+---writes it as `null`. Rex 1.0.1 and 1.1.0-preview.2 don't have it.
+---@field null userdata
 local RexJSON = {}
 
 ---@param value any
@@ -263,6 +270,9 @@ function RexJSON.encode(value, opts) end
 -- Rex 1.0.1 has neither.
 ---@class RexJSONDecodeOptions
 ---@field mark_arrays? boolean Mark each array with `rex.json.array`, so an empty one is encoded as `[]` again.
+---Put `rex.json.null` wherever the JSON has null. Without it an object loses the member and an
+---array closes up. Not before 1.1.0-preview.3.
+---@field keep_null? boolean
 
 ---@param text string
 ---@param opts? RexJSONDecodeOptions
@@ -278,16 +288,22 @@ function RexJSON.decode(text, opts) end
 function RexJSON.array(value) end
 
 -- Not in the Lua reference (rex 1.1.0-preview.2). Rex 1.0.1 has no `rex.fs`. All of it works while
--- the config loads. What is described here was measured on macOS and Linux, not on Windows.
+-- the config loads. What is described here was measured on macOS and Linux, not on Windows. What
+-- 1.1.0-preview.3 added (`remove`, `symlink` and the options) was measured on macOS only.
+--
+-- Since 1.1.0-preview.3 a Lua block plugin has it too. There, as a plugin's file loaded and in a
+-- block's method, a relative path raised, and `read` refused a 3 GiB file as `too large` but read
+-- one of 64 MiB. The changelog limits each call to 250 ms and keeps `draw` off the disk. Neither
+-- was tried.
 --
 -- A function that fails returns nil and `PATH: reason`, with no code. "Not found" is the reason
 -- when nothing is there, and also for a link whose target is gone. A path that is empty or isn't a
 -- string raises. So does a relative one in `init.lua`, while it loads and in an action. In a script
--- it is relative to the directory the script runs in. An option that Rex doesn't know is ignored
--- without a word.
+-- it is relative to the directory the script runs in. An option that Rex doesn't know is ignored,
+-- with a warning since 1.1.0-preview.3 and without a word before.
 
 ---@class RexFsStat
----@field kind "file"|"directory"|"other" `other` is a FIFO, a socket or a device.
+---@field kind "file"|"directory"|"other"|"link" `other`: FIFO, socket, device. `link`: `follow = false`.
 ---@field size integer
 ---@field mtime number Seconds since 1970, with a fraction.
 ---@field executable boolean Whether anyone may run the file, which isn't whether you may (`test -x`). False for a directory.
@@ -300,12 +316,17 @@ function RexJSON.array(value) end
 ---@class RexFs
 local RexFs = {}
 
----What is at `path`. Follows links, and has no way not to: a link whose target is gone is "not
----found", and one that leads to itself is another error.
+---@class RexFsStatOptions
+---@field follow? boolean False describes a link itself and not what it leads to. True by default.
+
+---What is at `path`. Follows links: a link whose target is gone is "not found", and one that leads
+---to itself is another error. With `follow = false` (not before 1.1.0-preview.3) both are a `link`,
+---whose `size` is the length of the path it holds. A path that ends in `/` is followed anyway.
 ---@param path string
+---@param opts? RexFsStatOptions
 ---@return RexFsStat? stat
 ---@return string? error
-function RexFs.stat(path) end
+function RexFs.stat(path, opts) end
 
 ---Whether something is at `path`. Follows links as `stat` does: false for a link whose target is
 ---gone. Nil and an error when Rex can't tell, for example for a link that leads to itself.
@@ -321,15 +342,42 @@ function RexFs.exists(path) end
 ---@return string? error
 function RexFs.list(path) end
 
----Create a directory, with its parents, like `mkdir -p`. It isn't exclusive: it also returns true
----when the directory is already there, so it can't tell which of two callers made it.
+---@class RexFsMkdirOptions
+---Fail with `already exists` when anything has the name, a link whose target is gone included.
+---Missing parents are still created. Not before 1.1.0-preview.3.
+---@field exclusive? boolean
+
+---Create a directory, with its parents, like `mkdir -p`. Without `exclusive` it also returns true
+---when the directory is already there, so it can't tell which of two callers made it. With it,
+---eight scripts that raced for 400 names made each one once.
+---@param path string
+---@param opts? RexFsMkdirOptions
+---@return true? ok
+---@return string? error
+function RexFs.mkdir(path, opts) end
+
+-- Not in the Lua reference (rex 1.1.0-preview.3). Rex 1.0.1 and 1.1.0-preview.2 have neither
+-- `remove` nor `symlink`.
+
+---Remove one file, link or empty directory. A directory with something in it is `not empty`, and
+---no option changes that. A link is removed and what it leads to stays, also when `path` ends in
+---`/`. A file without write permission is removed. It returns true when nothing is there, and also
+---for a path under a file.
 ---@param path string
 ---@return true? ok
 ---@return string? error
-function RexFs.mkdir(path) end
+function RexFs.remove(path) end
 
----Read a whole file. There is no limit on the size. Anything but a regular file is an error, and a
----FIFO isn't waited on.
+---Create the link `link`, which holds `target` as given: it may be relative, or lead nowhere.
+---Anything already named `link` is `already exists`, and a missing parent is `not found`.
+---@param target string
+---@param link string
+---@return true? ok
+---@return string? error
+function RexFs.symlink(target, link) end
+
+---Read a whole file. A script read one of 64 MiB. A Lua block plugin has a size limit, described
+---above. Anything but a regular file is an error, and a FIFO isn't waited on.
 ---@param path string
 ---@return string? data
 ---@return string? error
@@ -428,6 +476,58 @@ function RexLockHandle:release() end
 ---@class RexLock
 ---@overload fun(name: string): RexLockHandle?, "busy"?
 
+-- Not in the Lua reference (rex 1.1.0-preview.3). Rex 1.0.1 and 1.1.0-preview.2 don't have
+-- `rex.profile`.
+
+---@class RexProfileStartOptions
+---@field interval? number Seconds between samples, more than zero; 0.001 by default.
+
+---@class RexProfileLine
+---@field source string
+---@field line integer
+---@field samples integer
+
+---@class RexProfileFunction
+---@field source string
+---@field line integer Where the function starts; 0 for the file's own code.
+---@field name string
+---@field self integer Samples in the function's own code.
+---@field total integer Samples with what it called.
+
+---`tostring` gives it as text.
+---@class RexProfileReport
+---@field duration number Seconds.
+---@field interval number
+---@field samples integer
+---@field dropped integer
+---@field lines RexProfileLine[]
+---@field functions RexProfileFunction[]
+
+---@class RexProfileCallback
+---@field block_type string
+---@field callback string Such as `methods.save`.
+---@field calls integer
+---@field errors integer
+---@field timeouts integer
+---@field max number Seconds.
+---@field total number Seconds.
+
+---@class RexProfile
+local RexProfile = {}
+
+---Start sampling which lines of Lua run. Raises when a profile is already running.
+---@param opts? RexProfileStartOptions
+function RexProfile.start(opts) end
+
+---End the profile. Nil when none was running.
+---@return RexProfileReport?
+function RexProfile.stop() end
+
+---How often each callback of a Lua block plugin ran, and how long it took. Empty in `init.lua` and
+---in a script.
+---@return RexProfileCallback[]
+function RexProfile.callbacks() end
+
 ---@class RexMatcher
 
 ---@class RexMatchOptions
@@ -497,6 +597,7 @@ function RexPlugin.restart(name) end
 ---@field text RexText
 ---@field time RexTime
 ---@field lock RexLock
+---@field profile RexProfile
 ---@field match RexMatch
 ---@field plugin RexPlugin
 ---@field args? table Script only.
