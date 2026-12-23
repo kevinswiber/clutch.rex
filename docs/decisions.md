@@ -3385,8 +3385,9 @@ to run a downloaded PowerShell script. Decision 3's custom listener limitation a
 If the server is still starting or PowerShell is restricted, users can reload or install
 manually. A missing explicit development checkout is an error.
 
-A detached launcher can die while its child keeps working. The worker asks a Windows
-PowerShell child for its parent PID through CIM, including for a run started by hand.
+A detached launcher can die while its child keeps working. The worker records its own PID.
+A background run asks its Rex server for it (2026-12-22, below). Without an answer, and for a
+run started by hand, the worker asks a Windows PowerShell child for its parent PID through CIM.
 It waits up to 30 seconds for that answer. It asks once per run and nothing limits a run,
 and a run without a recorded PID can never be found dead. A liveness check keeps its
 five-second limit because a viewer waits for it. On 2026-12-18 the worker's lookup once
@@ -3407,8 +3408,42 @@ PID lookup. A stale record can therefore still appear active in the menu or API.
 Windows pruning runs in the worker outside the config and action time limits, with the
 same one-day age threshold and protection for the latest run as on Unix.
 
-**Revisit if:** Rex supplies process identity and liveness to Lua, or provides a first-run
-installation mechanism.
+**The server says which process the worker is** (2026-12-22). `server.whoami` describes the
+connection that asks. On a named pipe its `principal.pid` is the PID of the process that opened
+the pipe, which is the worker itself. The API reference has the field "usually", and says to use
+it only for debugging because PIDs are reused. A reused PID already keeps a run here.
+
+What we measured on Windows 11 ARM64 in a virtual machine, with stable 1.0.1 and snapshot 3718:
+
+- The PID was the `rex do` process's on both, also for a script that the config load started.
+- `server.whoami` took 0.1 to 0.3 ms (100 calls in a row). The PowerShell lookup took 500 to
+  710 ms, the medians of two rounds of 15 on each build. Starting PowerShell alone was 230 to
+  280 ms of that. `NtQueryInformationProcess` in place of CIM was no faster (660 to 760 ms).
+- A repeat Sync of one plugin without a helper, in ms after the run was reserved. Medians of 10,
+  two rounds of each, taken in turns:
+
+| | PID recorded | First progress line |
+| --- | --- | --- |
+| 1.0.1, PowerShell | 738, 729 | 1243, 1193 |
+| 1.0.1, server | 195, 221 | 736, 790 |
+| 3718, PowerShell | 982, 986 | 1883, 1940 |
+| 3718, server | 275, 198 | 1549, 1119 |
+
+The PID is only right when the server is on this machine. A script can also reach a server over
+`ssh`, where the other end may see a process of its own (not tried), and a script can't see which
+address its CLI was given. So `Job.start` decides. It passes `local_server=true` when the address
+is a named pipe, or when there is none and the CLI takes this machine's default server (decision
+3). Both builds refuse a pipe address with any host but `.`. A run started by hand isn't told, so
+it still starts PowerShell. An answer without a PID, for another kind of client, or over another
+transport is no answer, and the worker goes on to PowerShell. The native helper still comes first
+when there is one.
+
+*Considered:* A program that Windows ships and that prints its parent's PID. That is another
+process to start, and this starts none. Having the launcher hand the PID over: `cmd` doesn't know
+its child's.
+
+**Revisit if:** Rex supplies process identity and liveness to Lua, `server.whoami` stops giving the
+PID, a script can tell where its server is, or Rex provides a first-run installation mechanism.
 
 ## 34. PowerShell hooks run from encoding-checked snapshots
 

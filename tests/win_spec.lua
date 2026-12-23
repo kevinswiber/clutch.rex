@@ -1205,6 +1205,154 @@ T.test("Windows PID checks need positive evidence and pass only data to PowerShe
   end)
 end)
 
+--- Run `fn` with `answer(method, args)` standing in for `rex.call`, also where there is no Rex.
+local function with_call(answer, fn)
+  local was = rawget(_G, "rex")
+  rawset(_G, "rex", { exec = {}, call = answer })
+  local ok, err = pcall(fn)
+  rawset(_G, "rex", was)
+  if not ok then
+    error(err, 0)
+  end
+end
+
+T.test("a Windows worker takes its PID from the server only when it was told the server is here", function()
+  local Job = require("clutch.manage.job")
+  local id = "1-1-1"
+  Job.pin(Util.join(T.tmp, "server-pid"))
+  Fs.mkdir_p(Job.run_dir(id))
+  local function recorded(answer, here)
+    os.remove(Job.pid_path(id))
+    local asked, probed = 0, 0
+    local pid
+    on(true, { SystemRoot = "C:/Windows" }, function()
+      with_call(function(method)
+        T.assert_eq(method, "server.whoami")
+        asked = asked + 1
+        return answer()
+      end, function()
+        with_commands(function(argv)
+          T.assert_true(argv[1]:find("powershell.exe", 1, true))
+          probed = probed + 1
+          return ok_result("77\r\n")
+        end, function()
+          pid = Job.record_own_pid(id, here)
+        end)
+      end)
+    end)
+    T.assert_eq(tonumber(Fs.read_file(Job.pid_path(id))), pid)
+    return pid, asked, probed
+  end
+  local function whoami(fields)
+    local principal = { kind = "windows_peer", transport = "named_pipe", pid = 4242 }
+    for k, v in pairs(fields or {}) do
+      principal[k] = v
+    end
+    return function()
+      return { principal = principal }
+    end
+  end
+  local ok, err = pcall(function()
+    local pid, asked, probed = recorded(whoami(), true)
+    T.assert_eq(pid, 4242)
+    T.assert_eq(asked, 1)
+    T.assert_eq(probed, 0, "PowerShell isn't started")
+    -- The PID may be another machine's when nobody said where the server is.
+    for _, here in ipairs({ false, "true" }) do
+      pid, asked, probed = recorded(whoami(), here)
+      T.assert_eq(pid, 77)
+      T.assert_eq(asked, 0, "not asked")
+      T.assert_eq(probed, 1)
+    end
+    pid, asked = recorded(whoami(), nil)
+    T.assert_eq(pid, 77)
+    T.assert_eq(asked, 0, "not asked")
+    -- An answer that doesn't identify this process is no answer.
+    for why, answer in pairs({
+      ["an error"] = function()
+        return nil, "timed out"
+      end,
+      ["a raised error"] = function()
+        error("no connection")
+      end,
+      ["no principal"] = function()
+        return {}
+      end,
+      ["another kind of client"] = whoami({ kind = "tailscale" }),
+      ["another transport"] = whoami({ transport = "tcp" }),
+      ["no pid"] = whoami({ pid = false }),
+      ["a pid in words"] = whoami({ pid = "4242" }),
+      ["pid 0"] = whoami({ pid = 0 }),
+      ["half a pid"] = whoami({ pid = 42.5 }),
+    }) do
+      pid, asked, probed = recorded(answer, true)
+      T.assert_eq(pid, 77, why)
+      T.assert_eq(asked, 1, why)
+      T.assert_eq(probed, 1, why)
+    end
+  end)
+  Job.pin(nil)
+  T.assert_true(ok, err)
+end)
+
+T.test("a Windows run is told that its server is on this machine only when its address says so", function()
+  local Job = require("clutch.manage.job")
+  Config.setup({ root = Util.join(T.tmp, "local server"), state_dir = Util.join(T.tmp, "local server state") })
+  local find, reserve, backend = Process.find_rex_cli, Job.reserve, Process._backend
+  ---@type string[]
+  local started = {}
+  Process.find_rex_cli = function()
+    return "C:/rex.exe"
+  end
+  Job.reserve = function()
+    Fs.mkdir_p(Job.run_dir("1-1-1"))
+    return "1-1-1"
+  end
+  Process._backend = {
+    start = function(argv, opts)
+      started = require("helpers.host").launch(argv, opts)
+      return { pid = 1 }
+    end,
+  }
+  --- What the run is told, by the address it is given and by how its arguments travel.
+  local function told(address, args)
+    started = {}
+    -- Off Windows the directories are made before the switch: `cmd` makes them there.
+    Fs.mkdir_p(Job.run_dir("1-1-1"))
+    on(true, { ComSpec = "cmd.exe", REX_SERVER = address }, function()
+      local res = Job.start("sync", args, { at_load = true })
+      T.assert_true(res.started, Util.inspect(res))
+    end)
+    local line = table.concat(started, " ")
+    return line:find(args and 'local_server\\":true' or " local_server=true", 1, true) ~= nil, line
+  end
+  local ok, err = pcall(function()
+    for _, case in ipairs({ {}, { args = { plugin = "one" } } }) do
+      local args = case.args
+      -- Without an address the CLI takes the server on this machine.
+      for _, address in ipairs({ "", "npipe:////./pipe/rex-S-1-5-21", "\\\\.\\pipe\\rex" }) do
+        local yes, line = told(address, args)
+        T.assert_true(yes, line)
+      end
+      for _, address in ipairs({
+        "studio",
+        "ssh://studio",
+        "https://studio:7000",
+        "tcp://127.0.0.1:7000",
+        "npipe:////studio/pipe/rex",
+        "npipe:////x/pipe/rex",
+      }) do
+        local yes, line = told(address, args)
+        T.assert_true(not yes, line)
+      end
+    end
+    -- Nobody else decides it.
+    T.assert_true(not told("studio", { local_server = true }))
+  end)
+  Process.find_rex_cli, Job.reserve, Process._backend = find, reserve, backend
+  T.assert_true(ok, err)
+end)
+
 T.test("Windows bootstrap detaches, honors data roots and never clones a missing development path", function()
   local guide = assert(Fs.read_file(root_dir .. "/docs/windows.md")):gsub("\r", "")
   local code = assert(guide:match("```lua\n(.-)\n```"))

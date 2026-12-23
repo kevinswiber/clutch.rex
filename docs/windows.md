@@ -267,9 +267,12 @@ the pane preserves the operation result and reports that the reload outcome is u
 The menu and `clutch_job` return the saved status without starting PowerShell. They can
 still show a run as active after a crash that left no exit record.
 
-Windows PowerShell and CIM identify the worker. If the process died before recording
-its ID, Windows reused the ID, or a policy blocks the check, the viewer may be unable
-to confirm that it exited. Check the run's `output.log` under
+A background run learns its process ID from the Rex server. If the server doesn't say, or
+you started the run by hand, it asks Windows PowerShell and CIM, which can take a second or
+more. The pane's checks use Windows PowerShell too. A [native helper](native-helper.md)
+replaces both. If the process died before recording its ID, Windows reused the ID, or a
+policy blocks the check, the viewer may be unable to confirm that it exited.
+Check the run's `output.log` under
 `%LOCALAPPDATA%\rex\state\clutch\jobs\runs\` for details.
 
 ## PowerShell hooks

@@ -172,15 +172,35 @@ function M.pid_path(id)
   return Util.join(M.run_dir(id), "pid")
 end
 
+--- The pid of this `rex do` process as its Rex server sees it, on Windows. `server.whoami`
+--- describes the connection that asks, and Windows itself says which process opened a named pipe.
+--- Only right when the server is on this machine (`local_server`): over `ssh` or a network the
+--- other end may be some process over there. Nil for any other kind of answer.
+---@return number? pid
+local function client_pid()
+  local ok, res = pcall(rex.call, "server.whoami", {})
+  local who = ok and type(res) == "table" and res.principal or nil
+  if type(who) ~= "table" or who.kind ~= "windows_peer" or who.transport ~= "named_pipe" then
+    return nil
+  end
+  local pid = who.pid
+  if type(pid) ~= "number" or pid <= 1 or pid ~= math.floor(pid) then
+    return nil
+  end
+  return pid
+end
+
 --- Record the pid of the `rex do` process running this script as run `id`'s owner. Inside Rex,
 --- a command started with `rex.exec` is a child of that process, so its `$PPID` is the pid. Not
 --- recorded elsewhere (the tests run the script inside their own interpreter), so such a run is
---- never pruned before it finishes. On Windows the probe asks CIM for its parent. The native
---- helper is such a child too, and knows its parent on every system.
+--- never pruned before it finishes. The native helper is such a child too, and knows its parent
+--- on every system. On Windows the server is asked when it is known to be on this machine, which
+--- starts nothing. Otherwise, or when it doesn't say, the probe asks CIM for its parent.
 ---@param id string
+---@param local_server? boolean the Rex server this script talks to is on this machine (`M.start` knows; only a script may say so, since an action's `rex.call` can reach another server)
 ---@return number? pid the pid it recorded
 ---@return string? reason why it recorded none
-function M.record_own_pid(id)
+function M.record_own_pid(id, local_server)
   if type(rex) ~= "table" or rex.exec == nil then
     return nil, "not inside Rex"
   end
@@ -189,7 +209,12 @@ function M.record_own_pid(id)
   if parent then
     pid = tonumber(parent[1])
   elseif Platform.windows then
-    pid, why = Win.own_pid()
+    if local_server == true then
+      pid = client_pid()
+    end
+    if not pid then
+      pid, why = Win.own_pid()
+    end
   else
     local res = Process.exec({ "/bin/sh", "-c", 'echo "$PPID"' }, { timeout = 5 })
     pid = res and res.ok and tonumber(Util.trim(res.stdout))
@@ -731,6 +756,16 @@ local function server_address(at_load, ctx)
   return nil
 end
 
+--- Whether a Windows CLI that is given `server` (see `server_address`) talks to a Rex server on
+--- this machine. The address of a named pipe can name no other: Rex refuses anything but `.` as
+--- its host. Without an address the CLI takes this machine's default server. A host's label,
+--- `ssh`, `https` and the rest may lead elsewhere, and so may an address that isn't known here.
+---@param server? string
+---@return boolean
+local function on_this_machine(server)
+  return server == nil or server:match("^npipe:////%./pipe/") ~= nil or server:match("^\\\\%.\\pipe\\") ~= nil
+end
+
 ---@param v any
 ---@return string?
 local function arg_value(v)
@@ -770,6 +805,7 @@ function M.script_argv(cli, cmd, args, server, session)
       or {
         job = args.job,
         job_state = args.job_state,
+        local_server = args.local_server,
         preview = args.preview,
         action = cmd == "revision" and args.action or nil,
         target = cmd == "revision" and args.target or nil,
@@ -910,16 +946,21 @@ function M.start(cmd, args, opts)
   -- background run (a nested start), not necessarily the one its config names.
   local script_args = { job = id, job_state = M.state_dir() }
   for k, v in pairs(args or {}) do
-    if k ~= "job" and k ~= "job_state" then
+    if k ~= "job" and k ~= "job_state" and k ~= "local_server" then
       script_args[k] = v
     end
+  end
+  local server = server_address(opts.at_load, opts.ctx)
+  if Platform.windows and on_this_machine(server) then
+    -- The run can then learn its own pid from the server (`M.record_own_pid`).
+    script_args.local_server = true
   end
   -- The shell stays to record `rex do`'s exit status: if it exits before the script reports in
   -- (say the server went away between launch and connection), the run shows as failed. It also
   -- records `rex do`'s pid, so pruning can tell a run that is still going (however long, say
   -- across a laptop's sleep) from one whose process died without an exit record. On Windows
   -- `cmd` records only the exit (`Win.job`), and the script records its own pid.
-  local command = M.script_argv(cli, cmd, script_args, server_address(opts.at_load, opts.ctx))
+  local command = M.script_argv(cli, cmd, script_args, server)
   local argv, handle, err
   local start_opts = { detach = true, env = { REX_CLUTCH_NO_INSTALL = "1", CLUTCH_JOB_LOG = log } }
   -- A launcher a plugin registered wraps the shell, as it always has.
