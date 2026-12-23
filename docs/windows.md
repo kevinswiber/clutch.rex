@@ -300,7 +300,8 @@ work and force the Restore, or move the file it names out of the checkout.
 
 **A long plugin root.** The root and the plugin's name can have 158 characters together, or 187
 with `core.longpaths`. Past that, Git can't clone. A root of 252 characters or more can't hold the
-operation lock either, so nothing that changes plugins runs there.
+operation lock either when Windows' own long path setting (`LongPathsEnabled`) is off, so nothing
+that changes plugins runs there.
 
 **A plugin root on a network share.** Set `root` to the share with forward slashes, such as
 `//server/share/clutch`. Git may refuse to read what it clones there, since it doesn't trust a
@@ -319,10 +320,10 @@ If the share can't be reached, Clutch says that it couldn't take the operation l
 changes nothing, and your pins stay.
 
 This was checked on one Windows 11 PC on ARM64 with Git 2.55.0.windows.3, under Rex 1.0.1 and
-1.1.0-snapshot.3718, with Windows' own long path setting (`LongPathsEnabled`) off. GitHub's Windows
-machines, where Clutch's tests also run, turn it on. There, `cmd` listed a directory of 258
-characters and Clutch took the operation lock at a path of 260. Neither works with the setting off.
-Longer paths weren't measured there. Git doesn't look at that setting, only at `core.longpaths`.
+1.1.0-snapshot.3718, with `LongPathsEnabled` off. GitHub's Windows machines, where Clutch's tests
+also run, turn it on. There, `cmd` listed a directory of 258 characters and Clutch took the
+operation lock at a path of 260. Neither works with the setting off. Longer paths weren't measured
+there. Git doesn't look at that setting, only at `core.longpaths`.
 
 The share was the PC's own administrative share, `\\localhost\C$`, on an NTFS drive. A share on
 another computer, a Samba server or NAS, a mapped drive letter, and two computers that use one root
