@@ -53,15 +53,25 @@ local function mkdir(path)
   assert(res.ok, "mkdir failed for " .. path .. ": " .. res.stderr)
 end
 
---- `dir` with names added until the path is `length` characters long.
+--- How long Windows says the path is, which counts UTF-16 units: one for a character of up to
+--- three bytes in UTF-8, two for a longer one. The user's name may put some of them in `T.tmp`.
+---@param path string
+---@return integer
+local function units(path)
+  local _, characters = path:gsub("[^\128-\191]", "")
+  local _, long = path:gsub("[\240-\247]", "")
+  return characters + long
+end
+
+--- `dir` with names added until the path is `length` units long.
 ---@param dir string
 ---@param length integer
 ---@return string
 local function reach(dir, length)
-  while length - #dir > 200 do
+  while length - units(dir) > 200 do
     dir = dir .. "/" .. ("p"):rep(99)
   end
-  return dir .. "/" .. ("p"):rep(length - #dir - 1)
+  return dir .. "/" .. ("p"):rep(length - units(dir) - 1)
 end
 
 --- Run `fn` with `text` as the user's Git config, and no other.
@@ -159,7 +169,7 @@ local function lifecycle(label, base, deep)
   local one = TestGit.import(repo, { { files = files("one", deep), message = "one" } })[1]
   local M = managed(base, "file:///" .. repo)
   if deep then
-    T.assert_true(#Util.join(M.dir, table.concat(DEEP, "/")) > 260, "a path past the limit")
+    T.assert_true(units(Util.join(M.dir, table.concat(DEEP, "/"))) > 260, "a path past the limit")
   end
 
   local res = clutch.install()
@@ -233,7 +243,8 @@ end
 T.test("a directory past cmd's limit is never read as empty or taken for removed", function()
   local parent = reach(T.tmp, 240)
   for _, length in ipairs({ 258, 259, 260, 300 }) do
-    local dir = parent .. "/" .. ("n"):rep(length - #parent - 1)
+    local dir = parent .. "/" .. ("n"):rep(length - units(parent) - 1)
+    T.assert_eq(units(dir), length)
     mkdir(dir)
     local file = Util.join(dir, "kept.txt")
     assert(Fs.write_file(file, "kept"))
@@ -271,11 +282,16 @@ T.test("a root too long for the operation lock says so, and nothing in it change
   mkdir(Util.join(opts.root, "stray"))
   assert(Fs.write_file(Util.join(opts.root, "stray", "kept.txt"), "kept"))
   T.load({}, opts, {})
-  T.assert_eq(#Oplock.path(), 260)
-  local ok, err = Oplock.acquire()
-  T.assert_eq(ok, false)
-  T.assert_true(err and err:find("Could not take the operation lock", 1, true), tostring(err))
-  T.assert_true(err and err:find("may be too long", 1, true), tostring(err))
+  T.assert_eq(units(Oplock.path()), 260)
+  local ok, err
+  -- With no lock file yet, and with one that was left when the root had a shorter name.
+  for _, label in ipairs({ "no lock file", "a free lock file" }) do
+    ok, err = Oplock.acquire()
+    T.assert_eq(ok, false, label)
+    T.assert_true(err and err:find("Could not take the operation lock", 1, true), label .. ": " .. tostring(err))
+    T.assert_true(err and err:find("may be too long", 1, true), label .. ": " .. tostring(err))
+    assert(Fs.write_file(Oplock.path(), "9-9-9 0\n"))
+  end
   T.assert_true(clutch.clean().busy, "clean does nothing without the lock")
   T.assert_eq(Fs.read_file(Util.join(opts.root, "stray", "kept.txt")), "kept")
 
@@ -283,7 +299,7 @@ T.test("a root too long for the operation lock says so, and nothing in it change
   opts.root = Util.dirname(opts.root) .. "/" .. Util.basename(opts.root):sub(2)
   mkdir(opts.root)
   T.load({}, opts, {})
-  T.assert_eq(#Oplock.path(), 259)
+  T.assert_eq(units(Oplock.path()), 259)
   ok, err = Oplock.acquire()
   T.assert_true(ok, err)
   Oplock.release()
@@ -342,7 +358,16 @@ end)
 
 -- `C:/x` as `//localhost/C$/x`, which an administrator can write.
 local shared = T.tmp:gsub("^(%a):", "//localhost/%1$")
-if shared == T.tmp or not Fs.write_file(Util.join(shared, "writable.txt"), "x") then
+--- Whether this user can write there, asked without what these tests are about.
+local function writable()
+  local f = shared ~= T.tmp and io.open(shared .. "/writable.txt", "wb")
+  if not f then
+    return false
+  end
+  local wrote = f:write("x")
+  return f:close() and wrote and true or false
+end
+if not writable() then
   io.stderr:write("  SKIP  a plugin root on a share: can't write " .. shared .. "\n")
 else
   T.test("names on a share come back as they are, and only what is named is removed", function()
@@ -402,13 +427,18 @@ else
     local repo = Util.join(T.tmp, "remote unsafe.git")
     TestGit.import(repo, { { files = files("one", false), message = "one" } })
     with_git_config("", function()
-      local M = managed(Util.join(shared, "unsafe"), "file:///" .. repo)
-      local res = clutch.install()
-      if #res.failed == 0 then
-        T.assert_true(M.pin(), "never installed without a pin")
+      -- Git itself says whether it takes this share's files for the user's own.
+      local own = shared .. "/own"
+      mkdir(own)
+      local git = assert(Process.find_git())
+      assert(assert(Process.exec({ git, "init", "-q", own })).ok)
+      if assert(Process.exec({ git, "-C", own, "status" })).ok then
         io.stderr:write("  SKIP  (Git takes this share's files for the user's own)\n")
         return
       end
+      local M = managed(Util.join(shared, "unsafe"), "file:///" .. repo)
+      local res = clutch.install()
+      T.assert_eq(#res.failed, 1, Util.inspect(res))
       T.assert_true(
         res.failed[1].error:find("Add " .. M.opts.root .. "/* to safe.directory", 1, true),
         res.failed[1].error
