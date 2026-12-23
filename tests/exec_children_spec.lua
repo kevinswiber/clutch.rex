@@ -1,19 +1,19 @@
 -- Rex ends what a command started, not only the command: when `rex.exec` times out, on
--- `handle:kill()`, and when the action that started it ends. Rex 1.0.1 and 1.1.0-preview.1 end
--- only the command. On Windows clutch.rex puts the native helper's `exec` in front of a command
--- because of that (docs/decisions.md 41). This is about Rex alone: no command under test goes
--- through `clutch.core.process` or a helper.
+-- `handle:kill()`, and when the action or `rex do` script that started it ends. Rex 1.0.1 and
+-- 1.1.0-preview.1 end only the command, and so does 1.1.0-preview.2 in a script. On Windows
+-- clutch.rex puts the native helper's `exec` in front of a command because of that
+-- (docs/decisions.md 41). This is about Rex alone: no command under test goes through
+-- `clutch.core.process` or a helper.
 --
 --   tests/run.sh rex tests/exec_children_spec.lua
 --   python tests/run-windows.py exec_children_spec.lua
 --
--- The commands run in actions of a scratch server (tests/helpers/exec_children.lua), since that is
--- what the fix covers and where clutch.rex uses the prefix. On macOS and Ubuntu a `rex do` script
--- of Rex 1.1.0-preview.2 still leaves the children running, so calling `rex.exec` from this file
--- would test something else.
+-- The commands run in actions of a scratch server and in `rex do` scripts against it
+-- (tests/helpers/exec_children.lua), since the two got the fix in different builds. Both are a Rex
+-- of their own, so calling `rex.exec` from this file would test whatever runs it.
 --
--- A Rex older than the fix is skipped. CLUTCH_TEST_EXEC_CHILDREN=1 runs the tests there too, and
--- they fail.
+-- A Rex older than a fix skips what that fix covers. CLUTCH_TEST_EXEC_CHILDREN=1 runs those tests
+-- there too, and they fail.
 
 local script_path = debug.getinfo(1, "S").source:gsub("^@", ""):gsub("\\", "/")
 local root_dir = script_path:match("^(.*)/tests/[^/]+$") or "."
@@ -33,12 +33,14 @@ io.stderr:write("Running clutch.rex exec children tests in " .. _VERSION .. "...
 
 local assert_eq, assert_true = T.assert_eq, T.assert_true
 
--- Rex 1.1.0-preview.2 (API revision 64) is the first with the fix. Nothing in Rex's Lua tells
+-- Rex 1.1.0-preview.2 (API revision 64) is the first with the fix in actions, and 1.1.0-preview.3
+-- (API revision 65) the first with it in `rex do` scripts. Nothing in Rex's Lua tells
 -- the two behaviors apart but the behavior itself, and a test that skips when children survive
 -- could never fail. So the version decides whether this runs, and the children whether it
 -- passes. The API revision stands for the version: a preview and a snapshot of the same build
 -- have different version strings (docs/decisions.md 44).
-local FIXED = 64
+local ACTIONS_FIXED = { revision = 64, version = "1.1.0-preview.2" }
+local SCRIPTS_FIXED = { revision = 65, version = "1.1.0-preview.3" }
 
 --- The timeout to try, and the one for when the child wasn't running yet at the first: Windows
 --- PowerShell can be slow to start.
@@ -75,6 +77,23 @@ local function write_config()
   return path
 end
 
+--- A script that runs the case it is given, in the `rex do` process.
+local function write_script()
+  local root = require("helpers.host").root(root_dir)
+  local path = Util.join(T.tmp, "case.lua")
+  assert(Fs.write_file(
+    path,
+    table.concat({
+      ("package.path = %q .. package.path"):format(
+        root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. root .. "/tests/?.lua;"
+      ),
+      "return require('helpers.exec_children').script()",
+      "",
+    }, "\n")
+  ))
+  return path
+end
+
 local function note(text)
   io.stderr:write("        " .. text .. "\n")
 end
@@ -88,14 +107,43 @@ local function version_of(rex_bin)
     version.api_revision
 end
 
-local function run_cases(server, name)
-  local started = {}
+--- Runs case `case` with its child's ID going to `file`: what it returned, and what the CLI said.
+---@alias ExecChildrenRun fun(case: string, file: string, timeout: number, seconds?: number): any, string
 
-  --- Run action `action` for case `case`: what it returned, and what the CLI said.
-  local function run(action, case, timeout, seconds)
-    started[#started + 1] = case
-    local fields = Util.json_encode({ file = child_file(case), seconds = seconds })
-    return server.action(action, { timeout = timeout, fields = ',"args":' .. fields })
+---@param server TestServer
+---@return ExecChildrenRun
+local function in_action(server)
+  return function(case, file, timeout, seconds)
+    local fields = Util.json_encode({ file = file, seconds = seconds })
+    return server.action(case, { timeout = timeout, fields = ',"args":' .. fields })
+  end
+end
+
+---@param server TestServer
+---@return ExecChildrenRun
+local function in_script(server)
+  local script = write_script()
+  return function(case, file, timeout, seconds)
+    local args = Util.json_encode({ case = case, file = file, seconds = seconds })
+    local res = server.exec({ "do", script, "--json", "--args", args }, timeout)
+    local text = res and (res.stdout .. res.stderr) or ""
+    local decoded = res and res.ok and Util.json_decode(res.stdout) or nil
+    return type(decoded) == "table" and decoded or nil, text
+  end
+end
+
+---@param kind "action"|"script" where the commands run
+---@param run_in ExecChildrenRun
+---@param name string
+local function run_cases(kind, run_in, name)
+  local started = {}
+  local the = "the " .. kind
+
+  --- Run case `case` under the name `id`, which names its files.
+  local function run(case, id, timeout, seconds)
+    local file = child_file(kind .. "-" .. id)
+    started[#started + 1] = file
+    return run_in(case, file, timeout, seconds)
   end
 
   local function look(pid, what)
@@ -120,33 +168,33 @@ local function run_cases(server, name)
   end
 
   -- First, since it also shows that a process that is there is seen.
-  T.test("a detached command and its child outlive the action", function()
+  T.test("a detached command and its child outlive " .. the, function()
     local result, text = run("detach", "detach", 30)
-    assert_true(result and result.done == true, "the action failed: " .. text)
-    Server.pause(1) -- what Rex ends with an action is gone long before
+    assert_true(result and result.done == true, the .. " failed: " .. text)
+    Server.pause(1) -- what Rex ends with an action or script is gone long before
     assert_true(Children.running(Process.exec, result.command, "command") == true, "the detached command is gone")
     assert_true(Children.running(Process.exec, result.pid, "child") == true, "the detached command's child is gone")
-    note(("detached command %d and its child %d were running after the action"):format(result.command, result.pid))
-    assert(Fs.write_file(Children.stop_file(child_file("detach")), ""))
+    note(("detached command %d and its child %d were running after %s"):format(result.command, result.pid, the))
+    assert(Fs.write_file(Children.stop_file(started[#started]), ""))
     assert_eq(look(result.pid, "child"), "gone", "the child after its stop file")
     assert_eq(look(result.command, "command"), "gone", "the command after its child")
   end)
 
-  T.test("handle:kill() ends the command's child", function()
+  T.test("handle:kill() in " .. the .. " ends the command's child", function()
     local result, text = run("kill", "kill", 30)
-    assert_true(result and result.pid, "the action failed: " .. text)
-    check("kill(), with the action still going on", result.pid, result.child)
+    assert_true(result and result.pid, the .. " failed: " .. text)
+    check("kill(), with " .. the .. " still going on", result.pid, result.child)
     assert_true(result.ended == true, "the command did not end within 5 seconds")
   end)
 
-  T.test("the end of an action ends the child of a command it started", function()
+  T.test("the end of " .. the .. " ends the child of a command it started", function()
     local result, text = run("finish", "finish", 30)
-    assert_true(result and result.done == true, "the action failed: " .. text)
-    assert_true(result.running == true, "the child was gone before the action ended")
-    check("the action that started its command", result.pid, look(result.pid, "child"))
+    assert_true(result and result.done == true, the .. " failed: " .. text)
+    assert_true(result.running == true, "the child was gone before " .. the .. " ended")
+    check(the .. " that started its command", result.pid, look(result.pid, "child"))
   end)
 
-  T.test("a rex.exec timeout ends the command's child, which holds its output", function()
+  T.test("a rex.exec timeout in " .. the .. " ends the command's child, which holds its output", function()
     local limit = TIMEOUT
     local result, text
     -- Counted apart: a call whose child wasn't running yet says nothing about a delay.
@@ -169,7 +217,7 @@ local function run_cases(server, name)
       end
     until not again
     if not result then
-      local pid = Children.child_of(child_file(started[#started]))
+      local pid = Children.child_of(started[#started])
       local state = pid and look(pid, "child") or "not started"
       error(
         ("rex.exec did not return within %d seconds of its %d second timeout. Its child: %s. %s"):format(
@@ -183,7 +231,7 @@ local function run_cases(server, name)
     end
     assert_true(result.pid, "the child did not start: " .. result.said)
     assert_true(result.timed_out == true, "the command did not time out: " .. result.said)
-    check("a timeout, with the action still going on", result.pid, result.child)
+    check("a timeout, with " .. the .. " still going on", result.pid, result.child)
     assert_true(
       result.seconds - limit < DELAY,
       ("a %d second timeout came back after %.2f, and late each time"):format(limit, result.seconds)
@@ -191,11 +239,11 @@ local function run_cases(server, name)
   end)
 
   -- End what a failed case left. A stop file reaches nothing but the child it is for.
-  for _, case in ipairs(started) do
-    Fs.write_file(Children.stop_file(child_file(case)), "")
+  for _, file in ipairs(started) do
+    Fs.write_file(Children.stop_file(file), "")
   end
-  for _, case in ipairs(started) do
-    local pid = Children.child_of(child_file(case))
+  for _, file in ipairs(started) do
+    local pid = Children.child_of(file)
     if pid and look(pid, "child") ~= "gone" then
       note(("child %d is left, for %d seconds at most"):format(pid, Children.CHILD_SECONDS))
     end
@@ -207,15 +255,36 @@ if not rex_bin then
   io.stderr:write("  SKIP  exec children: " .. why_not .. "\n")
 else
   local name, revision = version_of(rex_bin)
-  if revision < FIXED and os.getenv("CLUTCH_TEST_EXEC_CHILDREN") ~= "1" then
+  local force = os.getenv("CLUTCH_TEST_EXEC_CHILDREN") == "1"
+
+  --- Whether to test what `fixed` covers on this Rex. Says so when not.
+  local function covers(what, fixed)
+    if force or revision >= fixed.revision then
+      return true
+    end
     io.stderr:write(
-      ("  SKIP  exec children: %s is older than the fix (Rex 1.1.0-preview.2, API revision %d)\n"):format(name, FIXED)
+      ("  SKIP  exec children in %s: %s is older than the fix (Rex %s, API revision %d)\n"):format(
+        what,
+        name,
+        fixed.version,
+        fixed.revision
+      )
     )
-  else
+    return false
+  end
+
+  local actions = covers("actions", ACTIONS_FIXED)
+  local scripts = covers("scripts", SCRIPTS_FIXED)
+  if actions or scripts then
     note("the server is " .. name)
     T.test("a scratch server runs the commands", function()
       Server.with({ rex = rex_bin, base = T.tmp, config = write_config() }, function(server)
-        run_cases(server, name)
+        if actions then
+          run_cases("action", in_action(server), name)
+        end
+        if scripts then
+          run_cases("script", in_script(server), name)
+        end
       end)
     end)
   end
