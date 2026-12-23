@@ -439,6 +439,46 @@ T.test("a listing that can't be one is not used, and the helper is dropped", fun
   end
 end)
 
+T.test("what is at a path must be a type, or the helper is dropped and Lua looks", function()
+  local windows, stat = Platform.windows, Win.stat
+  for _, bad in ipairs({ {}, { "" }, { "symlink", "0", "0" } }) do
+    -- What Lua finds then: a link, nothing, or that it can't be told.
+    for _, lua in ipairs({ { { type = "link" } }, {}, { nil, "can't be read" } }) do
+      with_fake({
+        ["fs.stat"] = function()
+          return "ok", unpack(bad)
+        end,
+      }, function(fake, logged)
+        Platform.windows = true
+        rawset(Win, "stat", function()
+          return lua[1], lua[2]
+        end)
+        local called, link, err = pcall(Fs.is_symlink, "C:/x/.oplock")
+        Platform.windows = windows
+        rawset(Win, "stat", stat)
+        assert_true(called, tostring(link))
+        assert_eq(link, lua[1] ~= nil, Util.inspect(bad))
+        assert_eq(err, lua[2], Util.inspect(bad))
+        assert_eq(#fake.asked, 1)
+        assert_true(fake.handles[1].killed)
+        assert_eq(#logged, 1)
+      end)
+    end
+    -- Everywhere else the helper is asked too, and `test` when it can't say.
+    if not windows then
+      with_fake({
+        ["fs.stat"] = function()
+          return "ok", unpack(bad)
+        end,
+      }, function(fake)
+        assert_eq(Fs.exists(Util.join(T.tmp, "nothing here")), false, Util.inspect(bad))
+        assert_eq(Fs.is_dir(T.tmp), true, Util.inspect(bad))
+        assert_eq(#fake.asked, 1)
+      end)
+    end
+  end
+end)
+
 T.test("on Windows only a refusal that may pass is tried again", function()
   local windows, pause, rename = Platform.windows, Win.pause, os.rename
   for _, case in ipairs({

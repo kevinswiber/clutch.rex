@@ -268,14 +268,25 @@ local function rex_mkdir(path)
   return false, ("Failed to create directory: %s: no clear answer from Rex (%s)"):format(path, tostring(err or made))
 end
 
+local ENTRY_TYPES = { file = true, directory = true, link = true, other = true }
+
 --- What the native helper says is at `path`: its type, or false when the helper can't say or
---- nothing is there (the same answer `test` gives for both). Nil without a helper.
+--- nothing is there (the same answer `test` gives for both; the code tells them apart). Nil
+--- without a helper, or when what it says isn't a type.
 ---@param path string
 ---@param follow boolean whether a link at `path` is followed
 ---@return string|false|nil
+---@return string? code with false, the protocol's code for why
 local function stat_type(path, follow)
-  local found = Native.call("fs.stat", path, follow and "follow" or "nofollow")
-  return found and found[1]
+  local found, _, code = Native.call("fs.stat", path, follow and "follow" or "nofollow")
+  if not found then
+    return found, code
+  end
+  if not ENTRY_TYPES[found[1]] then
+    Native.reject("what it said is at a path isn't a type")
+    return nil
+  end
+  return found[1]
 end
 
 --- Ask the native helper to change what is at `path`.
@@ -382,9 +393,9 @@ function M.is_symlink(path)
     return false
   end
   if Platform.windows then
-    local found, _, code = Native.call("fs.stat", path, "nofollow")
-    if found then
-      return found[1] == "link", nil
+    local there, code = stat_type(path, false)
+    if there then
+      return there == "link", nil
     elseif code == "not_found" then
       return false, nil
     end
@@ -1164,8 +1175,6 @@ end
 ---@field path string
 ---@field type "directory"|"file"|"link"
 ---@field broken? boolean a link whose target is missing
-
-local ENTRY_TYPES = { file = true, directory = true, link = true, other = true }
 
 --- What a link may lead to.
 local TARGETS = { file = true, directory = true, link = true, other = true, missing = true, unknown = true }
