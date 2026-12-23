@@ -230,10 +230,6 @@ T.test("arguments, environment and settings are checked, and `block = true` decl
     { { program = prog, bogus = 1 }, "unknown block field `bogus`" },
     { { prog }, "unknown block field `1`" },
     { { program = prog, args = "--x" }, "list of strings" },
-    -- A lookup that changes could show one program in a review and declare another.
-    { setmetatable({}, { __index = { program = prog } }), "without a metatable" },
-    { setmetatable({ program = prog }, { __metatable = false }), "without a metatable" },
-    { { program = prog, args = setmetatable({ "a" }, {}) }, "without a metatable" },
     { { program = prog, args = { [1] = "a", [3] = "c" } }, "list of strings" },
     -- Four keys: `#` may say 4, and `Util.is_list` passes the table then.
     { { program = prog, args = { [1] = "a", [3] = "c", [4] = "d", [100] = "z" } }, "list of strings" },

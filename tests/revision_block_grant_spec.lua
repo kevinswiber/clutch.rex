@@ -68,7 +68,7 @@ T.test("on Windows no block starts, so none needs an approval", function()
   local windows = Platform.windows
   local function asked(on)
     Platform.windows = on
-    local command = Block.command({ name = "x", block = { program = "bin/p", args = { "a" } } })
+    local command = select(2, Block.named({ name = "x", block = { program = "bin/p", args = { "a" } } }))
     Platform.windows = windows
     return command
   end
@@ -263,7 +263,7 @@ T.test("Status asks about the commit that it checked the approval of", function(
   eq(moved.revision_grant, nil)
 end)
 
-T.test("the declaration asks about the exact command that Rex gets", function()
+T.test("a review binds the command it names, and the declaration asks about the one Rex gets", function()
   local repo, _, reload, _, spec = T.fixture("exact")
   repo.commit("bin/p", "one\n")
   repo.commit("bin/q", "one\n")
@@ -271,14 +271,30 @@ T.test("the declaration asks about the exact command that Rex gets", function()
   local p = reload()
   T.install(p)
   p = reload()
-  local command = Block.command
-  Block.command = function()
-    return { "bin/p" }
+  local named = Block.named
+  Block.named = function()
+    return { program = "bin/p" }, { "bin/p" }
   end
   p.block = "bin/q"
   local ok, err = pcall(withheld, p, INSTALLED)
-  Block.command = command
+  Block.named = named
   assert(ok, err)
+
+  -- The config's own Lua can run between what a review shows and what it saves.
+  local build_id = Approval.build_id
+  p.block = { program = "bin/p", args = { "new" } }
+  Approval.build_id = function(...)
+    p.block.program = "bin/q"
+    return build_id(...)
+  end
+  local shown, review = pcall(T.decide, p, "review", nil, "current")
+  Approval.build_id = build_id
+  assert(shown, review)
+  eq(review.preview.block.program, "bin/p")
+  check(T.denied(clutch.revision({ plugin = p.name, action = "approve", token = review.token })):find("block changed"))
+  p.block.program = "bin/p"
+  T.decide(p, "approve", review.token)
+  check(plan(p))
 end)
 
 T.test("a block that isn't valid needs no approval until it is repaired", function()

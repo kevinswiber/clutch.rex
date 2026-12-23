@@ -4189,7 +4189,8 @@ same record. It hashes the revision's grant with a digest of the program and
 its arguments. An argument can pick another file of the commit, so it decides
 what starts as much as the path does. Leave out the environment and the
 settings. They are the program's own configuration, and `build` has nothing
-like them. A pending review binds the same command. Without the block's grant,
+like them. A review reads the field once and binds the command that it names,
+and the declaration asks about the exact command that Rex gets. Without the block's grant,
 withhold the block and leave the plugin alone. Its Lua, its build, and the
 grant they use don't depend on it, and turning a block off never needs a
 decision. The review, the declaration, the operations, Status, and the display
@@ -4506,8 +4507,6 @@ with Git 2.55 and without clutch.rex):
   reftable checkout the commit isn't compared, as below.
 - The program runs in place. Its path is relative to the checkout and checked as text: no `..`,
   `.`, `.git`, leading `/` or `~`, or backslash.
-- `block` and `args` are plain tables. One with a metatable is refused, since it could give another
-  program at every read, and a review, its approval, and the declaration each read the field.
 - `settings` holds plain data with finite numbers only, since Rex ignores an entry with NaN or an
   infinity.
 - clutch.rex refuses, before the call, what Rex would ignore. Rex gives no answer, so Status

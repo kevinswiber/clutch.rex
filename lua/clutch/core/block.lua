@@ -164,10 +164,6 @@ local function check(block)
     block = { program = block }
   elseif type(block) ~= "table" then
     return nil, "`block` should be a string or a table, not a " .. type(block), "It should be a path or a table"
-  elseif getmetatable(block) ~= nil or (type(block.args) == "table" and getmetatable(block.args) ~= nil) then
-    -- A metatable can give another program at every read, and what a review shows, what it approves
-    -- and what Rex gets are separate reads.
-    return nil, "`block` and `block.args` should be plain tables, without a metatable", "It should be a plain table"
   end
   local unknown = {}
   for k in pairs(block) do
@@ -280,11 +276,25 @@ end
 ---@field change? string what the revision does to the program (`Preview.review` adds it)
 ---@field link? boolean the program is a symbolic link in the revision (`Preview.review` adds it)
 
+--- The command of a block, with the program as the spec gives its path.
+---@param spec ClutchBlockCheck
+---@return string[]
+local function command_of(spec)
+  return { spec.program, unpack(spec.args) }
+end
+
 --- The block that `plugin`'s spec asks for, or nil without one. Reads nothing on disk, and says
 --- nothing about whether the block starts now. A review is saved in a job record, so nothing from
 --- the arguments, the environment, the settings, or a program path that isn't valid goes in it.
+---
+--- The second result is the command that revision approval asks about, with the arguments, from the
+--- same reading of the field. It never goes in a review. Nil when no block of `plugin` could start:
+--- without one, when it isn't valid, and on Windows. A Rex without `rex.plugin` still gives it,
+--- since the `rex` that runs an operation and the server can be different versions, and the server
+--- can get Rex 1.1 after the approval.
 ---@param plugin table
 ---@return ClutchNamedBlock?
+---@return string[]? command
 function M.named(plugin)
   if plugin.block == nil or plugin.block == false then
     return nil
@@ -297,30 +307,8 @@ function M.named(plugin)
   if bad_name then
     return { reason = bad_name }
   end
-  return { name = name, program = spec.program, arguments = #spec.args > 0 or nil }
-end
-
----@param spec ClutchBlockCheck
----@return string[]
-local function command_of(spec)
-  return { spec.program, unpack(spec.args) }
-end
-
---- The command that revision approval asks about: the program, as the spec gives its path, and its
---- arguments. Nil when no block of `plugin` could start: without one, when it isn't valid, and on
---- Windows. A Rex without `rex.plugin` still gives it, since the `rex` that runs an operation and
---- the server can be different versions, and the server can get Rex 1.1 after the approval.
----@param plugin table
----@return string[]?
-function M.command(plugin)
-  if Platform.windows or plugin.block == nil or plugin.block == false then
-    return nil
-  end
-  local spec = check(plugin.block)
-  if not spec or select(2, M.name(plugin)) then
-    return nil
-  end
-  return command_of(spec)
+  return { name = name, program = spec.program, arguments = #spec.args > 0 or nil },
+    not Platform.windows and command_of(spec) or nil
 end
 
 --- Judge the records on disk at declaration, shared by the blocks in this pass.

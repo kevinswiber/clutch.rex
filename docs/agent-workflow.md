@@ -154,8 +154,8 @@ A foreground spec capture cannot confirm activation.
 `block_approval` says why the program and arguments of the spec's `block`
 aren't approved for this checkout. It is read from disk and says nothing about
 what runs. With `needs_block_approval`, the user can settle it with a review.
-Without that, the command is too long, and the spec has to change. `block`
-holds what the last config load declared, and
+Otherwise go by the reason. A command that is too long needs a change in the
+spec. `block` holds what the last config load declared, and
 `rex --autostart=false do clutch_health --json` says whether Rex runs it.
 
 When the server reports runtime status, require `runtime_observed=true`.

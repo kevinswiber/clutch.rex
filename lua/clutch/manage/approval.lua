@@ -63,11 +63,14 @@ end
 --- environment and the settings aren't in it. They are the program's own configuration, as the
 --- docs say, and nothing in a build corresponds to them.
 ---@param plugin table
----@param command? string[] the one that is about to be declared; otherwise the spec's
+---@param command? string[]|false from an earlier reading of the spec (`Block.named`), false when it
+--- gave none; nil reads the spec now
 ---@return string? id nil when no block needs an approval, and with a reason when it can't get one
 ---@return string? reason
 local function block_id(plugin, command)
-  command = command or require("clutch.core.block").command(plugin)
+  if command == nil then
+    command = select(2, require("clutch.core.block").named(plugin))
+  end
   if not command then
     return nil, nil
   end
@@ -232,7 +235,7 @@ end
 ---@param plugin table
 ---@param commit string?
 ---@param operation? "install"|"update"|"restore" what the reason tells the user to review
----@param command? string[] the exact command to ask about, instead of the spec's
+---@param command? string[]|false see `block_id`
 ---@return boolean ok
 ---@return string? reason
 ---@return string? grant the block's
@@ -362,8 +365,9 @@ function M.pane_token(job, nonce, body)
   return Sha.hex(fields("pane-v1", job, nonce, body))
 end
 
---- Reports for unchanged or already approved proposals need no decision token.
-function M.review(plugin, target, preview, job)
+--- Reports for unchanged or already approved proposals need no decision token. `command` is from the
+--- reading of the spec's block that `preview` names (see `block_id`), so the token covers that one.
+function M.review(plugin, target, preview, job, command)
   local record, reason, missing = read(plugin)
   if missing then
     record = fresh(plugin, preview.host)
@@ -374,7 +378,7 @@ function M.review(plugin, target, preview, job)
   if not id then
     return nil, why
   end
-  local block, no_block = block_id(plugin)
+  local block, no_block = block_id(plugin, command)
   if no_block then
     return nil, no_block
   end
