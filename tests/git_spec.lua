@@ -170,9 +170,8 @@ end)
 T.test("reading a checkout's state takes no index lock and writes no index", function()
   local dir = make_remote_repo("no_lock", { ["a.lua"] = "return 1\n" }).work
   local index = Util.join(dir, ".git", "index")
-  -- The same text in a new file: Git finds it unchanged and would save its new times.
-  os.remove(Util.join(dir, "a.lua"))
-  assert(Fs.write_file(Util.join(dir, "a.lua"), "return 1\n"))
+  -- This index knows no file times. Git compares the text, and would save the times it found.
+  run_git(dir, { "read-tree", "HEAD" })
   local before = assert(Fs.read_file(index))
   assert_eq(Git.info(dir).dirty, false)
   assert_true(Fs.read_file(index) == before, "git status saved the index")
