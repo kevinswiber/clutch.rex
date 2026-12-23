@@ -22,6 +22,7 @@ local TestGit = require("helpers.git")
 local Util = require("clutch.core.util")
 local clutch = require("clutch")
 local T = require("helpers.revision").new("rev_grant")
+local F = require("helpers.force").new(T)
 local eq, check = T.assert_eq, T.assert_true
 
 local SECRET = "BLOCK_SECRET"
@@ -271,25 +272,26 @@ T.test("a review binds the command it names, and the declaration asks about the 
   local p = reload()
   T.install(p)
   p = reload()
-  local named = Block.named
-  Block.named = function()
-    return { program = "bin/p" }, { "bin/p" }
-  end
   p.block = "bin/q"
-  local ok, err = pcall(withheld, p, INSTALLED)
-  Block.named = named
-  assert(ok, err)
+  F.patched(Block, "named", function()
+    return function()
+      return { program = "bin/p" }, { "bin/p" }
+    end
+  end, function()
+    withheld(p, INSTALLED)
+  end)
 
   -- The config's own Lua can run between what a review shows and what it saves.
-  local build_id = Approval.build_id
   p.block = { program = "bin/p", args = { "new" } }
-  Approval.build_id = function(...)
-    p.block.program = "bin/q"
-    return build_id(...)
-  end
-  local shown, review = pcall(T.decide, p, "review", nil, "current")
-  Approval.build_id = build_id
-  assert(shown, review)
+  local review
+  F.patched(Approval, "build_id", function(build_id)
+    return function(...)
+      p.block.program = "bin/q"
+      return build_id(...)
+    end
+  end, function()
+    review = T.decide(p, "review", nil, "current")
+  end)
   eq(review.preview.block.program, "bin/p")
   check(T.denied(clutch.revision({ plugin = p.name, action = "approve", token = review.token })):find("block changed"))
   p.block.program = "bin/p"
