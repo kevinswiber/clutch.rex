@@ -66,14 +66,15 @@ end
 --- and only then, so that "no permission" is never taken for it.
 ---@param op "stat"|"list"
 ---@param path string
+---@param opts? table Rex before 1.1.0-preview.3 ignores these without a word (`honored`)
 ---@return table|false|nil
-local function ask_rex(op, path)
+local function ask_rex(op, path, opts)
   local ask = rex_function(op, path)
   local there = ask and rex_finds(path)
   if not ask or not there then
     return there
   end
-  local ran, found, err = pcall(ask, path)
+  local ran, found, err = pcall(ask, path, opts)
   if not ran then
     return nil
   elseif type(found) == "table" then
@@ -137,25 +138,83 @@ local function rex_entries(dir)
   return found
 end
 
---- Whether `path` itself is a link, as Rex's listing of its directory says (`rex.fs.stat` follows
---- links). Nil when the listing has no such name: nothing may be there, or the filesystem takes
---- the name for one that is spelled otherwise. Also nil when Rex can't look at `path` itself, since
---- the listing alone doesn't say that `test` can.
+--- Whether `rex.fs.stat` does what `follow = false` asks for. The builds before 1.1.0-preview.3
+--- ignore that without a word, so it is tried where the answer is known. True or false once an
+--- answer said so, and kept: the function stays the same as long as this Lua state does. Nil while
+--- none did, so it's tried again.
+---@type table<function, boolean?>
+local honored = {}
+
+--- A link on macOS and on Linux. On a system where it is missing, or something else, Rex's `stat`
+--- isn't trusted with links, and its listings are used.
+local KNOWN_LINK = "/dev/stdin"
+
+--- Whether Rex's `stat` can look at a link instead of following it. Told to, it says `link` for
+--- one. It never says that when it follows links, so no other answer counts.
+---@return boolean
+local function rex_sees_links()
+  local stat = rex_function("stat", KNOWN_LINK)
+  if not stat then
+    return false
+  end
+  if honored[stat] == nil then
+    local found = ask_rex("stat", KNOWN_LINK, { follow = false })
+    if found then
+      honored[stat] = found.kind == "link"
+    end
+  end
+  return honored[stat] == true
+end
+
+--- What Rex says is at `path` itself, without following a link there: its type, false when nothing
+--- is there, nil when it can't say.
+---
+--- `stat` says it where anything answers, on a Rex that can look at a link (`rex_sees_links`). Where
+--- nothing does, `stat` would fail and add a warning to a config load (`rex_finds`), so the listing of
+--- the directory above tells a dead link from nothing. On an older Rex the listing says it all.
+--- When the listing lacks the name, the filesystem may still take it for one that is spelled
+--- otherwise. So that is false only where no other name in it can be what `path` leads to.
 ---@param path string
----@return boolean?
-local function rex_link(path)
+---@return "file"|"directory"|"other"|"link"|false|nil
+local function rex_itself(path)
   local parent, name = path:match("^(.*)/([^/]+)$")
   if not parent or name == "." or name == ".." then
     return nil -- `x/`, `x/.` and `x/..` are what a link leads to, never the link
-  elseif rex_type(path) == nil then
-    return nil
   end
-  for _, entry in ipairs(rex_entries(parent == "" and "/" or parent) or {}) do
-    if entry.name == name then
-      return entry.link == true
+  local there = rex_finds(path)
+  if there == nil then
+    return nil
+  elseif there and rex_sees_links() then
+    local found = ask_rex("stat", path, { follow = false })
+    if not found then
+      return found
+    end
+    return REX_KINDS[found.kind] and found.kind or nil
+  end
+  parent = parent == "" and "/" or parent
+  if not there then
+    local above = rex_type(parent)
+    if above == nil then
+      return nil
+    elseif above ~= "directory" then
+      return false
     end
   end
-  return nil
+  local entries = rex_entries(parent)
+  if not entries then
+    return nil
+  end
+  local misspelled = there
+  for _, entry in ipairs(entries) do
+    if entry.name == name then
+      return entry.link and "link" or entry.kind
+    end
+    misspelled = misspelled or entry.kind == "link" -- a dead link, which nothing answers for either
+  end
+  if misspelled then
+    return nil
+  end
+  return false
 end
 
 --- What the native helper says is at `path`: its type, or false when the helper can't say or
@@ -216,10 +275,7 @@ end
 local function test_check(flag, path)
   local there
   if flag == "-L" then
-    local link = rex_link(path)
-    if link ~= nil then
-      return link
-    end
+    there = rex_itself(path)
   else
     there = rex_type(path)
   end
@@ -1113,14 +1169,14 @@ end
 local function rex_list(dir, links)
   -- `find` doesn't go through a link it is given, and Rex does. Callers delete what is listed, so
   -- the names must be from `dir` itself: it is no link before Rex lists it, and still none after.
-  local link = rex_link(dir)
-  if link then
+  local itself = rex_itself(dir)
+  if itself == "link" then
     return {}
-  elseif link == nil or dir:find("\n", 1, true) then
+  elseif itself ~= "directory" or dir:find("\n", 1, true) then
     return nil
   end
   local found = rex_entries(dir)
-  if not found or rex_link(dir) ~= false then
+  if not found or rex_itself(dir) ~= "directory" then
     return nil
   end
   local entries = {}

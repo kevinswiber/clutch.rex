@@ -4,6 +4,9 @@
 -- them differ and compares the two ways, path by path, so a Rex that answers otherwise fails here.
 -- It needs a Rex with `rex.fs`. The other tests put their own `rex.fs` there and run everywhere.
 --
+-- `rex.fs.stat` can look at a link itself only since 1.1.0-preview.3. Before that it ignores the
+-- option that asks for it. `older` makes such a Rex out of any other.
+--
 --   tests/run.sh rex tests/rex_fs_spec.lua
 --   luajit tests/rex_fs_spec.lua
 
@@ -24,6 +27,10 @@ local Server = require("helpers.server")
 local T = require("helpers.build").new("rex_fs")
 require("helpers.native").off()
 local assert_eq, assert_true = T.assert_eq, T.assert_true
+
+--- Rex's own, when this runs in a Rex that has it.
+---@type table?
+local rex_fs = type(rex) == "table" and rex.fs or nil
 
 --- `api` with the `exists` that goes with its `stat`, when it has none of its own. It leaves
 --- everything but `not found` to `stat`, so that each answer of that is heard.
@@ -67,6 +74,19 @@ local function with_api(api, fn)
     error(res, 0)
   end
   return res, processes
+end
+
+--- A Rex before 1.1.0-preview.3, made out of `api`: it ignores every option without a word.
+---@param api table
+---@return table
+local function older(api)
+  local out = {}
+  for name, fn in pairs(api) do
+    out[name] = function(path)
+      return fn(path)
+    end
+  end
+  return out
 end
 
 T.test("Windows never asks rex.fs", function()
@@ -292,15 +312,26 @@ local LOOKED_AT = {
   { ("deep/"):rep(1000) },
 }
 
+--- The `rex.fs` that is compared with the system's own tools: nil for Rex's own.
+---@type table?
+local compared
+
+--- What the system's own tools said, so that comparing them again takes no second run of each.
+---@type table<string, string>
+local tools_said = {}
+
 ---@param op string
 ---@param path string
 ---@param free boolean? whether Rex has to answer without a process
 ---@param fn fun(): any
 local function same(op, path, free, fn)
   local what = ("%s(%q)"):format(op, path)
-  local ours, processes = with_api(nil, fn)
-  local theirs = with_api(false, fn)
-  assert_eq(Util.inspect(ours, 8), Util.inspect(theirs, 8), what .. " with rex.fs, and without it")
+  local ours, processes = with_api(compared, fn)
+  if not tools_said[what] then
+    local theirs = with_api(false, fn)
+    tools_said[what] = Util.inspect(theirs, 8)
+  end
+  assert_eq(Util.inspect(ours, 8), tools_said[what], what .. " with rex.fs, and without it")
   if free then
     assert_eq(processes, 0, what .. " started a process")
   end
@@ -327,10 +358,10 @@ local function names()
   return found
 end
 
-if type(rex) == "table" and type(rex.fs) == "table" then
+if rex_fs then
   T.test("rex.fs and the system's own tools say the same about everything", function()
     build_tree()
-    local ok, err = pcall(function()
+    local function compare()
       ---@param path string
       ---@param free boolean?
       local function look(path, free)
@@ -381,9 +412,65 @@ if type(rex) == "table" and type(rex.fs) == "table" then
           end)
         end
       end
-    end)
+    end
+    local ok, err = pcall(compare)
+    if ok then
+      compared = older(rex_fs)
+      ok, err = pcall(compare)
+      compared = nil
+      err = not ok and "a Rex that ignores options: " .. tostring(err) or nil
+    end
     open_tree()
     assert_true(ok, err)
+  end)
+
+  T.test("a Rex that can look at a link is asked about the path alone, where something is", function()
+    local seen = rex_fs.stat("/dev/stdin", { follow = false })
+    if not seen or seen.kind ~= "link" then
+      io.stderr:write("  SKIP  (this Rex always follows links)\n")
+      return
+    end
+    local dir = Util.join(T.tmp, "looked-at")
+    assert_true(Fs.write_file(Util.join(dir, "file"), ""))
+    link("nowhere", Util.join(dir, "dead"))
+    local listed = 0
+    link("file", Util.join(dir, "link"))
+    local api = {
+      exists = rex_fs.exists,
+      stat = rex_fs.stat,
+      list = function(path)
+        listed = listed + 1
+        return rex_fs.list(path)
+      end,
+    }
+    local function look(...)
+      local names_ = { ... }
+      return with_api(api, function()
+        local out = {}
+        for _, name in ipairs(names_) do
+          out[#out + 1] = tostring(Fs.is_symlink(Util.join(dir, name)))
+        end
+        return table.concat(out, " ")
+      end)
+    end
+    local answers, processes = look("file", "link", "none/below", "file/below")
+    assert_eq(answers, "false true false false")
+    assert_eq(processes, 0)
+    assert_eq(listed, 0, "how often a directory was listed")
+    answers, processes = look("dead")
+    assert_eq(answers, "true")
+    assert_eq(processes, 0)
+    assert_eq(listed, 1, "only the listing tells a dead link from nothing")
+    -- `dead` may be what the filesystem finds under another name.
+    answers, processes = look("none", "DEAD")
+    assert_eq(answers, "false " .. tostring(with_api(false, function()
+      return Fs.is_symlink(Util.join(dir, "DEAD"))
+    end)))
+    assert_true(processes >= 2, processes .. " processes")
+    assert(os.remove(Util.join(dir, "dead")))
+    answers, processes = look("none", "dead")
+    assert_eq(answers, "false false")
+    assert_eq(processes, 0, "without a dead link there, nothing is there")
   end)
 
   T.test("what is listed is what is there", function()
@@ -537,7 +624,7 @@ local HEARD = TRUTH:gsub(" 1$", " only-rex.lua=file 2")
 
 --- A `rex.fs` that is right about the tree, but for one file more in its listing: `only-rex.lua`
 --- tells what Rex listed from what the system's own tools did.
----@return {stat: function, list: function}
+---@return {stat: function, list: function, exists: function?}
 local function stand_in()
   local kinds = {
     [T.tmp] = "directory",
@@ -804,9 +891,9 @@ T.test("only `not found` means that nothing is there", function()
     return nil, path .. ": not found"
   end
   local answers, processes = said({ stat = missing, list = missing })
-  -- `is_symlink` still asks: a listing that lacks a name doesn't say that no other spelling is there.
-  assert_eq(answers, "0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0")
-  assert_true(processes <= 5, processes .. " processes")
+  -- For Rex the directory isn't there either, so nothing can be in it.
+  assert_eq(answers, "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0")
+  assert_eq(processes, 0)
 end)
 
 T.test("a relative path isn't given to Rex, which refuses it in init.lua, and a long one neither", function()
@@ -857,6 +944,123 @@ T.test("Rex is asked before the native helper, and the helper before a process",
   assert_eq(Util.inspect(res), Util.inspect({ true, true, 0 }))
   assert_eq(table.concat(order, " "), "rex fs.stat rex fs.list")
   assert_eq(processes, 0)
+end)
+
+--- A `rex.fs` that looks at a link itself when it is told to (`stand_in` doesn't), with `answer` for
+--- what is at `asked` itself.
+---@param asked? string
+---@param answer? fun(path: string): any, string?
+---@return table
+local function seeing(asked, answer)
+  local api = stand_in()
+  local follow = api.stat
+  api.exists = function(path)
+    return path == "/dev/stdin" or follow(path) ~= nil
+  end
+  api.stat = function(path, opts)
+    if opts == nil or opts.follow ~= false then
+      return follow(path)
+    elseif path == asked and answer then
+      return answer(path)
+    elseif path == "/dev/stdin" or path == real .. "/link" then
+      return { kind = "link" }
+    end
+    return follow(path)
+  end
+  return api
+end
+
+T.test("an answer about a link itself that isn't one is asked again another way", function()
+  all_say({ ["a right answer"] = seeing() }, HEARD)
+  local answers, cases = no_answers(), {}
+  answers["a kind nobody knows"] = function()
+    return { kind = "whiteout" }
+  end
+  answers["no kind"] = function()
+    return {}
+  end
+  answers["a kind, and an error"] = function(path)
+    return { kind = "directory" }, path .. ": permission denied"
+  end
+  for label, answer in pairs(answers) do
+    cases[label] = seeing(real .. "/link", answer)
+  end
+  all_say(cases, HEARD)
+  -- Without a word about the directory itself its listing isn't taken either.
+  for label, answer in pairs(answers) do
+    cases[label] = seeing(real, answer)
+  end
+  all_say(cases, TRUTH)
+end)
+
+T.test("a dead link is found another way when Rex can't say what is in the directory above", function()
+  local dir = Util.join(T.tmp, "above")
+  local dead = Util.join(dir, "dead")
+  assert_true(Fs.mkdir_p(dir))
+  link("nowhere", dead)
+  for _, op in ipairs({ "exists", "stat", "list" }) do
+    for label, answer in pairs(no_answers()) do
+      if op ~= "exists" or (label ~= "true" and label ~= "false") then -- which `exists` may say
+        local api = {
+          exists = function(path)
+            return path ~= dead
+          end,
+          stat = function()
+            return { kind = "directory" }
+          end,
+          list = function()
+            return {}
+          end,
+        }
+        local right = api[op]
+        api[op] = function(path)
+          return (path == dir and answer or right)(path)
+        end
+        local found = with_api(api, function()
+          return Fs.is_symlink(dead)
+        end)
+        assert_eq(found, true, op .. " says " .. label)
+      end
+    end
+  end
+end)
+
+T.test("a directory that Rex looks at itself has to be one before it is listed and after", function()
+  local truth = "dir file.lua link"
+  for _, case in ipairs({
+    { "directory", "directory", gives = "dir file.lua link only-rex.lua", listed = 1 },
+    { "link", "directory", gives = "", listed = 0 },
+    { "directory", "link", gives = truth, listed = 1 },
+    { "directory", "file", gives = truth, listed = 1 },
+    { "directory", nil, gives = truth, listed = 1 },
+    { nil, "directory", gives = truth, listed = 0 },
+  }) do
+    local kind, listed = case[1], 0
+    local api = seeing(real, function(path)
+      if kind then
+        return { kind = kind }
+      end
+      return nil, path .. ": not found"
+    end)
+    local list = api.list
+    api.list = function(path)
+      listed, kind = listed + 1, case[2]
+      return list(path)
+    end
+    local label = tostring(case[1]) .. ", then " .. tostring(case[2])
+    assert_eq(
+      with_api(api, function()
+        local names_ = {}
+        for _, entry in ipairs(Fs.list_dir(real)) do
+          names_[#names_ + 1] = entry.name
+        end
+        return table.concat(names_, " ")
+      end),
+      case.gives,
+      label
+    )
+    assert_eq(listed, case.listed, label .. ": how often Rex listed it")
+  end
 end)
 
 T.finish()
