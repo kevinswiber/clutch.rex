@@ -606,9 +606,12 @@ remain separate operations.
 whether the revision adds, changes, or removes it, or leaves it as it was. It
 shows the program's text along with the build files when the program is a
 small text file. It says when the program isn't a file in the commit, so that
-the build has to make it. The program can use other files, and the review
-doesn't follow a symbolic link. Arguments, environment, and settings stay in
-your config. An approval doesn't cover the `block` field itself. If you change
+the build has to make it. When a commit has the path in another letter case,
+the review says that it can't tell which file runs. Write the path in your
+spec the way the repository does. The program can use other files, and the
+review doesn't follow a symbolic link. Arguments, environment, and settings
+stay in your config. If the field isn't valid, the review says which part to
+check, and **Plugins: Status** says why. An approval doesn't cover the `block` field itself. If you change
 it later, the program it names then runs from the approved revision without
 another review.
 
@@ -625,7 +628,8 @@ runs leaves it running. **Plugins: Last Background Run** is read-only.
 For an approved, unpinned plugin, choose **Check for changes** to see
 what Update would select. If the installed revision, source and approval
 match, Clutch shows **Up to date · Already approved** and keeps any pending
-review intact. **Build succeeded** means the build ran successfully for
+review intact. It still names the program of a `block`, which you may have
+added or changed since the approval. **Build succeeded** means the build ran successfully for
 that exact revision and approval. For **Build required**, run **Plugins: Build**.
 **Command with arguments** describes a program and its argument list.
 

@@ -4021,9 +4021,18 @@ whether the revision adds, changes, or removes it, or leaves it as it was, from
 two lookups of that one path. The change list can't be used for that. It is
 cut at 64 KiB and 64 paths, and it never says that a file stayed as it was.
 Say so when the commit has no file there, since a build then makes the program
-and the review can't show it, and when it is a symbolic link. Show the
-program's text with the build files, within the same limits. Never show its
-arguments, environment, or settings. The grant stays as it was. It covers the
+and the review can't show it. A symbolic link is compared as a link, by its own
+text, and the review says that it wasn't followed. The lookups ignore case.
+When a commit has the path in another letter case, say that Clutch can't tell
+which file runs. macOS usually opens that file and Linux doesn't, so calling
+the program new, removed, or absent could be wrong. A path that isn't ASCII
+and isn't in the commit counts as unknown for a similar reason: macOS takes
+two spellings of an accented letter for one name. Show the program's text with the
+build files, within the same limits. A check that finds the checkout already
+approved and up to date names the program too, since the spec can have changed
+since the approval. Never show its arguments, environment, or settings. When
+the field isn't valid, name only the part that is wrong, since the full reason
+quotes the spec and a review is saved. The grant stays as it was. It covers the
 commit that holds the program and the build steps, and not the `block` field.
 
 After approval, read the selected server's status following reload even

@@ -152,15 +152,18 @@ end
 --- `block` in one shape, or nil and why it can't be declared. Reads nothing on disk.
 ---@param block any `plugin.block`, neither nil nor false
 ---@return ClutchBlockCheck?
----@return string? reason
+---@return string? reason for the user's own screen: it can quote the spec
+---@return string? at which part is wrong, in words that quote nothing from the spec
 local function check(block)
   if block == true then
-    return nil, "`block = true` is reserved for a later version. Give the program's path"
+    return nil,
+      "`block = true` is reserved for a later version. Give the program's path",
+      "It should be a path or a table"
   end
   if type(block) == "string" then
     block = { program = block }
   elseif type(block) ~= "table" then
-    return nil, "`block` should be a string or a table, not a " .. type(block)
+    return nil, "`block` should be a string or a table, not a " .. type(block), "It should be a path or a table"
   end
   local unknown = {}
   for k in pairs(block) do
@@ -170,15 +173,17 @@ local function check(block)
   end
   if #unknown > 0 then
     table.sort(unknown)
-    return nil, "unknown block field `" .. unknown[1] .. "`"
+    return nil, "unknown block field `" .. unknown[1] .. "`", "It has a field clutch.rex doesn't know"
   end
 
   local program = block.program
   if type(program) ~= "string" or program == "" then
-    return nil, "`block.program` should be the program's path inside the plugin, such as `bin/name`"
+    return nil,
+      "`block.program` should be the program's path inside the plugin, such as `bin/name`",
+      "Check `block.program`"
   end
   if #program > MAX_PROGRAM then
-    return nil, ("the program's path is longer than %d bytes"):format(MAX_PROGRAM)
+    return nil, ("the program's path is longer than %d bytes"):format(MAX_PROGRAM), "Check `block.program`"
   end
   -- `Util.norm` catches `//` and a closing `/`. Nothing else here refuses `.`.
   local plain = Spec.is_safe_rel_path(program) and Util.norm(program) == program
@@ -191,13 +196,14 @@ local function check(block)
     return nil,
       ("`%s` isn't a plain relative path inside the plugin. Leave out a leading `/`, `~`, `.`, `..`, `.git` and backslashes"):format(
         shown(program)
-      )
+      ),
+      "Check `block.program`"
   end
 
   local args = {}
   if block.args ~= nil then
     if not Util.is_list(block.args) then
-      return nil, "`block.args` should be a list of strings"
+      return nil, "`block.args` should be a list of strings", "Check `block.args`"
     end
     -- `Util.is_list` compares the number of keys with `#`, which a table with holes can pass. Count
     -- the keys and look up every index up to that count.
@@ -206,16 +212,17 @@ local function check(block)
       count = count + 1
     end
     if count > MAX_ARGS then
-      return nil, ("`block.args` has more than %d arguments"):format(MAX_ARGS)
+      return nil, ("`block.args` has more than %d arguments"):format(MAX_ARGS), "Check `block.args`"
     end
     for i = 1, count do
       local value = block.args[i]
       if value == nil then
-        return nil, "`block.args` should be a list of strings"
+        return nil, "`block.args` should be a list of strings", "Check `block.args`"
       end
       if type(value) ~= "string" or #value > MAX_ARG or value:find("\0", 1, true) then
         return nil,
-          ("argument %d of `block.args` should be a string of at most %d bytes with no NUL"):format(i, MAX_ARG)
+          ("argument %d of `block.args` should be a string of at most %d bytes with no NUL"):format(i, MAX_ARG),
+          "Check `block.args`"
       end
       args[i] = value
     end
@@ -224,7 +231,7 @@ local function check(block)
   local env = {}
   if block.env ~= nil then
     if type(block.env) ~= "table" then
-      return nil, "`block.env` should be a table of names and strings"
+      return nil, "`block.env` should be a table of names and strings", "Check `block.env`"
     end
     local names = {}
     for k in pairs(block.env) do
@@ -236,10 +243,10 @@ local function check(block)
     for _, k in ipairs(names) do
       local value = block.env[k]
       if type(k) ~= "string" or not k:match("^[A-Za-z_][A-Za-z0-9_]*$") then
-        return nil, ("`block.env` has a name Rex can't pass on: `%s`"):format(shown(k))
+        return nil, ("`block.env` has a name Rex can't pass on: `%s`"):format(shown(k)), "Check `block.env`"
       end
       if type(value) ~= "string" or value:find("\0", 1, true) then
-        return nil, ("`block.env.%s` should be a string with no NUL"):format(k)
+        return nil, ("`block.env.%s` should be a string with no NUL"):format(k), "Check `block.env`"
       end
       env[k] = value
     end
@@ -249,7 +256,9 @@ local function check(block)
   if block.settings ~= nil then
     local clean = type(block.settings) == "table" and Spec.sanitize_plain_data(block.settings) or nil
     if not clean or not finite(clean) then
-      return nil, "`block.settings` should be a table of plain data: tables, strings, finite numbers and booleans"
+      return nil,
+        "`block.settings` should be a table of plain data: tables, strings, finite numbers and booleans",
+        "Check `block.settings`"
     end
     if next(clean) ~= nil then
       settings = clean
@@ -263,20 +272,22 @@ end
 ---@field name? string the name Rex would know it by
 ---@field program? string its path inside the plugin
 ---@field arguments? boolean it gets arguments
----@field reason? string why it can't be declared as it is written; then the rest is missing
+---@field reason? string what is wrong with it, when it can't be declared; then the rest is missing
 ---@field change? string what the revision does to the program (`Preview.review` adds it)
+---@field link? boolean the program is a symbolic link in the revision (`Preview.review` adds it)
 
 --- The block that `plugin`'s spec asks for, or nil without one. Reads nothing on disk, and says
---- nothing about whether the block starts now.
+--- nothing about whether the block starts now. A review is saved in a job record, so nothing from
+--- the arguments, the environment, the settings, or a program path that isn't valid goes in it.
 ---@param plugin table
 ---@return ClutchNamedBlock?
 function M.named(plugin)
   if plugin.block == nil or plugin.block == false then
     return nil
   end
-  local spec, invalid = check(plugin.block)
+  local spec, _, at = check(plugin.block)
   if not spec then
-    return { reason = invalid }
+    return { reason = at }
   end
   local name, bad_name = M.name(plugin)
   if bad_name then

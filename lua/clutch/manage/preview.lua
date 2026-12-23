@@ -226,50 +226,71 @@ local EMPTY = {
   [64] = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
 }
 
---- What `commit` has at `path`: its mode and object ID, false when there is nothing, or nil when
---- Git didn't say.
----@return {mode: string, oid: string}|false|nil
+--- What `commit` has at `path`: the mode and object ID of a file or a symbolic link, or false for
+--- neither (nothing, a directory, or a submodule). Nil and a reason when that can't be told: a
+--- file system that ignores case can open another spelling of the path, and one that ignores how
+--- an accent is written can do so for a path that isn't ASCII.
+---@return {mode: string, oid: string}|false|nil entry
+---@return "unknown"|"case"|nil reason
 local function tree_entry(dir, commit, path)
-  local res = Git.read_objects(dir, { "ls-tree", "-z", "--full-tree", commit, "--", path }, true, 1024)
+  -- `ls-tree` can't ignore case. The flag undoes a GIT_LITERAL_PATHSPECS of the user's, which
+  -- would make Git look for the pathspec's own text and find nothing.
+  local res = Git.read_objects(dir, {
+    "--no-literal-pathspecs",
+    "diff-tree",
+    "-r",
+    "--raw",
+    "-z",
+    "--no-abbrev",
+    "--no-renames",
+    "--ignore-submodules=none",
+    EMPTY[#commit],
+    commit,
+    "--",
+    ":(icase,literal)" .. path,
+  }, false, MAX_LIST)
   if not res or not res.ok or res.truncated then
-    return nil
+    return nil, "unknown"
   end
-  if res.stdout == "" then
-    return false
-  end
-  local mode, oid, name = res.stdout:match("^(%d+) %a+ (%x+)\t(.*)%z$")
-  if name ~= path or not Git.is_full_sha(oid) then
-    return nil
-  end
-  return { mode = mode, oid = oid }
-end
-
---- How the block program at `path` differs between the compared commits. The change list can be
---- cut short, and it never says that a file stayed as it was.
----@return string change
-local function program_change(dir, preview, path)
-  local new = tree_entry(dir, preview.target, path)
-  local old
-  if not preview.from_empty then
-    old = tree_entry(dir, preview.current, path)
-    if old == nil then
-      return "unknown"
+  -- Git for macOS can compose the accents in the path it is given, so it can find another spelling.
+  local ascii = not path:find("[\128-\255]")
+  ---@type {mode: string, oid: string}|false
+  local entry = false
+  for mode, oid, name in res.stdout:gmatch("[^%z]- (%d+) %x+ (%x+) A%z([^%z]+)%z") do
+    if name:sub(1, #path) ~= path then
+      return nil, ascii and "case" or "unknown"
+    elseif name == path and mode ~= "160000" then
+      entry = { mode = mode, oid = oid }
     end
   end
+  if not entry and not ascii then
+    return nil, "unknown"
+  end
+  return entry
+end
+
+--- What the revision does to the block program at `path`, and whether it is a symbolic link
+--- there. The change list can be cut short, and it never says that a file stayed as it was.
+---@return string change
+---@return boolean? link
+local function program_change(dir, preview, path)
+  local new, reason = tree_entry(dir, preview.target, path)
   if new == nil then
-    return "unknown"
+    return reason or "unknown"
+  end
+  local link = new and new.mode == "120000" or nil
+  if preview.from_empty or preview.up_to_date then
+    return new and "present" or "absent", link
+  end
+  local old, why = tree_entry(dir, preview.current, path)
+  if old == nil then
+    return why or "unknown"
   elseif not new then
     return old and "removed" or "absent"
-  elseif new.mode == "120000" then
-    return "link"
-  elseif not REGULAR[new.mode] then
-    return "absent"
-  elseif preview.from_empty then
-    return "present"
   elseif not old then
-    return "added"
+    return "added", link
   end
-  return old.mode == new.mode and old.oid == new.oid and "unchanged" or "changed"
+  return old.mode == new.mode and old.oid == new.oid and "unchanged" or "changed", link
 end
 
 local function changes(dir, preview, review, program)
@@ -350,17 +371,17 @@ function M.review(plugin, current, target, from_empty)
     from_empty = from_empty or nil,
     changes = {},
   }
-  if current == target and not from_empty then
-    preview.up_to_date = true
-    return preview
-  end
+  preview.up_to_date = current == target and not from_empty or nil
   local block = Block.named(plugin)
   local program = block and block.program
   if block and program then
-    block.change = program_change(plugin.dir, preview, program)
+    block.change, block.link = program_change(plugin.dir, preview, program)
     block.program = reveal(program)
   end
   preview.block = block
+  if preview.up_to_date then
+    return preview
+  end
   return changes(plugin.dir, preview, plugin, program)
 end
 
